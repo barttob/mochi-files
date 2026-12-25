@@ -1,0 +1,170 @@
+//! What a folder holds, and the orders it can be shown in.
+
+use std::cmp::Ordering;
+
+/// A file or folder in a listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    /// `name` in lower case, kept because sorting and typing ahead compare it all the time.
+    key: String,
+    pub folder: bool,
+    /// Bytes; 0 for folders.
+    pub size: u64,
+    /// Seconds since 1970-01-01 UTC.
+    pub modified: i64,
+    pub hidden: bool,
+}
+
+impl Entry {
+    pub fn new(name: String, folder: bool, size: u64, modified: i64, hidden: bool) -> Self {
+        Self { key: name.to_lowercase(), name, folder, size, modified, hidden }
+    }
+
+    /// The extension in lower case, without its dot; empty for folders and names without one.
+    pub fn extension(&self) -> &str {
+        match self.key.rsplit_once('.') {
+            Some((stem, extension)) if !self.folder && !stem.is_empty() => extension,
+            _ => "",
+        }
+    }
+
+    /// What it is in words, such as `PDF file`.
+    pub fn kind(&self) -> String {
+        match self.extension() {
+            _ if self.folder => "Folder".into(),
+            "" => "File".into(),
+            extension => format!("{} file", extension.to_uppercase()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Column {
+    #[default]
+    Name,
+    Modified,
+    Kind,
+    Size,
+}
+
+impl Column {
+    pub const ALL: [Self; 4] = [Self::Name, Self::Modified, Self::Kind, Self::Size];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Modified => "Modified",
+            Self::Kind => "Kind",
+            Self::Size => "Size",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Order {
+    pub column: Column,
+    pub descending: bool,
+}
+
+impl Order {
+    /// The order after a click on the heading of `column`: the other way round when it was in use already.
+    pub fn clicked(self, column: Column) -> Self {
+        Self { column, descending: self.column == column && !self.descending }
+    }
+}
+
+/// Sorts folders before files, each by `order`, and by name what is equal in it.
+pub fn sort(entries: &mut [Entry], order: Order) {
+    let by_column = |a: &Entry, b: &Entry| match order.column {
+        Column::Name => natural(&a.key, &b.key),
+        Column::Modified => a.modified.cmp(&b.modified),
+        Column::Kind => a.extension().cmp(b.extension()),
+        Column::Size => a.size.cmp(&b.size),
+    };
+    entries.sort_unstable_by(|a, b| {
+        let compared = by_column(a, b);
+        let compared = if order.descending { compared.reverse() } else { compared };
+        b.folder.cmp(&a.folder).then(compared).then_with(|| natural(&a.key, &b.key)).then_with(|| a.name.cmp(&b.name))
+    });
+}
+
+/// Compares names as people count: `track 2` before `track 10`.
+fn natural(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a, b);
+    loop {
+        let (Some(x), Some(y)) = (a.chars().next(), b.chars().next()) else {
+            return a.len().cmp(&b.len());
+        };
+        if x.is_ascii_digit() && y.is_ascii_digit() {
+            let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
+            let ((m, rest_a), (n, rest_b)) = (a.split_at(digits(a)), b.split_at(digits(b)));
+            let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+            // Without leading zeros the longer number is the larger, however long both are.
+            let compared = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
+            if compared != Ordering::Equal {
+                return compared;
+            }
+            (a, b) = (rest_a, rest_b);
+        } else if x != y {
+            return x.cmp(&y);
+        } else {
+            (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]);
+        }
+    }
+}
+
+/// The first entry from `from` on, going round, whose name starts with `typed`.
+pub fn starting_with(entries: &[Entry], typed: &str, from: usize) -> Option<usize> {
+    let typed = typed.to_lowercase();
+    let from = from.min(entries.len());
+    let found = |range: std::ops::Range<usize>| range.into_iter().find(|&i| entries[i].key.starts_with(&typed));
+    found(from..entries.len()).or_else(|| found(0..from))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str, size: u64) -> Entry {
+        Entry::new(name.into(), false, size, 0, false)
+    }
+
+    fn sorted(mut entries: Vec<Entry>, column: Column, descending: bool) -> Vec<String> {
+        sort(&mut entries, Order { column, descending });
+        entries.into_iter().map(|e| e.name).collect()
+    }
+
+    #[test]
+    fn numbers_in_names_count_as_numbers() {
+        let names = ["b10", "B9", "b", "a100000000000000000000000", "a99999999999999999999999", "b009x", "ß"];
+        let entries = names.iter().map(|name| file(name, 0)).collect();
+        let expected = ["a99999999999999999999999", "a100000000000000000000000", "b", "B9", "b009x", "b10", "ß"];
+        assert_eq!(sorted(entries, Column::Name, false), expected);
+    }
+
+    #[test]
+    fn folders_stay_first_whichever_way_the_order_goes() {
+        let folder = Entry::new("zoo".into(), true, 0, 0, false);
+        let entries = vec![file("a", 5), folder, file("b", 9), file("c", 5)];
+        assert_eq!(sorted(entries.clone(), Column::Size, true), ["zoo", "b", "a", "c"]);
+        assert_eq!(sorted(entries.clone(), Column::Size, false), ["zoo", "a", "c", "b"]);
+        assert_eq!(sorted(entries, Column::Name, true), ["zoo", "c", "b", "a"]);
+    }
+
+    #[test]
+    fn a_dot_at_the_start_makes_no_extension() {
+        assert_eq!(file(".gitignore", 0).kind(), "File");
+        assert_eq!(file("Report.PDF", 0).kind(), "PDF file");
+        assert_eq!(Entry::new("v1.2".into(), true, 0, 0, false).kind(), "Folder");
+    }
+
+    #[test]
+    fn typing_finds_the_next_match_and_goes_round() {
+        let entries: Vec<Entry> = ["Alpha", "beta", "alps"].iter().map(|n| file(n, 0)).collect();
+        assert_eq!(starting_with(&entries, "AL", 1), Some(2));
+        assert_eq!(starting_with(&entries, "alph", 1), Some(0));
+        assert_eq!(starting_with(&entries, "x", 9), None);
+        assert_eq!(starting_with(&[], "x", 1), None);
+    }
+}

@@ -1,0 +1,40 @@
+<div align="center">
+<img src="assets/icon.svg" alt="" width="112">
+
+# Mochi Files
+
+A quick, calm file explorer for Windows 11, lit by your wallpaper.<br>
+A companion to [Mochi Shell](https://github.com/barttob/mochi). It works without it too.
+</div>
+
+> [!NOTE]
+> This is the beginning: Mochi Files shows folders and opens files. It does not copy, move, rename or delete anything yet.
+> [ROADMAP.md](ROADMAP.md) says what comes next.
+
+## Try it
+
+You need Windows 11, [Rust](https://rustup.rs) 1.88 or newer and the MSVC build tools.
+
+```powershell
+cargo run --release -- C:\Users
+```
+
+| Key | What it does |
+| --- | --- |
+| Up, Down, Page Up, Page Down, Home, End | move through the list |
+| Enter, double click | open |
+| Backspace, Alt+Up | the folder above |
+| Alt+Left, Alt+Right | back, forward |
+| Tab | to the places at the left, and back |
+| Letters | the next name that starts with them |
+| F5 | read the folder again |
+
+Its settings are in `%APPDATA%\MochiFiles\files.toml` ([docs/config.md](docs/config.md)). Colours, corners, fonts and motion
+are Mochi Shell's: change them there and this window follows at once.
+
+## For developers
+
+Start with [AGENTS.md](AGENTS.md). It is written for people and coding agents alike.
+
+MIT licence. Thanks to [Arke](https://github.com/Koimsurai/Arke) and
+[rustyfiles](https://github.com/gelenmedya/rustyfiles) for showing how good a file explorer can be.

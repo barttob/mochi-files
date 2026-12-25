@@ -1,0 +1,21 @@
+[package]
+name = "mochi-files"
+description = "mochi-files.exe: Mochi's file explorer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+files-core.workspace = true
+files-window.workspace = true
+mochi-core.workspace = true
+mochi-glaze.workspace = true
+mochi-look.workspace = true
+mochi-ui.workspace = true
+mochi-windows.workspace = true
+
+[lints]
+workspace = true

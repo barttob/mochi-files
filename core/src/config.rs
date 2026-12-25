@@ -1,0 +1,76 @@
+//! files.toml: Mochi Files' own settings. How things look is not among them: that is Mochi Shell's `[glaze]`.
+//!
+//! Every table refuses names it does not know and checks its values, so a mistake is shown with its line and the last
+//! settings that worked stay.
+
+use mochi_core::config::ConfigError;
+use serde::Deserialize;
+use toml::Spanned;
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Config {
+    pub view: View,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct View {
+    /// Show hidden files and folders.
+    pub hidden: bool,
+    /// How tall a row is, DIPs.
+    pub row_height: Spanned<f32>,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { hidden: false, row_height: Spanned::new(0..0, 32.0) }
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let config: Self = toml::from_str(text).map_err(|error| {
+            let at = error.span().map_or(0, |span| span.start);
+            ConfigError::at(text, at, error.message())
+        })?;
+        let height = *config.view.row_height.get_ref();
+        if !(24.0..=64.0).contains(&height) {
+            let at = config.view.row_height.span().start;
+            return Err(ConfigError::at(text, at, format!("row_height must be from 24 to 64, not {height}")));
+        }
+        Ok(config)
+    }
+}
+
+/// What a new files.toml holds: every option at its default, switched off.
+pub const TEMPLATE: &str = "\
+# files.toml: Mochi Files settings. Saved changes apply at once.
+# Colours, corners, fonts and motion are Mochi Shell's: [glaze] in mochi.toml, or Mochi Tune.
+
+# [view]
+# hidden = false                # show hidden files and folders
+# row_height = 32               # 24 to 64 DIPs
+";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mistakes_name_their_line() {
+        let line = |text: &str| Config::parse(text).unwrap_err().line;
+        assert_eq!(line("[view]\nhiden = true"), 2);
+        assert_eq!(line("[view]\nhidden = true\nrow_height = 5"), 3);
+        assert_eq!(line("[view]\nrow_height = nan"), 2);
+    }
+
+    #[test]
+    fn the_template_shows_the_defaults() {
+        let on = TEMPLATE.replace("# [", "[").replace("# hidden", "hidden").replace("# row", "row");
+        let (written, default) = (Config::parse(&on).unwrap(), Config::default());
+        assert_eq!(written.view.hidden, default.view.hidden);
+        assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());
+        assert_eq!(Config::parse(TEMPLATE).unwrap(), default);
+    }
+}

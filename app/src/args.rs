@@ -1,0 +1,83 @@
+//! The command line.
+
+use std::path::PathBuf;
+
+pub const USAGE: &str = "\
+Usage:
+  mochi-files [folder]                     open a folder (your user folder without one)
+      --config <file>                      settings other than %APPDATA%\\MochiFiles\\files.toml
+      --exit-after-ms <n>                  close again, for measuring
+  mochi-files render                       draw the window's looks as PNG files, with sample data
+      --light  --scale <percent>  --out <folder>
+  mochi-files help";
+
+#[derive(Debug, PartialEq)]
+pub enum Role {
+    Window { folder: Option<PathBuf>, config: Option<PathBuf>, exit_after_ms: Option<u32> },
+    Render(Render),
+    Help,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Render {
+    pub light: bool,
+    pub scale: f32,
+    pub out: PathBuf,
+}
+
+pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Role, String> {
+    let mut arguments = arguments.into_iter().peekable();
+    match arguments.peek().map(String::as_str) {
+        Some("help" | "--help" | "-h") => return Ok(Role::Help),
+        Some("render") => {
+            arguments.next();
+            let mut render = Render { light: false, scale: 1.0, out: r"target\render".into() };
+            while let Some(argument) = arguments.next() {
+                let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
+                match argument.as_str() {
+                    "--light" => render.light = true,
+                    "--scale" => {
+                        let percent = value()?.parse::<u16>().ok().filter(|p| (50..=400).contains(p));
+                        render.scale = f32::from(percent.ok_or("--scale must be from 50 to 400")?) / 100.0;
+                    }
+                    "--out" => render.out = value()?.into(),
+                    other => return Err(format!("render does not know {other}")),
+                }
+            }
+            return Ok(Role::Render(render));
+        }
+        _ => {}
+    }
+    let (mut folder, mut config, mut exit_after_ms) = (None, None, None);
+    while let Some(argument) = arguments.next() {
+        let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
+        match argument.as_str() {
+            "--config" => config = Some(value()?.into()),
+            "--exit-after-ms" => exit_after_ms = Some(value()?.parse().map_err(|_| "--exit-after-ms needs a number")?),
+            option if option.starts_with("--") => return Err(format!("there is no option {option}")),
+            _ if folder.is_some() => return Err("one folder at a time".into()),
+            path => folder = Some(path.into()),
+        }
+    }
+    Ok(Role::Window { folder, config, exit_after_ms })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(line: &str) -> Result<Role, String> {
+        parse(line.split_whitespace().map(str::to_string))
+    }
+
+    #[test]
+    fn reads_folders_and_options() {
+        let window = |folder: &str, ms| Role::Window { folder: Some(folder.into()), config: None, exit_after_ms: ms };
+        assert_eq!(read(r"D:\x --exit-after-ms 5"), Ok(window(r"D:\x", Some(5))));
+        assert!(matches!(read(""), Ok(Role::Window { folder: None, .. })));
+        assert!(matches!(read("render --scale 150 --light"), Ok(Role::Render(Render { light: true, scale: 1.5, .. }))));
+        for wrong in ["a b", "--nope", "--config", "render --scale 5", "render x", "--exit-after-ms x"] {
+            assert!(read(wrong).is_err(), "{wrong}");
+        }
+    }
+}

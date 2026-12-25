@@ -1,0 +1,125 @@
+# Mochi Files: guidelines
+
+## What this is
+
+A file explorer for Windows 11, native Rust, one small program. Faster than Explorer, easier to use, made to the user's
+liking, and part of the Mochi family: it looks and behaves as if it were a part of Mochi Shell, while being a program of its
+own. Ideas come from Arke and rustyfiles (`docs/inspiration.md`); **Arke's code must not be copied** (AGPL).
+
+Read before working: this file, then `docs/design.md` for anything seen, `docs/files.md` for anything that touches files or
+Windows' shell, `docs/mochi.md` for the shared code. `ROADMAP.md` says what comes next and `docs/decisions/` why things are as
+they are.
+
+**What works now:** a window that reads folders off the interface thread, sorts, goes back, forward and up, finds names by
+typing, opens files, lists the user's folders and drives, follows Mochi's look live, and follows `files.toml`. It changes no
+file. Everything else is in the ROADMAP.
+
+## Never lose a user's file
+
+This rule goes before every other one, speed included.
+
+- Never overwrite, merge or replace without having asked. Create with `create_new`; on a clash, ask or take a free name.
+- Delete goes to the Recycle Bin. For good only when the user said so in those words, or there is no Recycle Bin and they
+  agreed.
+- A move across drives is a copy, a check, then a delete, in that order. A cancelled or failed one leaves the original
+  whole and says what is where.
+- Everything that changes files can be undone, or says beforehand that it cannot.
+- Code that changes files is tested in a folder of its own under `%TEMP%`, with the hard names in `docs/files.md`. Never try it on
+  the user's real folders.
+
+## How it is built
+
+```
+Windows ──event──▶ window/shell.rs ──key, click──▶ State (window/logic.rs, pure) ──Ask──▶ Desk (services/)
+                        ▲    │                                                              │ a thread for each job
+                        │    └─State─▶ view::look (pure) ─DrawOps─▶ Painter                 │
+                        └───────────────── Waker, News ◀────────────────────────────────────┘
+look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windows ──▶ look/
+```
+
+- **`State` holds everything shown.** Events change it, `view::look` draws it whole each time, and only rows in sight are laid
+  out. What has to happen outside comes back as an `Ask`. Never do work in `logic.rs` or `view.rs`.
+- **Every read has a number.** An answer that is not the latest is dropped. A server that hangs holds up its own thread only.
+- **Rows shown are the old folder's until the new one is read**, so nothing flashes; `State::reading` keeps them from being
+  opened.
+- **The cursor belongs to a name, not a place.** After a refresh it is on the same file, or on what took its place.
+
+| Path | What |
+| --- | --- |
+| `app/` | `mochi-files.exe`: arguments, the `render` role, icon and manifest |
+| `core/` | `files-core`: entries and their order, history, sizes, `files.toml`. No Windows, no I/O |
+| `services/` | `files-services`: `Desk` (work off the interface thread), reading, places |
+| `window/` | `files-window`: `logic.rs` (state), `view.rs` (drawing and hits), `shell.rs` (the window) |
+| `look/` | `mochi-look`: Mochi's theme, live |
+| `mochi/`, `reference/` | From Mochi Shell. **Never edit**; see `docs/mochi.md` |
+| `assets/` | `make.py` makes the icon. Never edit its output |
+
+Where to look in `reference/` before writing something new:
+
+| For | See |
+| --- | --- |
+| Lists with a filter, an action list on Ctrl+K, key caps | `reference/surfaces/pop/` |
+| An app window with settings, lists that drop down, dragging | `reference/tools/tune/kit.rs`, `dropdown.rs` and `settings/` beside it |
+| Grids with previews | `reference/surfaces/flip/view.rs` |
+| Drag and drop, in and out | `reference/services/pocket/`, `mochi/core/mochi-windows/src/dragdrop.rs` |
+| Pictures of files, small | `reference/services/thumbs.rs` |
+| Files that must not tear | `reference/services/store.rs` |
+| A pipe that answers commands | `reference/services/commands/`, `reference/app/src/roles/run.rs` |
+| Installer, updates, crash reports | `reference/tools/fresh/` |
+
+## Commands
+
+```powershell
+cargo run -- D:\some\folder                          # the window
+cargo run -- D:\some\folder --config test.toml       # without touching the real settings
+cargo run -- render --scale 150 [--light]            # the looks as PNGs in target\render: look at them after a visual change
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test -p files-core -p files-services -p files-window -p mochi-files -p mochi-look
+scripts/measure.ps1 [-Record]                        # memory, processor, size and start against the budgets
+scripts/sync-mochi.ps1 -From <checkout of Mochi>     # the shared code
+```
+
+## Budgets
+
+| What | Limit |
+| --- | --- |
+| Start to the first frame | 200 ms |
+| A folder of 100,000 files, from the key press to the sorted list | 250 ms |
+| Work on the interface thread for one event | 8 ms |
+| Memory, one window with an ordinary folder | 40 MB |
+| Memory for each 100,000 files listed | 30 MB |
+| Processor, idle | 0.1% |
+| Program | 10 MB |
+
+## Code conventions
+
+The shell's, unchanged (`reference/mochi-guidelines.md` has them at length):
+
+- Every file opens with a one-sentence `//!` doc that says what it is for. rustfmt with `rustfmt.toml`; clippy without a
+  warning. Rust 1.88 or newer, edition 2024, MSVC, Cargo only.
+- `unsafe` is forbidden in every crate but the Windows one, and WinRT calls count as Windows calls. See
+  `docs/mochi.md` for where a new Windows call goes.
+- **Pure where it decides, thin where it acts.** What to show and what a key means are plain functions and structs with
+  tests. Windows, threads and files are at the edge.
+- **The interface thread never waits**: no file, network, registry, process or COM call that can block. Work runs on a
+  named thread, sends its news through a channel and wakes the window (`Waker`).
+- A window handler that is busy gets no nested events. After `destroy()` call `window::quit()` yourself
+  (`mochi/core/mochi-windows/src/window.rs`, `dispatch`).
+- Dependencies: `windows`, `windows-core`, `windows-numerics`, `serde`, `toml`. Anything else needs a decision record that
+  says what it costs in size, time to build and trust. No web view, no async runtime, no GPUI or other UI framework.
+- Sizes are DIPs until they are drawn. Off means off.
+- Comments say why, not what, in plain English. British spelling, in the code too (`colour`, `centre`, `minimise`).
+- Tests guard behaviour someone would miss, with real cases and edges. None for wiring or for what a type already says.
+- Commit subjects are written for users, since they become the release notes: "Folders open in the background with a
+  middle click". Start one with `Internal: ` when users would not notice.
+
+## A change is finished when
+
+- it does one thing, and what it decides has tests;
+- switched off, it creates no window, thread, timer or hook;
+- it works at 100, 150 and 200% and on two screens with different scales;
+- it works with the keyboard alone and with animations off;
+- a new setting has a default, a check that names its line, a test, and its place in `TEMPLATE` and `docs/config.md`;
+- whatever goes online or is stored is in `docs/privacy.md`, in the same change;
+- no budget is broken, and the ROADMAP's box is ticked only for what was tried.

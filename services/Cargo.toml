@@ -1,0 +1,15 @@
+[package]
+name = "files-services"
+description = "Mochi Files' work off the interface thread: reading folders, sorting, places"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+files-core.workspace = true
+mochi-windows.workspace = true
+
+[lints]
+workspace = true

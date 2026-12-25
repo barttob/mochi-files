@@ -1,0 +1,141 @@
+# Mochi Files roadmap
+
+What to build, in which order, and how to tell that each phase is finished. A box is ticked when it was tried, not when it was
+written. What a finished change needs is in [AGENTS.md](AGENTS.md#a-change-is-finished-when).
+
+| Phase | Builds | Release |
+| --- | --- | --- |
+| 0 | The foundation: Mochi's look, a window that lists folders | none |
+| 1 | A list that is quick and complete, and changes nothing | none |
+| 2 | Tabs, two panes, views | 0.1, private |
+| 3 | Copy, move, delete, rename, undo | 0.2, private |
+| 4 | Menus, Ctrl+K, dragging, renaming many | 0.3, first public alpha |
+| 5 | Previews and thumbnails | 0.4 |
+| 6 | Search, and opening folders instead of Explorer | 0.5, beta |
+| 7 | Archives, settings window, layouts | 0.6 |
+| 8 | Finish | 1.0 |
+
+Nothing that changes files goes out before phase 3's tests pass. Nobody else gets the program before the installer, crash
+reports and the privacy page are there.
+
+## Phase 0: foundation
+
+- [x] A workspace with Mochi's shared crates, and a script that brings them up to date
+- [x] Mochi's look from `mochi.toml`, the flavour, the profiles and the wallpaper, live
+- [x] A window in the family's look, resizable, with its own title strip
+- [x] Folders read and sorted off the interface thread; late answers dropped
+- [x] Back, forward, up, the path, places, drives, finding by typing, opening files
+- [x] `files.toml`, live, with mistakes shown and their line
+- [x] `render` for looking at changes without a desktop
+- [ ] Tried at 150 and 200% on a real screen, and dragged between screens with different scales
+- [ ] Icon, name and window title seen in the taskbar, in Mochi's Tasks and in Flip
+- [ ] CI has run on GitHub
+
+## Phase 1: the list
+
+**Goal:** the best place to look at a folder, before it can change one.
+
+### In this order
+1. [ ] `files-windows`, the crate for this project's own Windows calls, with known folders as its first
+2. [ ] `Entry` keeps the real name (`OsString`); names that are not valid Unicode open too
+3. [ ] A watch for the folder shown only, that speaks even while the folder keeps changing (`docs/files.md`)
+4. [ ] Changes go into the list in place; the cursor, what is chosen and the scroll stay
+5. [ ] Choosing several: Ctrl, Shift, Ctrl+A, dragging a frame, Space. By name, as the cursor is
+6. [ ] Smooth scrolling by pixels, and a scroll bar to drag
+7. [ ] Large folders come in parts, the first screen at once
+8. [ ] The path as text on Ctrl+L, with completion; `%VAR%`, `shell:` and `~` work
+9. [ ] Icons of programs, shortcuts and folders with their own, from a helper process
+10. [ ] The size of what is chosen, at the bottom; the sizes of folders when asked
+11. [ ] Dates in the user's own format, with daylight saving as it was on that day (now: today's offset)
+12. [ ] What a screen reader says: UI Automation for the list, the places and the path. Mochi has none yet, so this is new for the
+    family; begin with a decision record
+
+### Done when
+- [ ] 100,000 files are listed within the budget, and a million can be scrolled without a dropped frame
+- [ ] A folder in which another program renames 1,000 files a second can be used
+- [ ] An unplugged server spoils nothing but its own folder
+- [ ] You use it for a week to find things
+
+## Phase 2: tabs, panes and views
+
+- [ ] Tabs in the title strip: open, close, move, pin, name; Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+T
+- [ ] Tabs in the sidebar instead, for those who have many
+- [ ] Two folders side by side; the one in use is clear; F6 or Tab goes to the other
+- [ ] One window for folders opened from elsewhere, through a pipe of its own; a new window when asked
+- [ ] Tabs come back after a restart. This is the first thing stored: `docs/privacy.md` in the same change
+- [ ] Views: details, grid, columns. Each folder remembers its own
+- [ ] Columns of the list: which, in what order, how wide
+- [ ] Favourites in the sidebar: drag a folder there, move, name, remove
+- [ ] The window remembers its place on each set of screens
+
+**Done when** two projects can be worked on in one window for a day without opening Explorer.
+
+## Phase 3: changing files
+
+**Goal:** nobody ever loses a file. Read `docs/files.md` first.
+
+- [ ] A decision record: which operations, in which process, what happens on a crash, how undo is kept
+- [ ] New folder, new file, rename in place (the name without its extension chosen)
+- [ ] Delete to the Recycle Bin; for good with Shift and a question
+- [ ] Copy, cut, paste, both ways with Explorer
+- [ ] Copying and moving through `IFileOperation`, on a thread of its own
+- [ ] Jobs: progress, speed, pause, cancel; several at once, large ones on the same drive one after another
+- [ ] Clashes: keep both, replace, skip, for this one or all, with sizes and dates side by side
+- [ ] Undo and redo
+- [ ] "In use by" and "not enough rights" say who and what next
+- [ ] The engine of its own for many small files, once the tests below pass with it
+
+### Tests that must pass, automatically
+- [ ] Every operation with every name in `docs/files.md`
+- [ ] Cancelled at a random moment, 1,000 times: each file is whole at one end or the other
+- [ ] The process killed at a random moment, 100 times: the same
+- [ ] The target full, unplugged, read-only, FAT32 with a 5 GB file
+- [ ] Copies equal their originals in contents, dates, attributes and streams
+
+## Phase 4: doing things
+
+- [ ] Ctrl+K: every action for what is chosen, found by typing (`reference/surfaces/pop/`)
+- [ ] A short context menu of its own; "More" has Windows' own, run in a helper process
+- [ ] Dragging within the window, to and from other programs, to tabs and places; folders open under a resting drag
+- [ ] Renaming many: find and replace, numbers, dates, letters; every new name shown before
+- [ ] Open with, open a terminal here, copy the path, properties
+- [ ] With Mochi Shell: Add to Pocket, Pin to Box, long copies in the Blob (`docs/mochi.md`)
+- [ ] Shortcuts that can be changed, `[keys]` as in mochi.toml
+
+### Before others get it
+- [ ] Installer and uninstaller for one user, signed updates after a click, local crash reports (from `reference/tools/fresh/`,
+      with this program's own names and **its own signing key**)
+- [ ] `docs/privacy.md` is true
+- [ ] README with real screenshots, made by a script as the shell's are
+
+## Phase 5: seeing inside
+
+- [ ] Space shows a preview; arrows go on while it is open; Space or Escape closes it
+- [ ] Pictures, text and code, PDF, sound and video through what Windows has, each decoded in the helper process
+- [ ] A preview beside the list
+- [ ] Thumbnails in the grid, for what is in sight first, kept within a limit
+- [ ] Online-only files are never downloaded for any of this
+
+## Phase 6: finding, and being the one that opens
+
+- [ ] Ctrl+F finds in this folder and below as you type; with `type:`, `size:` and `date:`
+- [ ] An index of names for the drives, kept up to date, at low priority; off means no process and no file
+- [ ] The shell's Pop can ask it (a change in the shell)
+- [ ] Opening folders with this program instead of Explorer, Win+E too, back with one click and on uninstalling
+- [ ] `docs/system-changes.md`: every key it writes and what undoes it
+- [ ] The shell's `shell.reveal` uses it (a change in the shell)
+
+## Phase 7: made to fit
+
+- [ ] Archives open like folders: ZIP first, with a decision record for the dependency or its absence
+- [ ] A settings window like Tune, or a section in Tune: decide with a record
+- [ ] What the bars and the sidebar show, arranged by dragging
+- [ ] Rules for folders: which view, order and columns, by what is in them
+- [ ] Folder sizes as a picture
+
+## Phase 8: 1.0
+
+- [ ] A speed test inside the program, and `docs/benchmarks.md` that says how to repeat it
+- [ ] Two weeks on ten PCs without a lost file, a hang or a crash
+- [ ] A screen reader user has used it for a day
+- [ ] Every budget is met on an old laptop with a hard disk

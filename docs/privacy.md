@@ -1,0 +1,22 @@
+# Privacy
+
+Mochi Files has no account, no telemetry and no ads. **It goes online for nothing.** This page lists everything that could change that; if
+something is not listed here, Mochi Files does not do it.
+
+A folder on a server, or in a cloud drive you set up in Windows, is read through Windows when you go there. Mapped network drives are
+looked for when Mochi Files starts and when a drive comes or goes.
+
+## What it reads besides the folders you open
+
+| What | Why |
+| --- | --- |
+| Mochi Shell's `mochi.toml`, and from the running shell which profiles apply | to look the same |
+| Your wallpaper, Windows' dark mode and accent colour | for its colours |
+
+## What it keeps on your PC
+
+| Where | What |
+| --- | --- |
+| `%APPDATA%\MochiFiles\files.toml` | your settings |
+
+It keeps no list of the folders and files you open.

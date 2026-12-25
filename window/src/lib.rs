@@ -1,0 +1,8 @@
+//! Mochi Files' window. `logic` keeps what it shows and decides what keys and clicks mean, `view` draws that, both
+//! without Windows; `shell` holds the window, the painter and the threads' news together.
+
+pub mod logic;
+mod shell;
+pub mod view;
+
+pub use shell::{Options, run};
