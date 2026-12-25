@@ -53,8 +53,19 @@ pub struct Frame {
     pub date: fn(i64) -> String,
 }
 
+/// Where the parts of the window are that hold others.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Parts {
+    pub places: RectF,
+    pub path: RectF,
+    pub columns: RectF,
+    pub list: RectF,
+    pub footer: RectF,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Look {
+    pub parts: Parts,
     /// Everything but the rows.
     pub ops: Vec<DrawOp>,
     /// What scrolls, to be drawn over that and only inside `strip`.
@@ -134,11 +145,16 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
     let list = list(frame.width, frame.height);
     let bar = RectF::new(list.x, CAPTION_HEIGHT, list.w, BAR);
     let field = draw.bar(state, bar);
-    draw.head(state, RectF::new(list.x, list.y - HEAD, list.w, HEAD));
+    let columns = RectF::new(list.x, list.y - HEAD, list.w, HEAD);
+    draw.head(state, columns);
     draw.look.rows = draw.apart(|draw| draw.list(state, list));
     draw.look.over = draw.apart(|draw| draw.offers(state, field));
-    draw.footer(state, RectF::new(list.x, frame.height - FOOTER, list.w, FOOTER));
+    let footer = RectF::new(list.x, frame.height - FOOTER, list.w, FOOTER);
+    draw.footer(state, footer);
     draw.caption();
+    let wide = if frame.width >= SIDEBAR_FROM { SIDEBAR } else { 0.0 };
+    let places = RectF::new(0.0, CAPTION_HEIGHT, wide, frame.height - CAPTION_HEIGHT);
+    draw.look.parts = Parts { places, path: field, columns, list, footer };
     draw.look
 }
 
@@ -508,7 +524,8 @@ fn empty(state: &State) -> Option<&str> {
     }
 }
 
-fn summary(state: &State) -> String {
+/// What the footer says.
+pub fn summary(state: &State) -> String {
     if state.reading && state.entries.is_empty() {
         return "Reading…".into();
     }

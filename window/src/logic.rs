@@ -434,7 +434,8 @@ impl State {
         self.tally();
     }
 
-    fn position(&self, name: &OsStr) -> Option<usize> {
+    /// Where the file `name` is among the entries.
+    pub fn position(&self, name: &OsStr) -> Option<usize> {
         self.entries.iter().position(|entry| entry.file_name() == name)
     }
 
@@ -691,9 +692,9 @@ impl State {
 
     /// Scrolls no more than it takes for the whole row of the cursor to be in sight.
     fn reveal(&mut self) {
-        let Some(cursor) = self.cursor else { return };
-        let top = cursor as f64 * self.row();
-        self.scroll_to(self.goal.clamp((top + self.row() - self.room).min(top), top));
+        if let Some(cursor) = self.cursor {
+            self.show_row(cursor);
+        }
     }
 
     fn type_path(&mut self) {
@@ -783,7 +784,37 @@ impl State {
         self.reveal();
     }
 
-    fn open(&mut self, index: usize) -> Option<Ask> {
+    /// Puts the cursor on `index` and chooses nothing.
+    pub fn move_to(&mut self, index: usize) {
+        self.area = Area::List;
+        self.put(index, Modifiers { ctrl: true, ..Modifiers::default() });
+    }
+
+    pub fn choose_only(&mut self, index: usize) {
+        self.area = Area::List;
+        self.put(index, Modifiers::default());
+    }
+
+    /// Chooses the entry at `index` beside what is chosen, or no longer.
+    pub fn choose_too(&mut self, index: usize, chosen: bool) {
+        if self.entries.get(index).is_some_and(|entry| entry.chosen != chosen) {
+            self.toggle(index);
+        }
+    }
+
+    /// Scrolls no more than it takes for the row at `index` to be in sight.
+    pub fn show_row(&mut self, index: usize) {
+        let top = index as f64 * self.row();
+        self.scroll_to(self.goal.clamp((top + self.row() - self.room).min(top), top));
+    }
+
+    /// Puts `text` in place of the path being typed.
+    pub fn type_over(&mut self, text: &str) -> Option<Ask> {
+        let typing = self.typing.as_mut()?;
+        typing.text.set(text).then(|| typing.changed()).flatten()
+    }
+
+    pub fn open(&mut self, index: usize) -> Option<Ask> {
         // Until something of the folder is read, the rows are those of the one before.
         let entry = self.entries.get(index).filter(|_| !self.arriving)?;
         let path = self.here().join(entry.file_name());

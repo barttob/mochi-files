@@ -1,0 +1,443 @@
+//! The window in words, for a screen reader: what is in it, and what the reader's wishes mean. Pure, like `view`;
+//! `files_windows::reader` gives it to Windows.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
+
+use files_core::entry::{Column, Counted, Entry};
+use files_core::history::Step;
+use files_core::sizes;
+use files_windows::reader::{Act, Node, Role, Scene};
+use mochi_ui::RectF;
+
+use crate::logic::{Area, Ask, State, Target};
+use crate::view::{self, Frame, Look};
+
+/// What a node stands for, by name rather than by place, since places change until a reader's wish arrives.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Subject {
+    Window,
+    Places,
+    Place(PathBuf),
+    Bar,
+    Step(Step),
+    Crumb(PathBuf),
+    Path,
+    Offers,
+    Offer(String),
+    Columns,
+    Column(Column),
+    /// The list of this folder: another folder is another list, whose name is then read.
+    List(PathBuf),
+    /// The folder too, for the same reason.
+    Row(PathBuf, OsString),
+    Footer,
+    Count,
+}
+
+/// The window's scene, and what each node in it stands for.
+#[derive(Default)]
+pub struct Aloud {
+    subjects: HashMap<u64, Subject>,
+    remark: Option<String>,
+}
+
+struct Draft<'a> {
+    nodes: Vec<Node>,
+    subjects: HashMap<u64, Subject>,
+    look: &'a Look,
+    scale: f32,
+}
+
+impl Draft<'_> {
+    fn add(&mut self, parent: usize, role: Role, subject: Subject, name: impl Into<String>) -> usize {
+        // Always the same for the same subject; never 0.
+        let mut hasher = DefaultHasher::new();
+        subject.hash(&mut hasher);
+        let id = hasher.finish().max(1);
+        self.subjects.insert(id, subject);
+        self.nodes.push(Node { id, parent, role, name: name.into(), ..Node::default() });
+        self.nodes.len() - 1
+    }
+
+    fn pixels(&self, rect: RectF) -> Option<[f64; 4]> {
+        let place = [rect.x, rect.y, rect.w, rect.h].map(|at| f64::from(at * self.scale));
+        (rect.w > 0.0 && rect.h > 0.0).then_some(place)
+    }
+
+    /// Where `target` takes clicks.
+    fn hit(&self, target: &Target) -> Option<[f64; 4]> {
+        let rect = self.look.hits.iter().rev().find(|(_, hit)| hit == target).map(|(rect, _)| *rect)?;
+        self.pixels(rect)
+    }
+}
+
+impl Aloud {
+    /// The window as it is, and what to say that no node tells.
+    pub fn scene(&mut self, state: &State, look: &Look, frame: &Frame) -> (Scene, Option<String>) {
+        let mut draft = Draft { nodes: Vec::new(), subjects: HashMap::new(), look, scale: frame.scale };
+        let window = draft.add(0, Role::Window, Subject::Window, "Mochi Files");
+        draft.nodes[window].rect = draft.pixels(RectF::new(0.0, 0.0, frame.width, frame.height));
+        let mut focus = None;
+
+        let places = draft.add(window, Role::List, Subject::Places, "Places");
+        draft.nodes[places].rect = draft.pixels(look.parts.places);
+        for (i, place) in state.places.iter().enumerate() {
+            let node = draft.add(places, Role::Item, Subject::Place(place.path.clone()), &place.name);
+            draft.nodes[node].rect = draft.hit(&Target::Place(i));
+            draft.nodes[node].acts = true;
+            draft.nodes[node].focusable = true;
+            draft.nodes[node].chosen = Some(state.at_place() == Some(i));
+            draft.nodes[node].place = Some((i + 1, state.places.len()));
+            if state.area == Area::Places && state.place == i {
+                focus = Some(node);
+            }
+        }
+
+        let bar = draft.add(window, Role::Group, Subject::Bar, "Path");
+        draft.nodes[bar].rect = draft.pixels(look.parts.path);
+        for (step, name) in [(Step::Back, "Back"), (Step::Forward, "Forward"), (Step::Up, "Up")] {
+            let node = draft.add(bar, Role::Button, Subject::Step(step), name);
+            draft.nodes[node].rect = draft.hit(&Target::Step(step));
+            draft.nodes[node].acts = true;
+            draft.nodes[node].disabled = !state.can_go(step);
+        }
+        if let Some(typing) = &state.typing {
+            let field = draft.add(bar, Role::Field, Subject::Path, "Path");
+            draft.nodes[field].rect = draft.pixels(look.parts.path);
+            draft.nodes[field].focusable = true;
+            draft.nodes[field].text = Some(typing.text.to_string());
+            focus = Some(field);
+        } else {
+            let crumbs = state.crumbs();
+            let last = crumbs.len() - 1;
+            for (i, (name, path)) in crumbs.into_iter().enumerate() {
+                if i == last {
+                    let node = draft.add(bar, Role::Button, Subject::Path, name);
+                    draft.nodes[node].help = "Type another path".into();
+                    draft.nodes[node].rect = draft.hit(&Target::Path);
+                    draft.nodes[node].acts = true;
+                } else {
+                    let node = draft.add(bar, Role::Button, Subject::Crumb(path.clone()), name);
+                    draft.nodes[node].rect = draft.hit(&Target::Crumb(path));
+                    draft.nodes[node].acts = true;
+                }
+            }
+        }
+
+        let columns = draft.add(window, Role::Group, Subject::Columns, "Columns");
+        draft.nodes[columns].rect = draft.pixels(look.parts.columns);
+        for column in Column::ALL {
+            let Some(rect) = draft.hit(&Target::Column(column)) else { continue };
+            let node = draft.add(columns, Role::Heading, Subject::Column(column), column.title());
+            draft.nodes[node].rect = Some(rect);
+            draft.nodes[node].acts = true;
+            if state.order.column == column {
+                let way = if state.order.descending { "Sorted descending" } else { "Sorted ascending" };
+                draft.nodes[node].help = way.into();
+            }
+        }
+
+        let here = state.here().to_path_buf();
+        let list = draft.add(window, Role::List, Subject::List(here.clone()), state.title());
+        draft.nodes[list].rect = draft.pixels(look.parts.list);
+        draft.nodes[list].focusable = true;
+        draft.nodes[list].help = state.problem.clone().unwrap_or_else(|| items(state));
+        if state.end() > 0.0 {
+            let seen = f64::from(look.parts.list.h);
+            draft.nodes[list].scroll = Some((state.scroll / state.end() * 100.0, seen / (seen + state.end()) * 100.0));
+        }
+        // The cursor may be out of sight, and is what a reader wants most.
+        let shown = state.in_view();
+        let cursor = state.cursor.filter(|cursor| *cursor < state.entries.len());
+        let before = cursor.filter(|cursor| *cursor < shown.start);
+        let after = cursor.filter(|cursor| *cursor >= shown.end);
+        for i in before.into_iter().chain(shown).chain(after) {
+            let entry = &state.entries[i];
+            let subject = Subject::Row(here.clone(), entry.file_name().to_os_string());
+            let node = draft.add(list, Role::Item, subject, &entry.name);
+            draft.nodes[node].help = about(entry, frame);
+            draft.nodes[node].rect = draft.hit(&Target::Row(i));
+            draft.nodes[node].acts = true;
+            draft.nodes[node].focusable = true;
+            draft.nodes[node].chosen = Some(entry.chosen);
+            draft.nodes[node].place = Some((i + 1, state.entries.len()));
+            if focus.is_none() && cursor == Some(i) {
+                focus = Some(node);
+            }
+        }
+
+        let footer =
+            draft.add(window, Role::Text, Subject::Footer, state.notice.clone().unwrap_or_else(|| words(state)));
+        draft.nodes[footer].rect = draft.pixels(look.parts.footer);
+        if let Some(rect) = draft.hit(&Target::Count) {
+            let node = draft.add(window, Role::Button, Subject::Count, "Count size");
+            draft.nodes[node].rect = Some(rect);
+            draft.nodes[node].acts = true;
+        }
+
+        // Last, since they lie over the rest.
+        if let Some(typing) = state.typing.as_ref().filter(|typing| !typing.offers.is_empty()) {
+            let offers = draft.add(window, Role::List, Subject::Offers, "Folders");
+            for (i, name) in typing.offers.iter().enumerate() {
+                let node = draft.add(offers, Role::Item, Subject::Offer(name.clone()), name);
+                draft.nodes[node].rect = draft.hit(&Target::Offer(i));
+                draft.nodes[node].acts = true;
+                draft.nodes[node].chosen = Some(typing.offer == Some(i));
+                draft.nodes[node].place = Some((i + 1, typing.offers.len()));
+            }
+        }
+
+        let focus = draft.nodes[focus.unwrap_or(list)].id;
+        self.subjects = draft.subjects;
+        let remark = remark(state);
+        let new = remark != self.remark;
+        self.remark.clone_from(&remark);
+        let scene = Scene { nodes: draft.nodes, focus: frame.active.then_some(focus) };
+        (scene, remark.filter(|_| new && frame.active))
+    }
+
+    /// Does what a reader wants with the node `id`.
+    pub fn act(&self, state: &mut State, id: u64, act: Act) -> Option<Ask> {
+        let subject = self.subjects.get(&id)?;
+        let target = match subject {
+            Subject::Row(folder, name) => {
+                // The rows of a folder that is being left are not to be opened by their places in the next.
+                let index = state.position(name).filter(|_| *folder == state.here() && !state.is_arriving())?;
+                match act {
+                    Act::Focus => state.move_to(index),
+                    Act::Do => return state.open(index),
+                    Act::Choose => state.choose_only(index),
+                    Act::Add | Act::Remove => state.choose_too(index, act == Act::Add),
+                    Act::Show => state.show_row(index),
+                    _ => {}
+                }
+                return None;
+            }
+            Subject::List(_) => {
+                match act {
+                    Act::Focus => state.area = Area::List,
+                    Act::Page(down) => state.page(down),
+                    Act::Step(down) => state.scroll_by(if down { state.row() } else { -state.row() }, false),
+                    Act::ScrollTo(percent) => state.scroll_to(state.end() * percent / 100.0),
+                    _ => {}
+                }
+                return None;
+            }
+            Subject::Place(path) => {
+                let index = state.places.iter().position(|place| place.path == *path)?;
+                if act == Act::Focus {
+                    (state.area, state.place) = (Area::Places, index);
+                    return None;
+                }
+                Target::Place(index)
+            }
+            Subject::Path => match act {
+                Act::Type(text) => return state.type_over(&text),
+                _ if state.typing.is_some() => return None,
+                _ => Target::Path,
+            },
+            Subject::Offer(name) => {
+                Target::Offer(state.typing.as_ref()?.offers.iter().position(|offer| offer == name)?)
+            }
+            Subject::Step(step) => Target::Step(*step),
+            Subject::Crumb(path) => Target::Crumb(path.clone()),
+            Subject::Column(column) => Target::Column(*column),
+            Subject::Count => Target::Count,
+            Subject::Window | Subject::Places | Subject::Bar | Subject::Offers | Subject::Columns | Subject::Footer => {
+                return None;
+            }
+        };
+        matches!(act, Act::Do | Act::Choose).then(|| state.press(&target, 1, Default::default())).flatten()
+    }
+}
+
+fn items(state: &State) -> String {
+    match state.entries.len() {
+        _ if state.partial => "Reading…".into(),
+        0 => "Nothing in here".into(),
+        1 => "1 item".into(),
+        count => format!("{count} items"),
+    }
+}
+
+/// The footer, without the signs that only look good.
+fn words(state: &State) -> String {
+    view::summary(state).replace("   ·   ", ", ")
+}
+
+/// What the columns say of an entry.
+fn about(entry: &Entry, frame: &Frame) -> String {
+    let mut out = entry.kind();
+    if entry.hidden {
+        out.push_str(", hidden");
+    }
+    if !entry.folder || matches!(entry.counted, Counted::Done | Counted::Partly) {
+        out.push_str(if entry.counted == Counted::Partly { ", at least " } else { ", " });
+        out.push_str(&sizes::words(entry.size));
+    }
+    let date = (frame.date)(entry.modified);
+    if !date.is_empty() {
+        out.push_str(", changed ");
+        out.push_str(&date);
+    }
+    out
+}
+
+/// What is to be said as soon as it is so: something that went wrong, the folder a typed path would go on with, how much
+/// is chosen, and how much is in what was counted.
+fn remark(state: &State) -> Option<String> {
+    if let Some(notice) = &state.notice {
+        return Some(notice.clone());
+    }
+    if let Some(typing) = &state.typing {
+        return typing.offers.get(typing.offer?).cloned();
+    }
+    let chosen = state.chosen;
+    let counted = || state.cursor.and_then(|i| state.entries.get(i)).is_some_and(|e| e.counted != Counted::No);
+    // One alone is read as the list's own; what is still being counted would never be silent.
+    ((chosen.count > 1 || (chosen.count == 1 && counted())) && chosen.counting == 0).then(|| words(state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mochi_glaze::Theme;
+    use mochi_ui::{Font, Measure};
+
+    struct Fixed;
+
+    impl Measure for Fixed {
+        fn text(&self, text: &str, font: &Font) -> (f32, f32) {
+            (text.chars().count() as f32 * font.size * 0.5, font.size * 1.3)
+        }
+    }
+
+    fn sample(name: &str) -> State {
+        view::samples().into_iter().find(|(sample, _)| *sample == name).unwrap().1
+    }
+
+    fn tell(aloud: &mut Aloud, state: &mut State, active: bool) -> (Scene, Option<String>) {
+        let (width, height) = (1080.0, 700.0);
+        state.fit(view::strip(width, height).h);
+        let date = view::sample_date;
+        let frame = Frame { width, height, scale: 2.0, maximised: false, active, hover: None, caption: None, date };
+        let look = view::look(state, &frame, &Theme::default(), &Fixed);
+        aloud.scene(state, &look, &frame)
+    }
+
+    fn node<'a>(scene: &'a Scene, name: &str) -> &'a Node {
+        scene.nodes.iter().rfind(|node| node.name == name).unwrap_or_else(|| panic!("no {name}"))
+    }
+
+    fn focused(scene: &Scene) -> &str {
+        scene.nodes.iter().find(|node| Some(node.id) == scene.focus).map_or("", |node| &node.name)
+    }
+
+    #[test]
+    fn every_look_has_whole_scenes() {
+        for (name, mut state) in view::samples() {
+            let (scene, _) = tell(&mut Aloud::default(), &mut state, true);
+            let mut ids: Vec<u64> = scene.nodes.iter().map(|node| node.id).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), scene.nodes.len(), "{name}: each has an id of its own");
+            for (i, node) in scene.nodes.iter().enumerate() {
+                assert!(node.parent < i || i == 0, "{name}: {node:?}");
+                assert!(!node.name.is_empty(), "{name}: {node:?} has nothing to say");
+            }
+            assert!(!focused(&scene).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_row_says_what_its_columns_do() {
+        let mut state = sample("list");
+        let (scene, said) = tell(&mut Aloud::default(), &mut state, true);
+        let row = node(&scene, "kyoto 1.jpg");
+        assert_eq!(row.help, "JPG file, 2.9 MB, changed 2026-12-21 12:00");
+        assert_eq!((row.place, row.chosen), (Some((5, 37)), Some(false)));
+        let rect = row.rect.unwrap();
+        assert_eq!((rect[1], rect[3]), (2.0 * (106.0 + 4.0 * 32.0), 64.0), "in pixels");
+        assert!(node(&scene, ".thumbs").help.starts_with("File, hidden"));
+        assert_eq!((focused(&scene), said), (".thumbs", None));
+        let list = scene.nodes.iter().find(|node| node.role == Role::List && node.scroll.is_some()).unwrap();
+        assert_eq!((list.name.as_str(), list.help.as_str()), ("Kyoto", "37 items"));
+    }
+
+    #[test]
+    fn the_cursor_is_there_out_of_sight_and_the_keyboard_only_in_front() {
+        let mut state = sample("list");
+        let mut aloud = Aloud::default();
+        let (id, rows) = {
+            let (scene, _) = tell(&mut aloud, &mut state, true);
+            (scene.focus, scene.nodes.len())
+        };
+        state.scroll_to(state.end());
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!((scene.focus, node(&scene, ".thumbs").rect), (id, None), "the same as before");
+        assert!(scene.nodes.len() <= rows + 2);
+        assert_eq!(tell(&mut aloud, &mut state, false).0.focus, None);
+    }
+
+    #[test]
+    fn remarks_are_made_once() {
+        let mut state = sample("list");
+        let mut aloud = Aloud::default();
+        assert_eq!(tell(&mut aloud, &mut state, true).1, None);
+        state.key(0x41, mochi_ui::edit::Modifiers { ctrl: true, ..Default::default() });
+        assert_eq!(tell(&mut aloud, &mut state, true).1.as_deref(), Some("37 items, 37 chosen"));
+        assert_eq!(tell(&mut aloud, &mut state, true).1, None);
+        state.notice = Some("Cannot open it".into());
+        assert_eq!(tell(&mut aloud, &mut state, true).1.as_deref(), Some("Cannot open it"));
+    }
+
+    #[test]
+    fn wishes_reach_what_was_meant_even_when_it_has_moved() {
+        let mut state = sample("list");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        let id = |name: &str| node(&scene, name).id;
+        state.changed(vec![files_core::changes::Change::Gone("Food".into())]);
+        aloud.act(&mut state, id("kyoto 3.jpg"), Act::Choose);
+        aloud.act(&mut state, id("kyoto 5.jpg"), Act::Add);
+        aloud.act(&mut state, id("kyoto 5.jpg"), Act::Add);
+        let chosen = |state: &State| {
+            state.entries.iter().filter(|e| e.chosen).map(|e| e.name.clone()).collect::<Vec<_>>().join(", ")
+        };
+        assert_eq!(chosen(&state), "kyoto 3.jpg, kyoto 5.jpg");
+        aloud.act(&mut state, id("kyoto 3.jpg"), Act::Remove);
+        assert_eq!(chosen(&state), "kyoto 5.jpg");
+        aloud.act(&mut state, id("kyoto 9.jpg"), Act::Focus);
+        assert_eq!(
+            (chosen(&state).as_str(), &*state.entries[state.cursor.unwrap()].name),
+            ("kyoto 5.jpg", "kyoto 9.jpg")
+        );
+        assert_eq!(aloud.act(&mut state, id("Food"), Act::Do), None, "gone");
+        let file = r"C:\Users\mochi\Pictures\Kyoto\tickets.pdf";
+        state.scroll_to(state.end());
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(aloud.act(&mut state, node(&scene, "tickets.pdf").id, Act::Do), Some(Ask::Open(file.into())));
+        assert_eq!(aloud.act(&mut state, node(&scene, "Downloads").id, Act::Do), Some(Ask::Read));
+        assert_eq!(aloud.act(&mut state, node(&scene, "tickets.pdf").id, Act::Do), None, "of the folder just left");
+    }
+
+    #[test]
+    fn a_path_can_be_given_as_a_whole() {
+        let mut state = sample("list");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        aloud.act(&mut state, scene.nodes.iter().find(|node| node.help == "Type another path").unwrap().id, Act::Do);
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Path");
+        let field = scene.focus.unwrap();
+        assert_eq!(aloud.act(&mut state, field, Act::Type(r"D:\a".into())), Some(Ask::Folders(r"D:\".into())));
+        state.offered(r"D:\", vec!["abc".into()]);
+        state.key(0x28, Default::default());
+        let (scene, said) = tell(&mut aloud, &mut state, true);
+        assert_eq!((said.as_deref(), node(&scene, "abc").chosen), (Some("abc"), Some(true)));
+        assert_eq!(aloud.act(&mut state, node(&scene, "abc").id, Act::Do), Some(Ask::Find(r"D:\abc".into())));
+    }
+}

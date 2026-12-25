@@ -50,8 +50,9 @@ reports and the privacy page are there.
 9. [x] Icons of programs, shortcuts and folders with their own, from a helper process
 10. [x] The size of what is chosen, at the bottom; the sizes of folders when asked
 11. [x] Dates in the user's own format, with daylight saving as it was on that day
-12. [ ] What a screen reader says: UI Automation for the list, the places and the path. Mochi has none yet, so this is new for the
+12. [x] What a screen reader says: UI Automation for the list, the places and the path. Mochi has none yet, so this is new for the
     family; begin with a decision record
+    - [ ] Listened to with Narrator and with NVDA
 
 ### Done when
 - [ ] 100,000 files are listed within the budget (done), and a million can be scrolled without a dropped frame (each frame takes

@@ -113,6 +113,12 @@ long names, which end in "…". A layout test checks it.
 - Text fields: `mochi_ui::edit::Editor` with `Window::text_mouse`. Never edit typed text by hand.
 - A surface that took the keyboard gives it back to the window it came from (`toplevel::give_back`).
 
+## Heard, not seen
+
+- Whatever is drawn or takes clicks has a name for screen readers, and the keyboard is always on one of them.
+- First the name, then what else there is to know, in the order of the columns. No signs that only look good.
+- What happens elsewhere than where the keyboard is, and matters, is said once, by itself.
+
 ## Words
 
 Plain, short and calm, in British English ("colour", "minimise"), like a person who knows and does not show off.

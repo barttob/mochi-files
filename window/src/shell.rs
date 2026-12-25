@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use files_services::{Desk, News};
 use files_windows::dates;
+use files_windows::reader::{Act, Reader};
 use mochi_core::geometry::Rect;
 use mochi_glaze::{Scheme, Theme};
 use mochi_look::LookWatch;
@@ -19,6 +20,7 @@ use mochi_windows::paint::{Painter, Surface};
 use mochi_windows::window::{self, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec};
 use mochi_windows::{composition, monitors, process};
 
+use crate::aloud::Aloud;
 use crate::frames::Frames;
 use crate::logic::{Ask, Spot, State, Target};
 use crate::view::{self, Frame, Look};
@@ -54,6 +56,12 @@ struct Files {
     active: bool,
     /// The number of the read under way.
     asked: u64,
+    /// Answers screen readers.
+    reader: Reader,
+    /// What it answers, made only once somebody has asked.
+    aloud: Aloud,
+    /// What readers want done, with which node.
+    wishes: Receiver<(u64, Act)>,
     themes: Receiver<Theme>,
     looks: LookWatch,
     desk: Desk,
@@ -109,6 +117,22 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
             waker.wake();
         }
     });
+    let (tx, wishes) = channel();
+    let asked = slot.clone();
+    let first = move || {
+        // Busy, or not there yet: the question comes again.
+        if let Ok(mut slot) = asked.try_borrow_mut()
+            && let Some(files) = slot.as_mut()
+        {
+            files.tell();
+        }
+    };
+    let wish = move |id, act| {
+        if tx.send((id, act)).is_ok() {
+            waker.wake();
+        }
+    };
+    let reader = Reader::start(window.id().raw(), first, wish);
     let mut files = Files {
         state: State::new(options.folder),
         theme,
@@ -120,6 +144,9 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         caption: None,
         active: true,
         asked: 0,
+        reader,
+        aloud: Aloud::default(),
+        wishes,
         themes,
         looks,
         desk: Desk::new(waker, options.settings),
@@ -191,8 +218,19 @@ impl Files {
         }
     }
 
+    /// Shows readers the window as it is.
+    fn tell(&mut self) {
+        let (scene, say) = self.aloud.scene(&self.state, &self.look, &self.frame());
+        self.reader.show(scene, say);
+    }
+
     /// Takes news from the threads.
     fn woke(&mut self) {
+        let wishes: Vec<(u64, Act)> = self.wishes.try_iter().collect();
+        for (id, act) in wishes {
+            let ask = self.aloud.act(&mut self.state, id, act);
+            self.ask(ask);
+        }
         if let Some(theme) = self.themes.try_iter().last() {
             self.set_theme(theme);
         }
@@ -257,6 +295,21 @@ impl Files {
         self.state.fit(view::strip(width, height).h);
     }
 
+    /// The window apart from its state.
+    fn frame(&self) -> Frame {
+        let (width, height) = self.size();
+        Frame {
+            width,
+            height,
+            scale: self.scale(),
+            maximised: self.window.is_maximised(),
+            active: self.active,
+            hover: self.hover.clone(),
+            caption: self.caption,
+            date: dates::words,
+        }
+    }
+
     /// A failed paint leaves the last frame; the next change tries again.
     fn paint(&mut self) {
         let _ = self.try_paint();
@@ -266,13 +319,13 @@ impl Files {
         let scale = self.scale();
         let (w, h) = self.window.client_size();
         let (w, h) = (w.max(1) as u32, h.max(1) as u32);
-        let (width, height) = (w as f32 / scale, h as f32 / scale);
+        let frame = self.frame();
         if self.surface.size() != (w, h) {
             self.drawn[0] = None;
             self.surface.resize(w, h)?;
             self.panel.set_rect(0.0, 0.0, w as f32, h as f32)?;
         }
-        let strip = view::strip(width, height);
+        let strip = view::strip(frame.width, frame.height);
         let (top, bottom) = ((strip.y * scale).round() as i32, (strip.bottom() * scale).round() as i32);
         if self.rows_at != top {
             // A surface stays where it was put, so another scale takes a new one. The old one shows nothing.
@@ -287,16 +340,6 @@ impl Files {
             self.drawn[1] = None;
             self.rows.resize(strip_size.0, strip_size.1)?;
         }
-        let frame = Frame {
-            width,
-            height,
-            scale,
-            maximised: self.window.is_maximised(),
-            active: self.active,
-            hover: self.hover.clone(),
-            caption: self.caption,
-            date: dates::words,
-        };
         let mut look = view::look(&self.state, &frame, &self.theme, self.painter.measurer());
         let mut all = std::mem::take(&mut look.ops);
         all.extend(look.over.iter().cloned());
@@ -411,6 +454,11 @@ impl Files {
         }
         if stays {
             self.find_icons();
+            // Not while rows are in motion, nor while those of a folder already left are shown.
+            let still = !self.state.is_gliding() && self.beyond == 0.0 && !self.state.is_arriving();
+            if still && self.reader.is_asked() {
+                self.tell();
+            }
         }
         stays
     }
