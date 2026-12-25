@@ -26,6 +26,8 @@ pub enum Role {
     Render(Render),
     /// Started by the window for itself (`files_services::icons`); not in `USAGE`.
     Icons,
+    /// The same (`files_services::bin`).
+    Bin,
     Help,
 }
 
@@ -42,6 +44,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, Stri
     match arguments.peek().and_then(|first| first.to_str()) {
         Some("help" | "--help" | "-h") => return Ok(Role::Help),
         Some(files_services::icons::ROLE) => return Ok(Role::Icons),
+        Some(files_services::bin::ROLE) => return Ok(Role::Bin),
         Some("render") => {
             arguments.next();
             let mut render = Render { light: false, scale: 1.0, out: r"target\render".into() };

@@ -224,6 +224,7 @@ impl State {
         self.typing = None;
         self.picking = None;
         self.menu = None;
+        self.question = None;
         let place = &self.places[index];
         self.carry = Some(Carry {
             name: place.name.clone(),

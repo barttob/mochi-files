@@ -42,6 +42,10 @@ pub struct Tabs {
     pub(super) spent: Vec<Entry>,
     /// Changes of files that are still to be asked for.
     pub(super) jobs: Vec<Job>,
+    /// How many are not done yet, what the last of them does, and whether that is to be said.
+    pub(super) going: usize,
+    pub(super) doing: &'static str,
+    pub(super) late: bool,
     /// In the sidebar: how many there is room for, and how many are above those in sight.
     room: usize,
     above: f64,
@@ -222,6 +226,7 @@ impl State {
         self.typing = None;
         self.picking = None;
         self.menu = None;
+        self.question = None;
         self.notice = None;
         self.let_go();
         self.each(|state| {

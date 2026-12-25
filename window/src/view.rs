@@ -19,7 +19,7 @@ use mochi_ui::edit::{Editor, Modifiers};
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Area, Menu, Shown, Spot, State, Target};
+use crate::logic::{Area, Menu, Question, Shown, Spot, State, Target};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -72,6 +72,9 @@ const PICKER_HINT: f32 = 26.0;
 /// How wide the menu of a favourite is, and at most what follows the pointer when it carries a folder.
 const MENU: f32 = 240.0;
 const CARRIED: f32 = 220.0;
+/// How wide and high a question is, and what is around the words and answers in it.
+const QUESTION: (f32, f32) = (340.0, 148.0);
+const QUESTION_EDGE: f32 = 16.0;
 /// Windows' own colour for a Close button under the pointer.
 const CLOSE_HOVER: Rgba = Rgba::rgb(196, 43, 28);
 
@@ -471,6 +474,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.picker(state, pane.columns);
         draw.menu(state);
         draw.carried(state);
+        draw.question(state);
     });
     draw.caption();
     let wide = if frame.width >= SIDEBAR_FROM { SIDEBAR } else { 0.0 };
@@ -748,6 +752,36 @@ impl Draw<'_> {
             self.text(room, words, TextSize::Body, p.text);
             self.look.hits.push((rect, target));
             rect.y += OFFER;
+        }
+    }
+
+    /// The question whether to delete for good, in the middle of the window.
+    fn question(&mut self, state: &State) {
+        let Some(question) = &state.question else { return };
+        let p = self.theme.palette;
+        let (w, h) = (QUESTION.0.min(self.frame.width - 2.0 * PAD), QUESTION.1);
+        let (x, y) = ((self.frame.width - w) / 2.0, ((self.frame.height - h) * 0.4).max(CAPTION_HEIGHT));
+        let panel = RectF::new(x.round(), y.round(), w, h);
+        self.panel(panel);
+        self.look.hits.push((panel, Target::Question));
+        let line = |y: f32, h: f32| RectF::new(panel.x + QUESTION_EDGE, panel.y + y, w - 2.0 * QUESTION_EDGE, h);
+        let font = Font::heading(self.theme, TextSize::Subtitle);
+        let title = Question::TITLE.into();
+        self.look.ops.push(DrawOp::Text { rect: line(12.0, 24.0), text: title, font, colour: p.text, centre: false });
+        self.text(line(40.0, 22.0), question.what.clone(), TextSize::Body, p.text);
+        self.text(line(62.0, 20.0), question.more, TextSize::Caption, p.text_muted);
+        // From the right, the one that deletes last.
+        let mut right = panel.right() - QUESTION_EDGE + INSET;
+        for (i, answer) in Question::ANSWERS.into_iter().enumerate().rev() {
+            let wide = self.measure.text(answer, &self.font(TextSize::Body)).0 + 2.0 + 2.0 * INSET;
+            let rect = RectF::new(right - wide, panel.bottom() - 12.0 - PLACE, wide, PLACE);
+            let target = Target::Answer(i);
+            let pointed = self.hovers(&target);
+            self.back(rect, false, question.line == i, pointed);
+            let room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
+            self.text(room, answer, TextSize::Body, if i == 1 { p.warning } else { p.text });
+            self.look.hits.push((rect, target));
+            right = rect.x - 4.0;
         }
     }
 
@@ -1165,7 +1199,7 @@ impl Draw<'_> {
         let p = self.theme.palette;
         let (text, colour) = match &state.notice {
             Some(notice) => (notice.clone(), p.warning),
-            None => (summary(state), p.text_muted),
+            None => (state.doing().map_or_else(|| summary(state), str::to_string), p.text_muted),
         };
         let mut room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
         if state.notice.is_none() && state.chosen.uncounted > 0 {
@@ -1394,6 +1428,9 @@ pub fn samples() -> Vec<(&'static str, State)> {
     let mut renaming = list.clone();
     press(&mut renaming, 3, false);
     renaming.key(0x71, Modifiers::default());
+    let mut question = list.clone();
+    press(&mut question, 3, false);
+    question.key(0x2E, Modifiers { shift: true, ..Modifiers::default() });
     let mut near = list.clone();
     near.widen(852.0);
     near.key(0x33, Modifiers { ctrl: true, shift: true, alt: false });
@@ -1441,6 +1478,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("two", two),
         ("grid", grid),
         ("renaming", renaming),
+        ("question", question),
         ("in-columns", near),
         ("columns", columns),
         ("menu", menu),

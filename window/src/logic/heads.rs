@@ -39,6 +39,7 @@ impl State {
         self.typing = None;
         self.picking = None;
         self.menu = None;
+        self.question = None;
         if matches!(target, Target::There(_)) && !self.switch() {
             return true;
         }
@@ -108,6 +109,7 @@ impl State {
     /// be done with it.
     pub fn press_right(&mut self, target: Option<&Target>) {
         self.notice = None;
+        self.question = None;
         let Some(target) = target else { return };
         self.end_naming();
         match target.inner() {

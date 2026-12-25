@@ -14,7 +14,7 @@ use files_services::Group;
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
-use crate::logic::{Area, Ask, Menu, State, Target};
+use crate::logic::{Area, Ask, Menu, Question, State, Target};
 use crate::view::{self, Frame, Look, Pane};
 
 /// What a node stands for, by name rather than by place, since places change until a reader's wish arrives.
@@ -36,6 +36,9 @@ enum Subject {
     /// The menu of a favourite, and a line in it.
     Menu,
     Line(usize),
+    /// Whether to delete for good, and an answer.
+    Question,
+    Answer(usize),
     Bar,
     Step(Step),
     Crumb(PathBuf),
@@ -375,6 +378,22 @@ impl Aloud {
             }
         }
 
+        if let Some(question) = &state.question {
+            let words = format!("{} {}. {}", Question::TITLE, question.what, question.more);
+            let list = draft.add(window, Role::List, Subject::Question, words);
+            draft.nodes[list].rect = draft.hit(&Target::Question);
+            for (i, answer) in Question::ANSWERS.into_iter().enumerate() {
+                let node = draft.add(list, Role::Item, Subject::Answer(i), answer);
+                draft.nodes[node].rect = draft.hit(&Target::Answer(i));
+                draft.nodes[node].acts = true;
+                draft.nodes[node].focusable = true;
+                draft.nodes[node].place = Some((i + 1, Question::ANSWERS.len()));
+                if question.line == i {
+                    line = Some(node);
+                }
+            }
+        }
+
         let [list, typed, row] = used;
         let focus = line.or(typed).or(focus).or(row).or(list).map_or(0, |node| draft.nodes[node].id);
         self.subjects = draft.subjects;
@@ -427,6 +446,17 @@ impl Aloud {
                     Act::Page(down) => state.page(down),
                     Act::Step(down) => state.scroll_by(if down { state.row() } else { -state.row() }, false),
                     Act::ScrollTo(percent) => state.scroll_to(state.end() * percent / 100.0),
+                    _ => {}
+                }
+                return None;
+            }
+            Subject::Answer(line) => {
+                // The question may be another by now, and the same answer would then mean something else.
+                match (act, state.question.as_mut()) {
+                    (Act::Focus, Some(question)) => question.line = *line,
+                    (Act::Do, Some(question)) if question.line == *line => {
+                        return state.press(&Target::Answer(*line), 1, Default::default());
+                    }
                     _ => {}
                 }
                 return None;
@@ -505,6 +535,7 @@ impl Aloud {
             | Subject::Columns
             | Subject::Picker
             | Subject::Menu
+            | Subject::Question
             | Subject::Footer => {
                 return None;
             }
@@ -548,6 +579,9 @@ fn about(entry: &Entry, frame: &Frame) -> String {
 /// What is to be said as soon as it is so: something that went wrong, the folder a typed path would go on with, how much
 /// is chosen, and how much is in what was counted.
 fn remark(state: &State) -> Option<String> {
+    if let Some(question) = &state.question {
+        return Some(format!("{} {}. {}", Question::TITLE, question.what, question.more));
+    }
     if let Some(notice) = &state.notice {
         return Some(notice.clone());
     }
@@ -697,6 +731,21 @@ mod tests {
         assert_eq!(aloud.act(&mut state, field, Act::Type("b.jpg".into())), None);
         state.key(0x0D, Default::default());
         assert!(matches!(&state.jobs()[..], [files_services::Job::Rename { to, .. }] if to.ends_with("b.jpg")));
+    }
+
+    #[test]
+    fn deleting_for_good_is_asked_aloud_and_keeping_comes_first() {
+        let mut state = sample("question");
+        let mut aloud = Aloud::default();
+        let (scene, said) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Keep");
+        assert!(said.is_some_and(|said| said.starts_with("Delete for good? Fushimi") && said.contains("undone")));
+        let delete = node(&scene, "Delete for good").id;
+        aloud.act(&mut state, delete, Act::Do);
+        assert!(state.question.is_some() && state.jobs().is_empty(), "not without going there");
+        aloud.act(&mut state, delete, Act::Focus);
+        aloud.act(&mut state, delete, Act::Do);
+        assert_eq!((state.question, state.tabs.count()), (None, 1));
     }
 
     #[test]

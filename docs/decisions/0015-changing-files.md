@@ -8,9 +8,9 @@ This is for all of phase 3. What is built so far: a new folder, a new file, anot
 | --- | --- | --- |
 | New folder, new file | `create_dir` and `create_new`, with the first free name | taking it away, if nothing is in it |
 | Another name | `SetFileInformationByHandle` with `FileRenameInfo`, not replacing | the old name |
-| Delete to the Recycle Bin (next) | `IFileOperation` | bringing it back from there |
+| Delete to the Recycle Bin ([0016](0016-deleting.md)) | `IFileOperation` in a helper process | bringing it back from there |
 | Copy, move (after that) | `IFileOperation`, later an engine of its own for many small files | deleting the copy, moving back |
-| Delete for good | `IFileOperation`, after a question | nothing: the question says so |
+| Delete for good (0016) | `std::fs`, after a question | nothing: the question says so |
 
 - **`std::fs::rename` is never used on the user's files: it replaces without a word.** Windows refuses here itself when the name is taken, so
   nothing can come between looking and doing.
@@ -21,8 +21,8 @@ This is for all of phase 3. What is built so far: a new folder, a new file, anot
 
 ## In which process, on which thread
 
-- In the window's own process, on one thread (`files-change`), one job after another. These jobs run no other program's code. Copying and
-  deleting through `IFileOperation` may, so whether that needs the helper process is decided with it, by trying.
+- In the window's own process, on one thread (`files-change`), one job after another. These jobs run no other program's code. What goes
+  through `IFileOperation` may, so a helper process does that.
 - **That thread keeps the list of what was done.** An undo pressed right after a rename waits for it, and cannot catch the step before.
 
 ## What happens on a crash

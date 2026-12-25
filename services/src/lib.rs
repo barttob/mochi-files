@@ -5,6 +5,7 @@
 //! gone can hold one up for a minute; the next folder must not wait for it. `Pane::latest` lets an overtaken read stop
 //! early and its answer be dropped.
 
+pub mod bin;
 mod change;
 mod count;
 mod find;
@@ -12,6 +13,7 @@ mod follow;
 pub mod hand;
 pub mod icons;
 pub mod keep;
+mod pipe;
 mod places;
 mod read;
 
@@ -307,7 +309,7 @@ impl Desk {
             let (end, ended) = channel::<()>();
             self.work("files-change", move |tell| {
                 let _end = end;
-                let mut all = change::Changer::default();
+                let mut all = change::Changer::new(bin::take);
                 let let_go = |below: &Path| {
                     let (answer, answered) = channel();
                     tell(News::LetGo { below: below.into(), answer });

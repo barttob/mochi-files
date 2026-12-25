@@ -5,7 +5,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -14,6 +13,8 @@ use std::time::Duration;
 use files_windows::icon;
 use files_windows::job::Job;
 use mochi_core::events::Picture;
+
+use crate::pipe::{read_path, read_upto, write, write_path};
 
 /// The first argument that makes this program the helper.
 pub const ROLE: &str = "icons-helper";
@@ -25,9 +26,8 @@ const IDLE: Duration = Duration::from_secs(10);
 const STRIKES: usize = 3;
 /// Bytes of icons kept, for going back to a folder: a thousand small ones or some hundred large ones.
 const KEPT: usize = 4 << 20;
-/// The largest icon, pixels each way, and the longest path, UTF-16 units: more is not a question of ours.
+/// The largest icon, pixels each way: more is not a question of ours.
 const LARGEST: u32 = 256;
-const LONGEST: u32 = 32_768;
 
 /// Icons to find in a folder, those in sight first.
 pub(crate) struct Wanted {
@@ -40,27 +40,10 @@ pub(crate) struct Wanted {
     pub side: u32,
 }
 
-fn write(out: &mut impl Write, number: u32) -> io::Result<()> {
-    out.write_all(&number.to_le_bytes())
-}
-
-fn read(from: &mut impl Read) -> io::Result<u32> {
-    let mut number = [0; 4];
-    from.read_exact(&mut number)?;
-    Ok(u32::from_le_bytes(number))
-}
-
-fn read_upto(from: &mut impl Read, most: u32) -> io::Result<u32> {
-    let number = read(from)?;
-    if number > most { Err(io::ErrorKind::InvalidData.into()) } else { Ok(number) }
-}
-
 fn ask(out: &mut impl Write, path: &Path, side: u32) -> io::Result<()> {
-    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
-    let mut question = Vec::with_capacity(8 + units.len() * 2);
+    let mut question = Vec::new();
     write(&mut question, side)?;
-    write(&mut question, units.len() as u32)?;
-    question.extend(units.into_iter().flat_map(u16::to_le_bytes));
+    write_path(&mut question, path)?;
     out.write_all(&question)?;
     out.flush()
 }
@@ -82,10 +65,7 @@ fn answer(mut from: impl Read, mut out: impl Write, icon: impl Fn(&Path, u32) ->
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             side => side?,
         };
-        let mut name = vec![0; read_upto(&mut from, LONGEST)? as usize * 2];
-        from.read_exact(&mut name)?;
-        let units: Vec<u16> = name.as_chunks::<2>().0.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
-        match icon(Path::new(&OsString::from_wide(&units)), side) {
+        match icon(&read_path(&mut from)?, side) {
             Some(pixels) => {
                 write(&mut out, side)?;
                 out.write_all(&pixels)?;
@@ -231,6 +211,7 @@ fn start() -> io::Result<Helper> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::ffi::OsStringExt;
     use std::time::Instant;
 
     #[test]

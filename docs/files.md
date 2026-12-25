@@ -57,6 +57,14 @@ write down what you find.
 - **An engine of its own comes second**, only for local copies of many files, and only once it can do everything the first does:
   attributes, dates, alternate streams (`Zone.Identifier` above all, which warns about downloads), permissions, compressed, encrypted
   and sparse files, links, paths over 260. `CopyFile2` does a whole file with its streams, and clones blocks on ReFS and Dev Drives.
+- **The Recycle Bin** (`files_windows::bin`, tried on NTFS):
+  - Where there is none (servers, many sticks), `IFileOperation` would delete for good without a word, by its documentation; it is never let.
+    `PreDeleteItem` comes first, and `TSF_DELETE_RECYCLE_IF_POSSIBLE` is missing there (tried on `\\localhost\C$`).
+  - Paths of 260 or more, and names with a dot or space at the end, cannot go there. A folder with such in it can, whole.
+  - It has the file as `$R…` and a note with its old path as `$I…` beside it. The file keeps its number (`change::Id`).
+  - A file loses the permissions it had from its folder, and gets the bin's. After bringing it back they have to be taken from the
+    folder again, for all that is in it too. Those of its own stay.
+  - It takes about 3 ms for each file in one operation, and 100 ms to begin.
 - One file at a time on a spinning disk, several on an SSD. Ask the drive (`IOCTL_STORAGE_QUERY_PROPERTY`, seek penalty).
 - Write to a name beside the target, then rename. A half-written file never has the real name.
 - Check the free space before starting. FAT32 has no files over 4 GB; exFAT and FAT have coarser dates.

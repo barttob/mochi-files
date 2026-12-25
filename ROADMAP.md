@@ -89,12 +89,13 @@ reports and the privacy page are there.
 - [x] A decision record: which operations, in which process, what happens on a crash, how undo is kept
 - [x] New folder, new file, rename in place (the name without its extension chosen)
     - [ ] Tried on a FAT or exFAT stick and on a server
-- [ ] Delete to the Recycle Bin; for good with Shift and a question
+- [x] Delete to the Recycle Bin; for good with Shift and a question
+    - [ ] Tried on a stick, on a server, and with a bin that is full or switched off
 - [ ] Copy, cut, paste, both ways with Explorer
 - [ ] Copying and moving through `IFileOperation`, on a thread of its own
 - [ ] Jobs: progress, speed, pause, cancel; several at once, large ones on the same drive one after another
 - [ ] Clashes: keep both, replace, skip, for this one or all, with sizes and dates side by side
-- [ ] Undo and redo (done for new ones and names; each operation above brings its own)
+- [ ] Undo and redo (done for new ones, names and the bin; each operation above brings its own)
 - [ ] "In use by" and "not enough rights" say who and what next
 - [ ] The engine of its own for many small files, once the tests below pass with it
 

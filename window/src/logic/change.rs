@@ -31,7 +31,23 @@ impl State {
     }
 
     pub(super) fn ask_for(&mut self, job: Job) {
+        self.tabs.doing = match &job {
+            Job::Delete { .. } => "Deleting…",
+            Job::Undo => "Undoing…",
+            _ => "Working…",
+        };
+        self.tabs.going += 1;
         self.tabs.jobs.push(job);
+    }
+
+    /// Jobs have been going on for a while: `doing` says so until they are done.
+    pub fn say_doing(&mut self) {
+        self.tabs.late = self.tabs.going > 0;
+    }
+
+    /// What is going on, when that takes long enough to be said.
+    pub fn doing(&self) -> Option<&'static str> {
+        self.tabs.late.then_some(self.tabs.doing)
     }
 
     /// Begins to type another name for the entry under the cursor, in place.
@@ -73,7 +89,19 @@ impl State {
 
     /// Something came of a job.
     pub fn told(&mut self, told: Told) -> Option<Ask> {
+        self.tabs.going = self.tabs.going.saturating_sub(1);
+        self.tabs.late &= self.tabs.going > 0;
         match told {
+            Told::Deleted { gone, no_bin, problem } => {
+                self.notice = problem.or(self.notice.take());
+                self.deleted(&gone, no_bin);
+                None
+            }
+            Told::Restored { back, problem } => {
+                self.notice = problem.or(self.notice.take());
+                self.restored(back);
+                None
+            }
             Told::Made { path, entry, fresh } => {
                 self.show_change(&path, Change::Is(entry));
                 // Whoever has begun to type something else is not to be interrupted.
@@ -111,14 +139,8 @@ impl State {
 
     /// Shows the change of `path` wherever its folder is in sight, before the watch tells of it.
     fn show_change(&mut self, path: &Path, change: Change) {
-        let Some(folder) = path.parent() else { return };
-        self.each(|state| {
-            let near = state.neighbours_mut().filter(|near| near.here() == folder && !near.arriving);
-            near.for_each(|near| near.changed(vec![change.clone()]));
-            if state.here() == folder && !state.arriving {
-                state.changed(vec![change.clone()]);
-            }
-        });
+        let mut change = Some(change);
+        self.show_changes(&[path.to_path_buf()], |_| change.take());
     }
 
     /// Chooses the entry with this path and nothing else, when its folder is the one in use.

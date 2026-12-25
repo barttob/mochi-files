@@ -77,6 +77,7 @@ fn main() -> ExitCode {
         }
         Role::Render(options) => render::run(&options),
         Role::Icons => files_services::icons::help().map_err(|error| error.to_string()),
+        Role::Bin => files_services::bin::help().map_err(|error| error.to_string()),
         Role::Help => {
             println!("{}", args::USAGE);
             Ok(())

@@ -57,6 +57,7 @@ impl State {
         self.renaming = None;
         self.picking = None;
         self.menu = None;
+        self.question = None;
         self.notice = None;
         self.let_go();
         let mut last = std::mem::replace(self, *next);

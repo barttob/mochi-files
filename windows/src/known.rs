@@ -47,7 +47,7 @@ pub fn named(name: &str) -> Option<PathBuf> {
 }
 
 /// The path in a text the shell gave, which is freed.
-fn take(text: PWSTR) -> PathBuf {
+pub(crate) fn take(text: PWSTR) -> PathBuf {
     // SAFETY: the shell's calls above give a text ending in 0, which is ours until it is freed below.
     let path = OsString::from_wide(unsafe { text.as_wide() });
     unsafe { CoTaskMemFree(Some(text.0.cast_const().cast())) };

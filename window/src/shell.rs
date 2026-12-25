@@ -47,6 +47,9 @@ const SCREENS_SETTLE_MS: u32 = 1000;
 /// In columns: how long the cursor rests on a folder before it is looked into. Running past many reads none of them.
 const AHEAD_TIMER: usize = 3;
 const AHEAD_MS: u32 = 60;
+/// How long a job may take before the window says that it is going on. Most are done sooner, and nothing is to blink.
+const DOING_TIMER: usize = 4;
+const DOING_MS: u32 = 300;
 const VK_CONTROL: u16 = 0x11;
 
 pub struct Options {
@@ -642,6 +645,7 @@ impl Files {
         self.desk.discard(self.state.spent());
         for job in self.state.jobs() {
             self.desk.change(job);
+            self.window.set_timer(DOING_TIMER, DOING_MS);
         }
         // Moving the pointer changes nothing that is kept, and is what comes most.
         if !matches!(event, WindowEvent::MouseMove { .. }) {
@@ -849,6 +853,10 @@ impl Files {
                 self.standing.unsettle();
                 self.window.set_timer(SCREENS_TIMER, SCREENS_SETTLE_MS);
                 return true;
+            }
+            WindowEvent::Timer(DOING_TIMER) => {
+                self.window.kill_timer(DOING_TIMER);
+                self.state.say_doing();
             }
             WindowEvent::Timer(AHEAD_TIMER) => {
                 self.window.kill_timer(AHEAD_TIMER);

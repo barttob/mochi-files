@@ -145,7 +145,7 @@ pub fn remove_empty(path: &Path, expected: Id, folder: bool) -> Result<(), Refus
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::fs;
 
@@ -172,7 +172,7 @@ mod tests {
     }
 
     /// The names of docs/files.md.
-    fn hard() -> Vec<OsString> {
+    pub(crate) fn hard() -> Vec<OsString> {
         let mut names: Vec<OsString> =
             ["zażółć 🍡.txt", "con.txt", "dot.", "space ", "שלום.txt", "مرحبا"].map(Into::into).into();
         names.push("x".repeat(255).into());
