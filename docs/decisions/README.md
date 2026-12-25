@@ -20,3 +20,4 @@ and hold here too unless one here says otherwise.
 | [0012](0012-favourites.md) | Favourites are places like the others, in a file that every window writes | Accepted |
 | [0013](0013-window-place.md) | The window's place is remembered for each set of screens | Accepted |
 | [0014](0014-view-in-columns.md) | In columns, the folder in use is the state itself, and its neighbours hand their rows over | Accepted |
+| [0015](0015-changing-files.md) | One job after another, never over a file, and undone only what is still the same | Accepted |

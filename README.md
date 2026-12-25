@@ -8,7 +8,7 @@ A companion to [Mochi Shell](https://github.com/barttob/mochi). It works without
 </div>
 
 > [!NOTE]
-> This is the beginning: Mochi Files shows folders and opens files. It does not copy, move, rename or delete anything yet.
+> This is the beginning: Mochi Files shows folders, opens files, makes new ones and renames them. It does not copy, move or delete anything yet.
 > [ROADMAP.md](ROADMAP.md) says what comes next.
 
 ## Try it
@@ -30,6 +30,9 @@ cargo run --release -- C:\Users
 | On a favourite: dragging, or Ctrl+Up, Ctrl+Down | move it |
 | On a favourite: a right click, or F2, Delete | rename it in the sidebar, remove it from there. The folder itself stays as it is |
 | Enter, double click | open |
+| F2 | another name for the file under the cursor. Enter takes it, Escape does not |
+| Ctrl+Shift+N, Ctrl+Shift+F | a new folder, a new text file |
+| Ctrl+Z, Ctrl+Y | undo that, do it again |
 | Ctrl+Enter, middle click | open a folder in a tab of its own |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | a new tab, close this one, bring back the last one closed |
 | Ctrl+N | another window on this folder; its tabs are not kept |

@@ -7,6 +7,7 @@ pub mod config;
 pub mod entry;
 pub mod favourites;
 pub mod history;
+pub mod names;
 pub mod session;
 pub mod sizes;
 pub mod stands;

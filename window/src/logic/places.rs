@@ -1,7 +1,7 @@
 //! The places in the sidebar and the user's favourites among them: adding, moving, naming and removing those, by
 //! dragging, from a small menu and with the keyboard.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use files_core::favourites::{Favourite, Favourites, usual_name};
 use files_services::{Group, Place};
@@ -68,6 +68,17 @@ impl State {
     fn favourite(&self, index: usize) -> Option<usize> {
         let place = self.places.get(index).filter(|place| place.group == Group::Favourite)?;
         self.favourites().0.iter().position(|favourite| favourite.path == place.path)
+    }
+
+    /// Folders have other names now, as `now` says. A favourite that was called like its folder still is.
+    pub(super) fn favourites_moved(&mut self, now: &dyn Fn(&Path) -> Option<PathBuf>) {
+        for place in self.places.iter_mut().filter(|place| place.group == Group::Favourite) {
+            let Some(path) = now(&place.path) else { continue };
+            if place.name == usual_name(&place.path) {
+                place.name = usual_name(&path);
+            }
+            place.path = path;
+        }
     }
 
     fn change_favourites(&mut self, change: impl FnOnce(&mut Vec<Favourite>)) {
@@ -261,7 +272,6 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::time::Instant;
 
     use super::*;

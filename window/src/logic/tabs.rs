@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use files_core::entry::{Entry, Order};
 use files_core::session::{self, Beside, Session};
 use files_core::views::{Kind, View, Views};
-use files_services::Group;
+use files_services::{Group, Job};
 use mochi_ui::edit::{Editor, Modifiers};
 
 use super::{Ask, State, Target, vk};
@@ -40,6 +40,8 @@ pub struct Tabs {
     pub held: bool,
     /// Entries nobody will see again.
     pub(super) spent: Vec<Entry>,
+    /// Changes of files that are still to be asked for.
+    pub(super) jobs: Vec<Job>,
     /// In the sidebar: how many there is room for, and how many are above those in sight.
     room: usize,
     above: f64,
@@ -88,6 +90,12 @@ impl Tabs {
     /// Scrolls those in the sidebar by this many.
     pub fn scroll(&mut self, by: f64) {
         self.above = (self.above + by).clamp(0.0, self.count().saturating_sub(self.room) as f64);
+    }
+
+    /// The tabs that are not shown, closed ones too.
+    pub(super) fn waiting(&mut self) -> impl Iterator<Item = &mut State> {
+        let closed = self.closed.iter_mut().map(|(_, tab)| tab);
+        self.list.iter_mut().chain(closed).filter_map(|tab| tab.state.as_deref_mut())
     }
 
     fn pinned(&self) -> usize {
@@ -234,6 +242,7 @@ impl State {
         self.tabs.list[from].state = Some(Box::new(last));
         self.tabs.naming = None;
         self.naming_place = None;
+        self.renaming = None;
         self.tabs.beside = 0;
         self.each(|state| {
             state.reading = true;
@@ -334,6 +343,7 @@ impl State {
     /// Takes the name that was typed; without one the tab is called like its folder again.
     pub(super) fn end_naming(&mut self) {
         self.end_naming_place();
+        let _ = self.end_renaming();
         let Some(name) = self.tabs.naming.take() else { return };
         let name = name.trim();
         let own = !name.is_empty() && name != self.tab_title();
@@ -398,8 +408,9 @@ impl State {
     pub(super) fn tabs_key(&mut self, key: u16, held: Modifiers) -> (bool, Option<Ask>) {
         if self.name_field().is_some() {
             match key {
+                vk::ENTER if self.renaming.is_some() => self.renaming = self.end_renaming(),
                 vk::ENTER => self.end_naming(),
-                vk::ESCAPE => (self.tabs.naming, self.naming_place) = (None, None),
+                vk::ESCAPE => (self.tabs.naming, self.naming_place, self.renaming) = (None, None, None),
                 _ if held.ctrl || held.alt => {
                     self.end_naming();
                     return self.tabs_key(key, held);

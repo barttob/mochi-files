@@ -96,6 +96,7 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | Folders in columns | the same width each, at least 220, 17 apart with a line of 1 between them; only the one in use has the accent |
 | Columns of a list | 64 to 600 wide, the name at least 160; the line at an edge shows only under the pointer, 2 wide in `accent` when it can be dragged |
 | Something carried by the pointer | a panel of one line, at most 220 wide, 12 right of the pointer and 8 below; where it would go is a line of 2 in `accent` |
+| Field for a name in a list | over the name, 3 inside the row, with a ring of 2 in `focus`, corners 6; all but the extension selected |
 | Panel over a list | lines of 32, 4 inside its edge, 4 below what opened it; solid, with a line of 1 in `border` |
 | Icons of programs in rows | 18, on whole pixels |
 | Scroll bar | 3 wide, 6 under the pointer, in a strip of 12; at least 24 high |

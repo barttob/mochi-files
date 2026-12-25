@@ -64,6 +64,15 @@ impl Views {
         self.list.push((folder.to_path_buf(), view));
     }
 
+    /// Folders have other names now, as `now` says; None for those that have not.
+    pub fn rebase(&mut self, now: &dyn Fn(&Path) -> Option<PathBuf>) {
+        for (folder, _) in &mut self.list {
+            if let Some(now) = now(folder) {
+                *folder = now;
+            }
+        }
+    }
+
     /// A line for the columns, unless they are the usual ones, and one for each folder: its kind, its order and its
     /// path, with tab characters between. Folders whose names are not valid Unicode are left out.
     pub fn write(&self) -> String {

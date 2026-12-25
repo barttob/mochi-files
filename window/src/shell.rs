@@ -90,6 +90,8 @@ struct Files {
     active: bool,
     /// The last tab was closed.
     closing: bool,
+    /// Folders in sight are not watched until a rename has come to its end.
+    let_go: bool,
     keep: Option<Keep<Session>>,
     keep_views: Option<Keep<Views>>,
     keep_favourites: Option<Keep<Favourites>>,
@@ -193,6 +195,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         caption: None,
         active: true,
         closing: false,
+        let_go: false,
         keep: options.tabs.map(|file| Keep::start(file, Session::write)),
         keep_views: options.views_file.map(|file| Keep::start(file, Views::write)),
         keep_favourites: options.favourites_file.clone().map(|file| {
@@ -389,6 +392,16 @@ impl Files {
                     self.state.set_favourites(favourites);
                 }
                 News::Favourites(_) => {}
+                News::LetGo { below, answer } => {
+                    let any = self.desk.let_go(&below);
+                    self.let_go |= any;
+                    let _ = answer.send(any);
+                }
+                News::Told(told) => {
+                    let ask = self.state.told(told);
+                    let ask = if std::mem::take(&mut self.let_go) { Some(self.state.refresh_all()) } else { ask };
+                    self.ask(ask);
+                }
                 News::Settings(Ok(config)) => {
                     let ask = self.state.set_config(config);
                     self.ask(ask);
@@ -627,6 +640,9 @@ impl Files {
         let edge = |target: &Target| matches!(target.inner(), Target::Edge(_));
         self.strip.show_widens(self.state.widening().is_some() || self.hover.as_ref().is_some_and(edge));
         self.desk.discard(self.state.spent());
+        for job in self.state.jobs() {
+            self.desk.change(job);
+        }
         // Moving the pointer changes nothing that is kept, and is what comes most.
         if !matches!(event, WindowEvent::MouseMove { .. }) {
             let config = &self.state.config;

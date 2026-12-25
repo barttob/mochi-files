@@ -1,6 +1,7 @@
 //! What the window shows and what keys, clicks and news do to it. Pure: anything to be done outside comes back as an
 //! `Ask`.
 
+mod change;
 mod heads;
 mod near;
 mod panes;
@@ -19,7 +20,7 @@ use files_core::entry::{Column, Counted, Entry, Order, starting_with};
 use files_core::history::{History, Step};
 use files_core::typed;
 use files_core::views::{Kind, View, Views};
-use files_services::{Count, Found, Place};
+use files_services::{Count, Found, Job, Place};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
@@ -59,6 +60,7 @@ mod vk {
     pub const SIX: u16 = 0x36;
     pub const A: u16 = 0x41;
     pub const D: u16 = 0x44;
+    pub const F: u16 = 0x46;
     pub const H: u16 = 0x48;
     pub const I: u16 = 0x49;
     pub const L: u16 = 0x4C;
@@ -68,6 +70,8 @@ mod vk {
     pub const S: u16 = 0x53;
     pub const T: u16 = 0x54;
     pub const W: u16 = 0x57;
+    pub const Y: u16 = 0x59;
+    pub const Z: u16 = 0x5A;
     /// The key beside the right Ctrl that opens menus.
     pub const MENU: u16 = 0x5D;
     pub const F2: u16 = 0x71;
@@ -329,6 +333,8 @@ pub struct State {
     pub bring_place: bool,
     /// The name of the favourite with this folder is being typed.
     naming_place: Option<(PathBuf, Editor)>,
+    /// Another name for the entry that has this one is being typed.
+    renaming: Option<(OsString, Editor)>,
     /// The menu of a favourite.
     pub menu: Option<Menu>,
     /// The pointer holds a folder.
@@ -393,6 +399,7 @@ impl State {
             above: 0.0,
             bring_place: false,
             naming_place: None,
+            renaming: None,
             menu: None,
             carry: None,
             area: Area::default(),
@@ -473,6 +480,7 @@ impl State {
         self.begin = false;
         self.partial = false;
         self.typing = None;
+        self.renaming = None;
         self.picking = None;
         self.menu = None;
         self.grip = None;
@@ -589,6 +597,9 @@ impl State {
     fn settle(&mut self) {
         self.goal = self.goal.clamp(0.0, self.end());
         self.scroll = self.scroll.clamp(0.0, self.end());
+        if self.renaming.as_ref().is_some_and(|(name, _)| self.position(name).is_none()) {
+            self.renaming = None;
+        }
         if self.frame().is_some() {
             self.choose_framed();
         }
@@ -985,9 +996,9 @@ impl State {
         }
     }
 
-    /// The field that takes what is typed, if there is one: the name of a tab or a favourite, or the path.
+    /// The field that takes what is typed, if there is one: the name of a tab, a favourite or a file, or the path.
     pub fn field(&mut self) -> Option<&mut Editor> {
-        if self.tabs.naming.is_none() && self.naming_place.is_none() {
+        if self.name_field().is_none() {
             return self.typing.as_mut().map(|typing| &mut typing.text);
         }
         self.name_field()
@@ -995,7 +1006,8 @@ impl State {
 
     /// The same, but only for a name.
     fn name_field(&mut self) -> Option<&mut Editor> {
-        self.tabs.naming.as_mut().or(self.naming_place.as_mut().map(|(_, name)| name))
+        let place = self.naming_place.as_mut().map(|(_, name)| name);
+        self.tabs.naming.as_mut().or(place).or(self.renaming.as_mut().map(|(_, name)| name))
     }
 
     fn type_path(&mut self) {
@@ -1267,6 +1279,15 @@ impl State {
                 self.set_kind(Kind::Details);
                 return None;
             }
+            (vk::N | vk::F, _) if held.ctrl && held.shift => {
+                let here = self.here().to_path_buf();
+                self.ask_for(if key == vk::N { Job::NewFolder(here) } else { Job::NewFile(here) });
+                return None;
+            }
+            (vk::Z | vk::Y, _) if held.ctrl => {
+                self.ask_for(if key == vk::Z && !held.shift { Job::Undo } else { Job::Redo });
+                return None;
+            }
             (vk::D, _) if held.ctrl && held.shift => {
                 self.add_chosen();
                 return None;
@@ -1304,6 +1325,7 @@ impl State {
             Area::List => {
                 let page = ((self.room / self.row()) as isize - 1).max(1);
                 match (key, self.cursor) {
+                    (vk::F2, _) => self.rename(),
                     (vk::ENTER, Some(cursor)) if held.ctrl => return self.open_beside(cursor),
                     (vk::ENTER, Some(cursor)) => return self.open(cursor),
                     (vk::HOME, _) | (vk::UP | vk::DOWN | vk::PAGE_UP | vk::PAGE_DOWN, None) => self.put(0, held),

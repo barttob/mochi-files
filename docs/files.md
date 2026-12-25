@@ -42,11 +42,15 @@ write down what you find.
   when a program saves by writing a new file and giving it the old one's name.
 - A watch keeps a USB stick from being ejected. `Watch::follow_ejecting` lets go when Windows asks (**check** with a real stick).
 - **While a folder is watched, Windows refuses to rename the folders above it** ("access denied"; tried on NTFS). The folder itself can
-  be renamed or deleted. Before this program renames a folder (phase 3), it has to let go of what it watches below.
+  be renamed or deleted. So a rename that is refused asks the window to let go of what it watches below, and tries again
+  (`services/src/change.rs`).
 - Some servers send no changes. The folder is read again when the window comes to the front.
 
 ## Copying, moving, deleting
 
+- **`std::fs::rename` replaces a file that has the name already.** `files_windows::change::rename` does not, and it takes any name.
+- A file made again under its old name has another number (`change::Id`): whoever remembers files by it has to be told. FAT may
+  number a file anew when it gets another name.
 - **Begin with `IFileOperation`** (phase 3, step 1). It knows permissions, links, streams, the Recycle Bin, conflicts and undo. It
   needs a single-threaded apartment and a thread of its own, and an `IFileOperationProgressSink` for progress. It is slow with many small
   files, which is what the second step is for.

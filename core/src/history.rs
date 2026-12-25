@@ -37,6 +37,15 @@ impl History {
         true
     }
 
+    /// Folders have other names now, as `now` says; None for those that have not.
+    pub fn rebase(&mut self, now: &dyn Fn(&Path) -> Option<PathBuf>) {
+        for path in self.back.iter_mut().chain([&mut self.here]).chain(&mut self.forward) {
+            if let Some(now) = now(path) {
+                *path = now;
+            }
+        }
+    }
+
     /// Takes a step, or returns false when there is nothing that way.
     pub fn step(&mut self, step: Step) -> bool {
         let (from, to) = match step {

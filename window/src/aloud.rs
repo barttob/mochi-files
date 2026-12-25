@@ -31,6 +31,8 @@ enum Subject {
     /// A drive may be among the favourites too.
     Place(Group, PathBuf),
     PlaceName,
+    /// The name of a file while it is typed.
+    NewName,
     /// The menu of a favourite, and a line in it.
     Menu,
     Line(usize),
@@ -322,6 +324,15 @@ impl Aloud {
             focus = Some(node);
         }
 
+        if let Some((i, name)) = state.renaming() {
+            let node = draft.add(window, Role::Field, Subject::NewName, "New name");
+            draft.nodes[node].help = state.entries[i].name.clone();
+            draft.nodes[node].rect = draft.hit(&Target::Row(i));
+            draft.nodes[node].focusable = true;
+            draft.nodes[node].text = Some(name.to_string());
+            focus = Some(node);
+        }
+
         let mut used = [None; 3];
         // From left to right.
         let mut panes = vec![(state, &look.parts.pane, false)];
@@ -426,7 +437,7 @@ impl Aloud {
                 }
                 return None;
             }
-            Subject::PlaceName => match act {
+            Subject::PlaceName | Subject::NewName => match act {
                 Act::Type(text) => return state.type_over(&text),
                 _ => return None,
             },
@@ -674,6 +685,18 @@ mod tests {
         state.key(0x1B, Default::default());
         aloud.act(&mut state, node(&scene, "Choose columns").id, Act::Do);
         assert_eq!(state.picking, Some(0));
+    }
+
+    #[test]
+    fn another_name_can_be_given_to_a_file() {
+        let mut state = sample("renaming");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "New name");
+        let field = scene.focus.unwrap();
+        assert_eq!(aloud.act(&mut state, field, Act::Type("b.jpg".into())), None);
+        state.key(0x0D, Default::default());
+        assert!(matches!(&state.jobs()[..], [files_services::Job::Rename { to, .. }] if to.ends_with("b.jpg")));
     }
 
     #[test]

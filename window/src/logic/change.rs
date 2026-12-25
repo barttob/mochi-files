@@ -1,0 +1,323 @@
+//! Changing files from the window: typing another name in place, asking for the jobs, and showing what came of them. The
+//! jobs themselves are done in `files_services::change`.
+
+use std::cell::RefCell;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use files_core::changes::Change;
+use files_core::names;
+use files_services::{Job, Told};
+use mochi_ui::edit::{Edit, Editor, Modifiers, To};
+
+use super::{Area, Ask, State};
+
+/// `name` with `chosen` bytes of it from the start selected, so that typing replaces those.
+fn typed(name: &str, chosen: usize) -> Editor {
+    let mut out = Editor::from(name);
+    // Nothing here copies or pastes.
+    let clipboard = RefCell::new(String::new());
+    out.apply(Edit::Move { to: To::Start, select: false }, &clipboard);
+    while out.selection().end < chosen {
+        out.apply(Edit::Move { to: To::Right, select: true }, &clipboard);
+    }
+    out
+}
+
+impl State {
+    /// The jobs asked for since the last time.
+    pub fn jobs(&mut self) -> Vec<Job> {
+        std::mem::take(&mut self.tabs.jobs)
+    }
+
+    pub(super) fn ask_for(&mut self, job: Job) {
+        self.tabs.jobs.push(job);
+    }
+
+    /// Begins to type another name for the entry under the cursor, in place.
+    pub(super) fn rename(&mut self) {
+        let Some(entry) = self.cursor.and_then(|cursor| self.entries.get(cursor)).filter(|_| !self.arriving) else {
+            return;
+        };
+        let name = typed(&entry.name, names::stem(&entry.name, entry.folder));
+        self.renaming = Some((entry.file_name().to_os_string(), name));
+        self.reveal();
+    }
+
+    /// Asks for the name that was typed. One that cannot be is said, and given back.
+    pub(super) fn end_renaming(&mut self) -> Option<(OsString, Editor)> {
+        let (old, name) = self.renaming.take()?;
+        let entry = &self.entries[self.position(&old)?];
+        if *name == *entry.name {
+            return None;
+        }
+        match names::check(&name) {
+            Ok(new) if new == entry.name => {}
+            Ok(new) => {
+                let (from, to) = (self.here().join(&old), self.here().join(new));
+                self.ask_for(Job::Rename { from, to });
+            }
+            Err(problem) => {
+                self.notice = Some(problem);
+                return Some((old, name));
+            }
+        }
+        None
+    }
+
+    /// The row whose name is being typed, with the field.
+    pub fn renaming(&self) -> Option<(usize, &Editor)> {
+        let (old, name) = self.renaming.as_ref()?;
+        Some((self.position(old)?, name))
+    }
+
+    /// Something came of a job.
+    pub fn told(&mut self, told: Told) -> Option<Ask> {
+        match told {
+            Told::Made { path, entry, fresh } => {
+                self.show_change(&path, Change::Is(entry));
+                // Whoever has begun to type something else is not to be interrupted.
+                if self.put_on(&path) && fresh && self.field().is_none() {
+                    self.rename();
+                }
+                None
+            }
+            Told::Removed(path) => {
+                let name = path.file_name()?.to_os_string();
+                self.show_change(&path, Change::Gone(name));
+                None
+            }
+            Told::Renamed { from, to, entry } => {
+                let (name, folder) = (from.file_name()?.to_os_string(), entry.folder);
+                self.show_change(&from, Change::Renamed { from: name, to: entry });
+                self.put_on(&to);
+                (folder && self.moved(&from, &to)).then(|| self.refresh_all())
+            }
+            Told::Refused { job, problem } => {
+                self.notice = Some(problem);
+                if let Job::Rename { from, to } = job
+                    && self.field().is_none()
+                    && self.put_on(&from)
+                {
+                    // The name typed is there again, to be changed a little.
+                    let new = to.file_name()?.to_string_lossy().into_owned();
+                    let folder = self.entries[self.cursor?].folder;
+                    self.renaming = Some((from.file_name()?.to_os_string(), typed(&new, names::stem(&new, folder))));
+                }
+                None
+            }
+        }
+    }
+
+    /// Shows the change of `path` wherever its folder is in sight, before the watch tells of it.
+    fn show_change(&mut self, path: &Path, change: Change) {
+        let Some(folder) = path.parent() else { return };
+        self.each(|state| {
+            let near = state.neighbours_mut().filter(|near| near.here() == folder && !near.arriving);
+            near.for_each(|near| near.changed(vec![change.clone()]));
+            if state.here() == folder && !state.arriving {
+                state.changed(vec![change.clone()]);
+            }
+        });
+    }
+
+    /// Chooses the entry with this path and nothing else, when its folder is the one in use.
+    fn put_on(&mut self, path: &Path) -> bool {
+        if self.arriving || path.parent() != Some(self.here()) {
+            return false;
+        }
+        let Some(index) = path.file_name().and_then(|name| self.position(name)) else { return false };
+        self.area = Area::List;
+        self.choose(index, Modifiers::default());
+        self.reveal();
+        true
+    }
+
+    /// The folder `from` is called `to` now: whatever leads there goes with it, in all tabs. Whether a folder in sight is
+    /// in it.
+    fn moved(&mut self, from: &Path, to: &Path) -> bool {
+        let now = |path: &Path| names::rebase(path, from, to);
+        let seen = self.other().is_some_and(|other| now(other.here()).is_some()) || now(self.here()).is_some();
+        self.views.rebase(&now);
+        self.favourites_moved(&now);
+        self.each_folder(&now);
+        for state in self.tabs.waiting() {
+            state.each_folder(&now);
+        }
+        seen
+    }
+
+    fn each_folder(&mut self, now: &dyn Fn(&Path) -> Option<PathBuf>) {
+        self.each(|state| {
+            let lead = |state: &mut State| {
+                state.history.rebase(now);
+                if let Some(path) = now(&state.of) {
+                    state.of = path;
+                }
+            };
+            state.neighbours_mut().for_each(lead);
+            lead(state);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logic::{Target, vk};
+    use files_core::entry::Entry;
+    use files_core::favourites::{Favourite, Favourites};
+    use std::time::Instant;
+
+    const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
+    const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
+    const BOTH: Modifiers = Modifiers { shift: true, ..CTRL };
+
+    fn entry(name: &str) -> Entry {
+        Entry::new(name.into(), !name.contains('.'), 0, 0, false)
+    }
+
+    fn state() -> State {
+        let mut state = State::new(r"C:\work".into());
+        state.fit(320.0);
+        state.widen(850.0);
+        state.listed(Ok(["a", "b", "c.tar.gz", "d.txt"].map(entry).into()));
+        state
+    }
+
+    fn write(s: &mut State, text: &str) {
+        text.chars().for_each(|ch| _ = s.type_char(ch, Instant::now()));
+    }
+
+    fn rename(from: &str, to: &str) -> Job {
+        Job::Rename { from: Path::new(r"C:\work").join(from), to: Path::new(r"C:\work").join(to) }
+    }
+
+    fn renamed(from: &str, to: &str) -> Told {
+        let Job::Rename { from, to } = rename(from, to) else { unreachable!() };
+        let entry = entry(to.file_name().unwrap().to_str().unwrap());
+        Told::Renamed { from, to, entry }
+    }
+
+    fn on(s: &State) -> &str {
+        s.cursor.map_or("", |cursor| &s.entries[cursor].name)
+    }
+
+    #[test]
+    fn typing_replaces_the_name_and_not_the_extension() {
+        let mut s = state();
+        assert!(s.key(vk::F2, NONE).is_none() && s.renaming().is_none(), "nothing is under the cursor");
+        s.press(&Target::Row(2), 1, NONE);
+        s.key(vk::F2, NONE);
+        write(&mut s, "zażółć 🍡");
+        s.key(vk::ENTER, NONE);
+        assert_eq!(s.jobs(), [rename("c.tar.gz", "zażółć 🍡.gz")]);
+        assert!(s.jobs().is_empty() && s.renaming().is_none());
+        assert_eq!(on(&s), "c.tar.gz", "until it is so");
+        s.told(renamed("c.tar.gz", "zażółć 🍡.gz"));
+        assert_eq!((on(&s), s.entries.len()), ("zażółć 🍡.gz", 4));
+        // The watch tells the same once more.
+        s.changed(vec![Change::Renamed { from: "c.tar.gz".into(), to: entry("zażółć 🍡.gz") }]);
+        assert_eq!((on(&s), s.entries.len(), s.chosen.count), ("zażółć 🍡.gz", 4, 1));
+    }
+
+    #[test]
+    fn nothing_is_asked_for_without_a_new_name() {
+        let mut s = state();
+        s.press(&Target::Row(0), 1, NONE);
+        for end in [vk::ENTER, vk::ESCAPE] {
+            s.key(vk::F2, NONE);
+            if end == vk::ESCAPE {
+                write(&mut s, "x");
+            }
+            s.key(end, NONE);
+            assert!(s.renaming().is_none() && s.jobs().is_empty());
+        }
+        s.key(vk::F2, NONE);
+        write(&mut s, "a?");
+        s.key(vk::ENTER, NONE);
+        assert_eq!(s.notice.as_deref(), Some("A name cannot have ? in it"));
+        assert!(s.renaming().is_some_and(|(_, name)| *name == "a?"), "to be put right");
+        s.press(&Target::Space, 1, NONE);
+        assert!(s.renaming().is_none() && s.jobs().is_empty() && s.notice.is_some(), "given up, and it says why");
+        s.press(&Target::Row(0), 1, NONE);
+        s.key(vk::F2, NONE);
+        write(&mut s, "aa");
+        s.press(&Target::Row(1), 1, NONE);
+        assert_eq!((s.jobs(), on(&s)), (vec![rename("a", "aa")], "b"), "a click elsewhere takes it");
+        s.press(&Target::Row(0), 1, NONE);
+        s.key(vk::F2, NONE);
+        s.changed(vec![Change::Gone("a".into())]);
+        assert!(s.field().is_none(), "it is gone");
+    }
+
+    #[test]
+    fn a_name_that_is_taken_can_be_changed_a_little() {
+        let mut s = state();
+        s.press(&Target::Row(3), 1, NONE);
+        let refused = |job| Told::Refused { job, problem: "b.txt is here already".into() };
+        s.told(refused(rename("d.txt", "b.txt")));
+        assert_eq!(s.notice.as_deref(), Some("b.txt is here already"));
+        assert!(s.renaming().is_some_and(|(at, name)| at == 3 && *name == "b.txt"));
+        write(&mut s, "b2");
+        s.key(vk::ENTER, NONE);
+        assert_eq!(s.jobs(), [rename("d.txt", "b2.txt")]);
+        s.go(r"C:\else".into());
+        s.listed(Ok(vec![entry("d.txt")]));
+        s.told(refused(rename("d.txt", "b.txt")));
+        assert!(s.notice.is_some() && s.renaming().is_none(), "that was in another folder");
+    }
+
+    #[test]
+    fn a_new_folder_is_named_at_once_unless_something_else_is_typed() {
+        let mut s = state();
+        s.key(vk::N, BOTH);
+        s.key(vk::F, BOTH);
+        assert_eq!(s.jobs(), [Job::NewFolder(r"C:\work".into()), Job::NewFile(r"C:\work".into())]);
+        let made = |fresh| Told::Made { path: r"C:\work\New folder".into(), entry: entry("New folder"), fresh };
+        s.told(made(true));
+        assert_eq!((on(&s), s.renaming().map(|(at, _)| at)), ("New folder", Some(2)));
+        s.key(vk::ESCAPE, NONE);
+        s.told(Told::Removed(r"C:\work\New folder".into()));
+        assert_eq!(s.entries.len(), 4);
+        s.told(made(false));
+        assert!(s.renaming().is_none() && s.entries.len() == 5, "done again, with the name it has");
+        s.key(vk::L, CTRL);
+        s.told(made(true));
+        assert!(s.renaming().is_none() && s.typing.is_some());
+        s.key(vk::ESCAPE, NONE);
+        s.key(vk::Z, CTRL);
+        s.key(vk::Y, CTRL);
+        s.key(vk::Z, BOTH);
+        assert_eq!(s.jobs(), [Job::Undo, Job::Redo, Job::Redo]);
+    }
+
+    #[test]
+    fn whatever_leads_into_a_renamed_folder_leads_there_still() {
+        let mut s = state();
+        s.set_favourites(Favourites(vec![
+            Favourite::new(r"C:\work\a".into()),
+            Favourite { name: "Mine".into(), path: r"C:\work\a\x".into() },
+        ]));
+        s.open_tab(r"C:\work\a\deep".into(), false);
+        s.press(&Target::Split, 1, NONE);
+        s.go(r"C:\work\a".into());
+        s.go(r"C:\work\a\x".into());
+        s.listed(Ok(vec![entry("in it")]));
+        assert!(s.switch());
+        assert_eq!(s.told(renamed("a", "new")), Some(Ask::All), "they are read again there");
+        assert_eq!(s.other().unwrap().here(), Path::new(r"C:\work\new\x"));
+        assert_eq!(s.shown_tabs()[0].title, "work | x");
+        let kept: Vec<_> = s.favourites().0.into_iter().map(|f| (f.name, f.path)).collect();
+        assert_eq!(kept, [("new".into(), r"C:\work\new".into()), ("Mine".into(), r"C:\work\new\x".into())]);
+        s.switch();
+        s.step(files_core::history::Step::Back);
+        assert_eq!(s.here(), Path::new(r"C:\work\new"));
+        s.turn_to(1);
+        assert_eq!(s.here(), Path::new(r"C:\work\new\deep"));
+        s.turn_to(0);
+        s.go(r"C:\work".into());
+        s.listed(Ok(vec![entry("b")]));
+        assert_eq!(s.told(renamed("b", "bb")), None, "nothing in sight is in it");
+    }
+}

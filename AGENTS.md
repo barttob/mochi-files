@@ -14,7 +14,9 @@ they are.
 after a restart, each with one folder or two side by side. It reads folders off the interface thread, follows their changes in
 place, sorts, goes back, forward and up, goes to typed paths, shows rows (with columns to
 choose, move and widen) or a grid as each folder remembers it, or folders beside those that hold them, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders,
-favourites and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen readers what it shows, follows Mochi's look live, and follows `files.toml`. It changes no file. Everything else is in the ROADMAP.
+favourites and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen readers what it shows, follows Mochi's look live, and
+follows `files.toml`. It makes new folders
+and files and renames them, with undo; it does not copy, move or delete yet. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 
@@ -26,6 +28,8 @@ This rule goes before every other one, speed included.
 - A move across drives is a copy, a check, then a delete, in that order. A cancelled or failed one leaves the original
   whole and says what is where.
 - Everything that changes files can be undone, or says beforehand that it cannot.
+- Changes go through `services/src/change.rs`, one after another, and `files_windows::change`. Never `std::fs::rename`: it replaces
+  what is there ([0015](docs/decisions/0015-changing-files.md)).
 - Code that changes files is tested in a folder of its own under `%TEMP%`, with the hard names in `docs/files.md`. Never try it on
   the user's real folders.
 

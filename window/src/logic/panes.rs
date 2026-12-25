@@ -54,6 +54,7 @@ impl State {
     pub fn switch(&mut self) -> bool {
         let Some(next) = self.other.take() else { return false };
         self.typing = None;
+        self.renaming = None;
         self.picking = None;
         self.menu = None;
         self.notice = None;

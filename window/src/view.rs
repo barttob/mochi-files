@@ -15,7 +15,7 @@ use files_services::{Count, Group, Place};
 use mochi_core::events::Picture;
 use mochi_core::time::LocalTime;
 use mochi_glaze::{Rgba, TextSize, Theme};
-use mochi_ui::edit::Modifiers;
+use mochi_ui::edit::{Editor, Modifiers};
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
@@ -893,6 +893,21 @@ impl Draw<'_> {
         self.icon(rect, icon, (side * 0.88).round(), tint);
     }
 
+    /// The field in which another name is typed, over the old one.
+    fn name_field(&mut self, name: &Editor, rect: RectF) {
+        let p = self.theme.palette;
+        self.fill(rect, 6.0, p.surface.with_alpha(255));
+        self.fill(rect, 6.0, p.raised.with_alpha(16));
+        if self.frame.active {
+            let ring = rect.inset(1.0);
+            self.look.ops.push(DrawOp::Stroke { rect: ring, radius: 6.0, colour: p.focus, width: 2.0 });
+        }
+        let font = self.font(TextSize::Body);
+        let caret = font.size * 1.4;
+        let inside = RectF::new(rect.x + 6.0, rect.y, (rect.w - 12.0).max(0.0), rect.h);
+        self.look.ops.extend(name.draw(inside, caret, &font, p.accent, self.theme, self.measure));
+    }
+
     /// An entry as a tile: a large icon and its name in at most two lines.
     fn tile(&mut self, state: &State, entry: &Entry, rect: RectF, keyboard: bool, pointed: bool) {
         let p = self.theme.palette;
@@ -913,6 +928,10 @@ impl Draw<'_> {
         let colour = if entry.hidden { p.text_muted } else { p.text };
         let high = 18.0;
         let line = RectF::new(tile.x + 6.0, tile.y + TOP + TILE_ICON + 6.0, tile.w - 12.0, high);
+        if let Some((_, name)) = state.renaming().filter(|(at, _)| keyboard && *entry == state.entries[*at]) {
+            self.name_field(name, RectF::new(tile.x + 2.0, line.y - 3.0, tile.w - 4.0, 24.0));
+            return;
+        }
         let (first, second) =
             two_lines(&entry.name, line.w, |letter| self.frame.letters.width(letter, &font, self.measure));
         for (text, y) in [(first, line.y), (second, line.y + high)] {
@@ -1077,6 +1096,11 @@ impl Draw<'_> {
         });
         // Only what is in sight is ever drawn, however many entries there are.
         let shown = state.in_view();
+        let renaming = state.renaming();
+        if let Some((_, name)) = renaming {
+            // Clicks must not find it where it was while its row is out of sight.
+            name.take_away();
+        }
         for (i, entry) in shown.clone().zip(&state.entries[shown]) {
             let rect = RectF::new(list.x + (i % across) as f32 * wide, down((i / across) as f64), wide, height);
             let target = Target::Row(i);
@@ -1103,6 +1127,10 @@ impl Draw<'_> {
                         Counted::Partly => format!("{}+", sizes::words(entry.size)),
                     },
                 };
+                if let Some((_, name)) = renaming.filter(|(at, _)| *at == i && column == Column::Name) {
+                    self.name_field(name, RectF::new(x - 7.0, rect.y + 3.0, width + 4.0, rect.h - 6.0));
+                    continue;
+                }
                 let name = column == Column::Name && !entry.hidden;
                 let (size, colour) =
                     if column == Column::Name { (TextSize::Body, p.text) } else { (TextSize::Caption, p.text_muted) };
@@ -1363,6 +1391,9 @@ pub fn samples() -> Vec<(&'static str, State)> {
     grid.widen(852.0);
     grid.press(&Target::Kind, 1, Modifiers::default());
     press(&mut grid, 4, true);
+    let mut renaming = list.clone();
+    press(&mut renaming, 3, false);
+    renaming.key(0x71, Modifiers::default());
     let mut near = list.clone();
     near.widen(852.0);
     near.key(0x33, Modifiers { ctrl: true, shift: true, alt: false });
@@ -1409,6 +1440,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("tabs-aside", aside),
         ("two", two),
         ("grid", grid),
+        ("renaming", renaming),
         ("in-columns", near),
         ("columns", columns),
         ("menu", menu),

@@ -5,6 +5,7 @@
 //! gone can hold one up for a minute; the next folder must not wait for it. `Pane::latest` lets an overtaken read stop
 //! early and its answer be dropped.
 
+mod change;
 mod count;
 mod find;
 mod follow;
@@ -16,26 +17,32 @@ mod read;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use files_core::changes::Change;
 use files_core::config::Config;
 use files_core::entry::{Entry, Order};
 use files_core::favourites::Favourites;
+use files_core::names;
 use files_windows::open;
 use files_windows::watch::Stop;
 use mochi_core::events::Picture;
 use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
+pub use change::{Job, Told};
 pub use count::Count;
 pub use find::Found;
-use follow::{Follow, Told};
+use follow::Follow;
 pub use places::{Group, Place};
+
+/// How long closing the window waits for a job that is being done, and a job for the window.
+const PATIENCE: Duration = Duration::from_secs(2);
 
 /// What the threads tell the window.
 #[derive(Debug)]
@@ -85,6 +92,13 @@ pub enum News {
     Favourites(Favourites),
     /// files.toml as it is now, or what is wrong with it.
     Settings(Result<Config, String>),
+    /// What came of a job that changes files.
+    Told(Told),
+    /// A folder is to be renamed, for which nothing below it may be watched: call `Desk::let_go` and answer what it gave.
+    LetGo {
+        below: PathBuf,
+        answer: Sender<bool>,
+    },
     /// Something the user started did not work.
     Failed(String),
 }
@@ -96,6 +110,14 @@ struct Pane {
     latest: Arc<AtomicU64>,
     /// Ends the following of that folder.
     following: Option<Stop>,
+    folder: PathBuf,
+}
+
+/// The thread that changes files.
+struct Changes {
+    jobs: Sender<Job>,
+    /// Says that it has ended, by being closed.
+    ended: Receiver<()>,
 }
 
 impl Pane {
@@ -121,12 +143,19 @@ pub struct Desk {
     count: Arc<AtomicU64>,
     /// To the thread that finds icons, once there were any to find.
     icons: Option<Sender<icons::Wanted>>,
+    /// Once there was something to change.
+    changes: Option<Changes>,
     _settings: Option<FileWatch>,
 }
 
 impl Drop for Desk {
     fn drop(&mut self) {
         self.panes.iter_mut().chain(self.beside.values_mut()).for_each(Pane::stop);
+        if let Some(Changes { jobs, ended }) = self.changes.take() {
+            // What was asked for just before is still done, unless a server holds it up.
+            drop(jobs);
+            let _ = ended.recv_timeout(PATIENCE);
+        }
     }
 }
 
@@ -143,6 +172,7 @@ impl Desk {
             beside: HashMap::new(),
             count: Arc::default(),
             icons: None,
+            changes: None,
             _settings: None,
         };
         desk.refresh_places();
@@ -197,14 +227,15 @@ impl Desk {
         let latest = pane.latest.clone();
         // Without one the folder is read all the same.
         pane.following = Stop::new().ok();
+        pane.folder.clone_from(&folder);
         let follow = Follow { folder, hidden, order, parts, stop: pane.following.clone() };
         self.work("files-folder", move |tell| {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
             follow.run(&overtaken, &|told| {
                 tell(match told {
-                    Told::Part(entries) => News::Part { asked, entries },
-                    Told::All(entries) => News::Folder { asked, entries },
-                    Told::Changes(changes) => News::Changes { asked, changes },
+                    follow::Told::Part(entries) => News::Part { asked, entries },
+                    follow::Told::All(entries) => News::Folder { asked, entries },
+                    follow::Told::Changes(changes) => News::Changes { asked, changes },
                 });
             });
         });
@@ -267,6 +298,44 @@ impl Desk {
                 say(count, true);
             }
         });
+    }
+
+    /// Has `job` done after those before it: `News::Told`.
+    pub fn change(&mut self, job: Job) {
+        let changes = self.changes.take().unwrap_or_else(|| {
+            let (jobs, orders) = channel();
+            let (end, ended) = channel::<()>();
+            self.work("files-change", move |tell| {
+                let _end = end;
+                let mut all = change::Changer::default();
+                let let_go = |below: &Path| {
+                    let (answer, answered) = channel();
+                    tell(News::LetGo { below: below.into(), answer });
+                    answered.recv_timeout(PATIENCE).unwrap_or(false)
+                };
+                while let Ok(job) = orders.recv() {
+                    tell(News::Told(all.run(job, &let_go)));
+                }
+            });
+            Changes { jobs, ended }
+        });
+        if changes.jobs.send(job).is_ok() {
+            self.changes = Some(changes);
+        }
+    }
+
+    /// Stops watching all folders in the one at `below`, until they are read again. Whether there were any.
+    pub fn let_go(&mut self, below: &Path) -> bool {
+        let mut any = false;
+        for pane in self.panes.iter_mut().chain(self.beside.values_mut()) {
+            let inside =
+                names::rebase(&pane.folder, below, Path::new("")).is_some_and(|rest| !rest.as_os_str().is_empty());
+            if inside && pane.following.is_some() {
+                pane.stop();
+                any = true;
+            }
+        }
+        any
     }
 
     pub fn stop_counting(&self) {
