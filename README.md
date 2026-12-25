@@ -33,7 +33,9 @@ cargo run --release -- C:\Users
 | Ctrl+Enter, middle click | open a folder in a tab of its own |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | a new tab, close this one, bring back the last one closed |
 | Ctrl+N | another window on this folder; its tabs are not kept |
-| Ctrl+Shift+2, Ctrl+Shift+6, a button after the path | a grid of large icons, rows with columns. Each folder keeps its own |
+| Ctrl+Shift+2, Ctrl+Shift+6, a button after the path | a grid of large icons, rows with details. Each folder keeps its own |
+| Ctrl+Shift+3, the same button | in columns: the folders that hold this one at its left, the one under the cursor at its right. Stays until you choose another view |
+| Left, Right, or a click in another column | in columns: out to the folder at the left, into the one at the right |
 | A click on a heading | sort by it; again for the other way round |
 | Dragging a heading, or its left edge | move that column, make it wider; a double click on the edge makes it as it was |
 | Ctrl+Shift+H, a right click on a heading | choose the columns, their order and width |

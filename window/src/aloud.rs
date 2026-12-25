@@ -50,6 +50,9 @@ enum Subject {
     List(PathBuf),
     /// The folder too, for the same reason.
     Row(PathBuf, OsString),
+    /// The same for a folder in another column than the one in use.
+    Near(PathBuf),
+    NearRow(PathBuf, OsString),
     Footer,
     Count,
     Kind,
@@ -139,7 +142,11 @@ impl Draft<'_> {
                 }
             }
         }
-        let kind = if state.kind() == Kind::Grid { "Show as rows" } else { "Show as a grid" };
+        let kind = match state.next_kind() {
+            Kind::Grid => "Show as a grid",
+            Kind::Columns => "Show in columns",
+            Kind::Details => "Show as rows",
+        };
         for (target, subject, name) in [
             (Target::Kind, Subject::Kind, kind),
             (Target::Split, Subject::Split, "Two folders side by side"),
@@ -197,6 +204,23 @@ impl Draft<'_> {
             self.nodes[node].place = Some((i + 1, state.entries.len()));
             if cursor == Some(i) {
                 row = Some(node);
+            }
+        }
+
+        for (slot, near) in state.neighbours() {
+            let folder = near.here().to_path_buf();
+            let before = slot < state.slot();
+            let list = self.add(window, Role::List, Subject::Near(folder.clone()), near.title());
+            self.nodes[list].help = if before { "Holds this folder" } else { "In the folder under the cursor" }.into();
+            for i in near.in_view() {
+                let entry = &near.entries[i];
+                let subject = Subject::NearRow(folder.clone(), entry.file_name().to_os_string());
+                let node = self.add(list, Role::Item, subject, &entry.name);
+                self.nodes[node].help = about(entry, frame);
+                self.nodes[node].rect = self.hit(&Target::Near(slot, Box::new(Target::Row(i))));
+                self.nodes[node].acts = true;
+                self.nodes[node].chosen = Some(entry.chosen);
+                self.nodes[node].place = Some((i + 1, near.entries.len()));
             }
         }
 
@@ -382,6 +406,10 @@ impl Aloud {
                 }
                 return None;
             }
+            Subject::NearRow(folder, name) => {
+                let (slot, near) = state.neighbours().find(|(_, near)| near.here() == folder)?;
+                Target::Near(slot, Box::new(Target::Row(near.position(name)?)))
+            }
             Subject::List(_) => {
                 match act {
                     Act::Focus => state.area = Area::List,
@@ -457,6 +485,7 @@ impl Aloud {
             Subject::Split => Target::Split,
             Subject::ClosePane => Target::ClosePane,
             Subject::Window
+            | Subject::Near(_)
             | Subject::Pane
             | Subject::Tabs
             | Subject::Places
@@ -645,6 +674,21 @@ mod tests {
         state.key(0x1B, Default::default());
         aloud.act(&mut state, node(&scene, "Choose columns").id, Act::Do);
         assert_eq!(state.picking, Some(0));
+    }
+
+    #[test]
+    fn the_other_columns_can_be_read_and_gone_to() {
+        let mut state = sample("in-columns");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!((focused(&scene), node(&scene, "Kyoto").chosen), ("Food", Some(true)));
+        let ramen = node(&scene, "Ramen");
+        assert_eq!(scene.nodes[ramen.parent].help, "In the folder under the cursor");
+        assert!(ramen.rect.is_some());
+        assert_eq!(aloud.act(&mut state, ramen.id, Act::Do), Some(Ask::Read));
+        assert_eq!(state.title(), "Food");
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Ramen");
     }
 
     #[test]

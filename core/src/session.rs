@@ -12,6 +12,8 @@ pub struct Tab {
     pub name: Option<String>,
     pub pinned: bool,
     pub order: Order,
+    /// Shown in columns, whatever its folder is.
+    pub in_columns: bool,
     /// A second folder, side by side with this one, which is the one in use.
     pub beside: Option<Beside>,
 }
@@ -20,6 +22,7 @@ pub struct Tab {
 pub struct Beside {
     pub folder: PathBuf,
     pub order: Order,
+    pub in_columns: bool,
     /// It is on the left of the one in use.
     pub left: bool,
 }
@@ -32,9 +35,16 @@ pub struct Session {
 }
 
 const FIRST: &str = "mochi-files tabs 1";
+/// After the order's way, for a folder shown in columns.
+const COLUMNS: &str = " columns";
+
+fn way(order: Order, in_columns: bool) -> String {
+    format!("{}{}", if order.descending { "down" } else { "up" }, if in_columns { COLUMNS } else { "" })
+}
 
 impl Session {
-    /// A line for each tab: whether it is shown and pinned, its order, folder and name, with tab characters between.
+    /// A line for each tab: whether it is shown and pinned, its order and whether it is in columns, its folder and name,
+    /// with tab characters between.
     /// A second folder has a line of its own after it. Folders whose names are not valid Unicode are left out.
     pub fn write(&self) -> String {
         let mut out = format!("{FIRST}\n");
@@ -42,14 +52,14 @@ impl Session {
             let Some(folder) = tab.folder.to_str() else { continue };
             let shown = if i == self.at { "shown" } else { "-" };
             let pinned = if tab.pinned { "pinned" } else { "-" };
-            let way = if tab.order.descending { "down" } else { "up" };
+            let way = self::way(tab.order, tab.in_columns);
             let name = tab.name.as_deref().unwrap_or_default().replace(char::is_control, " ");
             out.push_str(&format!("{shown}\t{pinned}\t{}\t{way}\t{folder}\t{name}\n", tab.order.column.title()));
             if let Some(beside) = &tab.beside
                 && let Some(folder) = beside.folder.to_str()
             {
                 let side = if beside.left { "left" } else { "right" };
-                let way = if beside.order.descending { "down" } else { "up" };
+                let way = self::way(beside.order, beside.in_columns);
                 out.push_str(&format!("{side}\t-\t{}\t{way}\t{folder}\t\n", beside.order.column.title()));
             }
         }
@@ -65,12 +75,13 @@ impl Session {
         let mut session = Self::default();
         for line in lines.filter(|line| !line.is_empty()) {
             let [shown, pinned, column, way, folder, name] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
+            let (way, in_columns) = way.strip_suffix(COLUMNS).map_or((way, false), |way| (way, true));
             let order = Order {
                 column: Column::ALL.into_iter().find(|known| known.title() == column)?,
                 descending: way == "down",
             };
             if let "left" | "right" = shown {
-                let beside = Beside { folder: folder.into(), order, left: shown == "left" };
+                let beside = Beside { folder: folder.into(), order, in_columns, left: shown == "left" };
                 session.tabs.last_mut()?.beside = Some(beside);
                 continue;
             }
@@ -82,6 +93,7 @@ impl Session {
                 name: (!name.is_empty()).then(|| name.to_string()),
                 pinned: pinned == "pinned",
                 order,
+                in_columns,
                 beside: None,
             });
         }
@@ -91,7 +103,8 @@ impl Session {
     /// Shows `folder`: in the tab that has it, or in a new one at the end.
     pub fn show(&mut self, folder: PathBuf) {
         self.at = self.tabs.iter().position(|tab| tab.folder == folder).unwrap_or_else(|| {
-            self.tabs.push(Tab { folder, name: None, pinned: false, order: Order::default(), beside: None });
+            let order = Order::default();
+            self.tabs.push(Tab { folder, name: None, pinned: false, order, in_columns: false, beside: None });
             self.tabs.len() - 1
         });
     }
@@ -108,7 +121,8 @@ mod tests {
             name: name.map(Into::into),
             pinned,
             order,
-            beside: pinned.then(|| Beside { folder: r"E:\beside".into(), order, left: true }),
+            in_columns: name.is_some(),
+            beside: pinned.then(|| Beside { folder: r"E:\beside".into(), order, in_columns: true, left: true }),
         };
         let tabs = vec![
             tab(r"C:\", None, true, Order::default()),

@@ -44,6 +44,9 @@ const EXIT_TIMER: usize = 1;
 /// Ends once the screens have not changed for so long. Windows moves windows about until then.
 const SCREENS_TIMER: usize = 2;
 const SCREENS_SETTLE_MS: u32 = 1000;
+/// In columns: how long the cursor rests on a folder before it is looked into. Running past many reads none of them.
+const AHEAD_TIMER: usize = 3;
+const AHEAD_MS: u32 = 60;
 const VK_CONTROL: u16 = 0x11;
 
 pub struct Options {
@@ -307,8 +310,26 @@ impl Files {
 
     /// The folder that the answer number `asked` is about; None when it is out of date.
     fn answered(&mut self, asked: u64) -> Option<&mut State> {
-        let pane = self.desk.pane_of(asked)?;
-        self.state.pane(pane == 1)
+        match self.desk.pane_of(asked) {
+            Some(pane) => self.state.pane(pane == 1),
+            None => self.state.near_of(asked),
+        }
+    }
+
+    /// Reads the folders in columns that are not read yet, and follows those that are gone no longer.
+    fn read_beside(&mut self) {
+        let mut shown = Vec::new();
+        for right in [false, true] {
+            let Some(state) = self.state.pane(right) else { continue };
+            let hidden = state.config.view.hidden;
+            for near in state.neighbours_mut() {
+                if near.asked == 0 {
+                    near.asked = self.desk.read_beside(near.here().to_path_buf(), hidden, near.order);
+                }
+                shown.push(near.asked);
+            }
+        }
+        self.desk.keep_beside(&shown);
     }
 
     /// Shows readers the window as it is.
@@ -433,6 +454,10 @@ impl Files {
         self.state.above = view::places_above(&self.state, self.size());
         self.state.bring_place = false;
         self.state.widen(view::list_width(&self.state, self.size()));
+        let rests = [false, true].map(|right| self.state.pane(right).is_some_and(State::follow_cursor));
+        if rests.contains(&true) {
+            self.window.set_timer(AHEAD_TIMER, AHEAD_MS);
+        }
         let scale = self.scale();
         let (w, h) = self.window.client_size();
         let (w, h) = (w.max(1) as u32, h.max(1) as u32);
@@ -622,6 +647,7 @@ impl Files {
             self.standing.note(&self.window);
         }
         if stays {
+            self.read_beside();
             self.find_icons();
             // Not while rows are in motion, nor while those of a folder already left are shown.
             let still = !self.state.is_gliding() && self.beyond == 0.0 && !self.state.is_arriving();
@@ -694,11 +720,15 @@ impl Files {
                 let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
                 let ask = self.state.press(&target, press.clicks, held);
                 self.pointer = Some((x, y));
-                // One in the other folder is in the one in use by now.
-                match target.inner() {
+                // One in the other folder, or in another column, is in the one in use by now.
+                let (inner, near) = match target.inner() {
+                    Target::Near(_, inner) => (&**inner, true),
+                    inner => (inner, false),
+                };
+                match inner {
                     // By its name a folder is taken to the sidebar; beside it a frame begins.
                     Target::Row(index)
-                        if ask.is_none()
+                        if (ask.is_none() || near)
                             && !(held.ctrl || held.shift)
                             && self.on_name(*index, at)
                             && self.state.hold_folder(*index, at) =>
@@ -749,9 +779,14 @@ impl Files {
                 let dips = -f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH * row;
                 let (at_x, at_y) = (x as f32 / self.scale(), y as f32 / self.scale());
                 let over = !self.state.is_held() && view::over_other(&self.state, self.size(), at_x, at_y);
+                let slot = view::near_at(&self.state, self.size(), at_x, over).filter(|_| !self.state.is_held());
                 let state = match self.state.other_mut() {
                     Some(other) if over => other,
                     _ => &mut self.state,
+                };
+                let state = match slot {
+                    Some(slot) if state.neighbour(slot).is_some() => state.neighbour_mut(slot).expect("just seen"),
+                    _ => state,
                 };
                 // Touchpads send small steps, already smooth and right under the fingers.
                 state.scroll_by(dips, delta % WHEEL_DELTA == 0);
@@ -798,6 +833,14 @@ impl Files {
                 self.standing.unsettle();
                 self.window.set_timer(SCREENS_TIMER, SCREENS_SETTLE_MS);
                 return true;
+            }
+            WindowEvent::Timer(AHEAD_TIMER) => {
+                self.window.kill_timer(AHEAD_TIMER);
+                for right in [false, true] {
+                    if let Some(state) = self.state.pane(right) {
+                        state.look_ahead();
+                    }
+                }
             }
             WindowEvent::Timer(SCREENS_TIMER) => {
                 self.window.kill_timer(SCREENS_TIMER);

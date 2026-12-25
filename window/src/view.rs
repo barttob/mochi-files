@@ -35,6 +35,9 @@ const FOOTER: f32 = 34.0;
 /// line and as much again.
 const PANE_LEAST: f32 = 260.0;
 const PANE_GAP: f32 = 2.0 * PAD + 1.0;
+/// In the view in columns: how wide each is at least, and what is between them: a scroll bar, a line and a little room.
+const COLUMN_LEAST: f32 = 220.0;
+const COLUMN_GAP: f32 = PAD + 5.0;
 const PLACE: f32 = 32.0;
 /// Where the places begin.
 const PLACES_FROM: f32 = CAPTION_HEIGHT + 14.0;
@@ -160,8 +163,43 @@ pub fn room_for_two(width: f32) -> bool {
     lists(width, 0.0).w >= 2.0 * PANE_LEAST + PANE_GAP
 }
 
-/// Where the rows go of the folder in use, and of the other when both have room.
-fn panes(state: &State, (width, height): (f32, f32)) -> (RectF, Option<RectF>) {
+/// How many columns have room in a list this wide, and how wide each is.
+pub fn columns_in(width: f32) -> (usize, f32) {
+    let count = (((width + COLUMN_GAP) / (COLUMN_LEAST + COLUMN_GAP)) as usize).max(1);
+    (count, ((width + COLUMN_GAP) / count as f32 - COLUMN_GAP).floor())
+}
+
+/// Where the column `slot` is of a list that has all of `list`; all of it in the other views.
+fn column(state: &State, list: RectF, slot: usize) -> RectF {
+    if state.kind() != Kind::Columns {
+        return list;
+    }
+    let (_, wide) = columns_in(list.w);
+    RectF::new(list.x + slot as f32 * (wide + COLUMN_GAP), list.y, wide, list.h)
+}
+
+/// The column at `x` other than that of the folder in use, of this one or of the `other` of two.
+pub fn near_at(state: &State, size: (f32, f32), x: f32, other: bool) -> Option<usize> {
+    let (list, there) = lists_of(state, size);
+    let (state, list) = if other { (state.other()?, there?) } else { (state, list) };
+    let over = |slot| {
+        (0.0..COLUMN_GAP).contains(&(x - column(state, list, slot).right())) || {
+            let rect = column(state, list, slot);
+            (rect.x..rect.right()).contains(&x)
+        }
+    };
+    state.neighbours().map(|(slot, _)| slot).find(|slot| over(*slot))
+}
+
+/// Where the rows go of the folder in use, in its own column if it has one, and of the other when both have room.
+fn panes(state: &State, size: (f32, f32)) -> (RectF, Option<RectF>) {
+    let (list, other) = lists_of(state, size);
+    let other = other.zip(state.other()).map(|(list, other)| column(other, list, other.slot()));
+    (column(state, list, state.slot()), other)
+}
+
+/// The same with the other columns.
+fn lists_of(state: &State, (width, height): (f32, f32)) -> (RectF, Option<RectF>) {
     let all = lists(width, height);
     if state.other().is_none() || !room_for_two(width) {
         return (all, None);
@@ -177,9 +215,9 @@ pub fn icon(kind: Kind) -> f32 {
     if kind == Kind::Grid { TILE_ICON } else { ICON }
 }
 
-/// How wide the list is, of one folder or of each of two.
+/// How wide the list is with all its columns, of one folder or of each of two.
 pub fn list_width(state: &State, size: (f32, f32)) -> f32 {
-    panes(state, size).0.w
+    lists_of(state, size).0.w
 }
 
 /// How much of a list this wide the name and the columns share.
@@ -206,13 +244,13 @@ fn columns(columns: &Columns, list: RectF) -> Vec<(Column, f32, f32)> {
 
 /// The same for the folder in use in a window of this size.
 pub fn column_places(state: &State, size: (f32, f32)) -> Vec<(Column, f32, f32)> {
-    columns(&state.views().columns, panes(state, size).0)
+    columns(&state.views().columns, lists_of(state, size).0)
 }
 
 /// Whether the wheel at `x`, `y` is for the folder that is not in use.
 pub fn over_other(state: &State, size: (f32, f32), x: f32, y: f32) -> bool {
     let over = |list: RectF| (list.x - PAD..list.right() + PAD).contains(&x) && y >= CAPTION_HEIGHT;
-    panes(state, size).1.is_some_and(over)
+    lists_of(state, size).1.is_some_and(over)
 }
 
 /// The part of the window with the rows and the scroll bar, across all of it.
@@ -329,9 +367,9 @@ pub fn on_name(look: &Look, entry: &Entry, kind: Kind, theme: &Theme, measure: &
     match kind {
         // Between tiles there is room left for a frame to begin.
         Kind::Grid => (rect.x + 16.0..rect.right() - 16.0).contains(&x),
-        Kind::Details => {
+        Kind::Details | Kind::Columns => {
             let font = Font { family: theme.font.clone(), size: theme.text_size(TextSize::Body), bold: false };
-            let end = rect.x + NAME_FROM + measure.text(&entry.name, &font).0;
+            let end = (rect.x + NAME_FROM + measure.text(&entry.name, &font).0).min(rect.right());
             // A long name ends with its column.
             let column = look.hits.iter().find(|(head, target)| {
                 *target.inner() == Target::Column(Column::Name) && (rect.x..rect.right()).contains(&head.x)
@@ -408,9 +446,9 @@ pub fn tab_at(state: &State, size: (f32, f32), x: f32, y: f32) -> usize {
 pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) -> Look {
     let bounds = RectF::new(0.0, 0.0, frame.width, frame.height);
     let look = Look { ops: DrawOp::wash(bounds, 0.0, theme), ..Look::default() };
-    let (list, other) = panes(state, (frame.width, frame.height));
+    let (list, other) = lists_of(state, (frame.width, frame.height));
     let columns = state.views().columns;
-    let mut draw = Draw { frame, theme, measure, look, columns, two: other.is_some(), there: false };
+    let mut draw = Draw { frame, theme, measure, look, columns, two: other.is_some(), there: false, near: None };
     if frame.width >= SIDEBAR_FROM {
         draw.sidebar(state);
     }
@@ -451,6 +489,8 @@ struct Draw<'a> {
     two: bool,
     /// What is being drawn belongs to the one not in use.
     there: bool,
+    /// It is in this column, which is not the one in use.
+    near: Option<usize>,
 }
 
 impl Draw<'_> {
@@ -459,11 +499,38 @@ impl Draw<'_> {
         let path = self.bar(state, RectF::new(list.x, CAPTION_HEIGHT, list.w, BAR));
         let columns = RectF::new(list.x, list.y - HEAD, list.w, HEAD);
         self.head(state, columns);
-        let mut rows = self.apart(|draw| draw.list(state, list));
+        let mut rows = self.apart(|draw| {
+            for (slot, near) in state.neighbours() {
+                draw.neighbour(near, slot, column(state, list, slot));
+            }
+            draw.list(state, column(state, list, state.slot()));
+            // A line before each but the first.
+            for slot in 1..=state.neighbours().map(|(slot, _)| slot).max().unwrap_or(0).max(state.slot()) {
+                let x = column(state, list, slot).x - 4.0;
+                draw.fill(RectF::new(x, list.y, 1.0, list.h), 0.0, draw.theme.palette.border);
+            }
+        });
         self.look.rows.append(&mut rows);
         let footer = RectF::new(list.x, self.frame.height - FOOTER, list.w, FOOTER);
         self.footer(state, footer);
-        Pane { path, columns, list, footer }
+        Pane { path, columns, list: column(state, list, state.slot()), footer }
+    }
+
+    /// Another column than the one in use.
+    fn neighbour(&mut self, near: &State, slot: usize, list: RectF) {
+        self.near = Some(slot);
+        let before = self.look.hits.len();
+        self.list(near, list);
+        self.near = None;
+        let mut hits = self.look.hits.split_off(before);
+        // Its bar only shows where one is; the wheel moves it.
+        hits.retain(|(_, target)| *target != Target::Bar);
+        self.look.hits.extend(hits.into_iter().map(|(rect, target)| (rect, Target::Near(slot, Box::new(target)))));
+    }
+
+    /// Whether what is being drawn is not in use, and looks quieter for it.
+    fn quiet(&self) -> bool {
+        self.there || self.near.is_some()
     }
 
     /// What `draw` draws, instead of among the rest.
@@ -492,9 +559,16 @@ impl Draw<'_> {
     }
 
     fn hovers(&self, target: &Target) -> bool {
-        match &self.frame.hover {
-            Some(Target::There(hover)) => self.there && **hover == *target,
-            hover => !self.there && hover.as_ref() == Some(target),
+        let hover = match &self.frame.hover {
+            Some(Target::There(hover)) if self.there => &**hover,
+            Some(Target::There(_)) | None => return false,
+            Some(_) if self.there => return false,
+            Some(hover) => hover,
+        };
+        match (hover, self.near) {
+            (Target::Near(slot, hover), Some(near)) => *slot == near && **hover == *target,
+            (hover, None) => hover == target,
+            _ => false,
         }
     }
 
@@ -506,14 +580,17 @@ impl Draw<'_> {
         let rect = rect.inset(1.0);
         if chosen {
             // Without the accent where the keyboard is not.
-            let (tint, mark) =
-                if self.there { (p.raised.with_alpha(20), p.text_muted) } else { (p.accent.with_alpha(34), p.accent) };
+            let (tint, mark) = if self.quiet() {
+                (p.raised.with_alpha(20), p.text_muted)
+            } else {
+                (p.accent.with_alpha(34), p.accent)
+            };
             self.fill(rect, radius, tint);
             self.fill(RectF::new(rect.x, rect.y + rect.h / 4.0, 3.0, rect.h / 2.0), 1.5, mark);
         } else if pointed {
             self.fill(rect, radius, p.raised.with_alpha(16));
         }
-        if keyboard && self.frame.active && !self.there {
+        if keyboard && self.frame.active && !self.quiet() {
             let ring = rect.inset(1.0);
             self.look.ops.push(DrawOp::Stroke { rect: ring, radius, colour: p.focus, width: 2.0 });
         }
@@ -713,7 +790,7 @@ impl Draw<'_> {
         let button = place(rect);
         let pointed = self.hovers(&Target::Kind);
         self.back(button, false, false, pointed);
-        self.kinds(button, if state.kind() == Kind::Grid { Kind::Details } else { Kind::Grid });
+        self.kinds(button, state.next_kind());
         self.look.hits.push((button, Target::Kind));
         rect.w -= 4.0;
         let steps =
@@ -775,7 +852,7 @@ impl Draw<'_> {
         field
     }
 
-    /// The sign for a way to show folders, in the middle of `rect`: four squares or three lines.
+    /// The sign for a way to show folders, in the middle of `rect`: four squares, three columns or three lines.
     fn kinds(&mut self, rect: RectF, kind: Kind) {
         const SIDE: f32 = 13.0;
         let (x, y) = (rect.x + ((rect.w - SIDE) / 2.0).floor(), rect.y + ((rect.h - SIDE) / 2.0).floor());
@@ -784,6 +861,11 @@ impl Draw<'_> {
             Kind::Grid => {
                 for (dx, dy) in [(0.0, 0.0), (8.0, 0.0), (0.0, 8.0), (8.0, 8.0)] {
                     self.fill(RectF::new(x + dx, y + dy, 5.0, 5.0), 1.0, colour);
+                }
+            }
+            Kind::Columns => {
+                for dx in [0.0, 5.0, 10.0] {
+                    self.fill(RectF::new(x + dx, y, 3.0, SIDE), 1.0, colour);
                 }
             }
             Kind::Details => {
@@ -972,7 +1054,14 @@ impl Draw<'_> {
         }
         self.look.hits.push((list, Target::Space));
         let height = state.row() as f32;
-        let columns = columns(&self.columns, list);
+        // Beside other columns, folders have a sign that there is more in them.
+        const MORE: f32 = 14.0;
+        let beside = state.kind() == Kind::Columns;
+        let columns = if beside {
+            vec![(Column::Name, list.x + NAME_FROM, (list.w - NAME_FROM - INSET - MORE).max(0.0))]
+        } else {
+            columns(&self.columns, list)
+        };
         // Where a row begins, on a whole pixel.
         let down = |row: f64| {
             let y = f64::from(list.y) + row * state.row() - state.scroll;
@@ -997,6 +1086,10 @@ impl Draw<'_> {
             } else {
                 self.back(rect, entry.chosen, ringed == Some(i), pointed);
                 self.entry_icon(state, entry, RectF::new(rect.x + INSET, rect.y, ICON, rect.h), ICON);
+            }
+            if beside && entry.folder {
+                let more = RectF::new(rect.right() - INSET - MORE + 4.0, rect.y, MORE, rect.h);
+                self.icon(more, glyph::CHEVRON_RIGHT, 8.0, p.text_muted);
             }
             for &(column, x, width) in columns.iter().filter(|_| !grid) {
                 let text = match column {
@@ -1270,6 +1363,20 @@ pub fn samples() -> Vec<(&'static str, State)> {
     grid.widen(852.0);
     grid.press(&Target::Kind, 1, Modifiers::default());
     press(&mut grid, 4, true);
+    let mut near = list.clone();
+    near.widen(852.0);
+    near.key(0x33, Modifiers { ctrl: true, shift: true, alt: false });
+    let folder = |name: &str| Entry::new(name.into(), true, 0, 1_797_900_000, false);
+    if let Some(above) = near.neighbour_mut(0) {
+        let names = ["Family", "Hokkaido", "Kyoto", "Osaka in the rain, and what we ate there", "Screenshots"];
+        above.listed(Ok(names.map(folder).into()));
+    }
+    press(&mut near, 0, false);
+    near.follow_cursor();
+    near.look_ahead();
+    if let Some(next) = near.neighbour_mut(2) {
+        next.listed(Ok(vec![folder("Ramen"), file("mochi.jpg", 2_000_000, 4), file("okonomiyaki.jpg", 2_000_000, 4)]));
+    }
     let mut columns = list.clone();
     columns.widen(852.0);
     let keys = [(0x48, true), (0x28, false), (0x0D, false), (0x28, false), (0x27, false), (0x26, true), (0x26, true)];
@@ -1302,6 +1409,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("tabs-aside", aside),
         ("two", two),
         ("grid", grid),
+        ("in-columns", near),
         ("columns", columns),
         ("menu", menu),
         ("carried", carried),
@@ -1441,6 +1549,32 @@ mod tests {
         state.drag_head(0.0, &places(&state));
         assert_eq!(order(&state), seen[2]);
         assert_eq!(state.clicked_head(), None, "so it does not sort");
+    }
+
+    #[test]
+    fn columns_lie_beside_one_another_and_clicks_go_to_the_right_one() {
+        let (_, mut state) = samples().into_iter().find(|(name, _)| *name == "in-columns").unwrap();
+        for size in [(1080.0, 700.0), (1500.0, 700.0), (3000.0, 700.0)] {
+            state.fit(strip(size.0, size.1).h);
+            state.widen(list_width(&state, size));
+            let look = look(&state, &frame(size.0, size.1), &Theme::default(), &Fixed);
+            let whole = lists(size.0, size.1);
+            let own = look.parts.pane.list;
+            for (slot, near) in state.neighbours() {
+                let rect = column(&state, whole, slot);
+                assert!(rect.x >= whole.x && rect.right() <= whole.right() && rect.w >= COLUMN_LEAST);
+                assert!(rect.right() + PAD <= own.x || own.right() + PAD <= rect.x, "{slot} at {size:?}");
+                assert_eq!(near_at(&state, size, rect.x + 5.0, false), Some(slot));
+                let rows = look.hits.iter().filter(|(hit, target)| {
+                    matches!(target, Target::Near(at, inner) if *at == slot && matches!(**inner, Target::Row(_)))
+                        && hit.x == rect.x
+                });
+                assert_eq!(rows.count(), near.entries.len());
+            }
+            assert_eq!(near_at(&state, size, own.x + 5.0, false), None);
+            let ((x, row), beyond) = spot(&state, size, own.x + 7.0, own.y + 40.0);
+            assert_eq!((x, row as usize, beyond), (7.0, 1, 0.0));
+        }
     }
 
     #[test]

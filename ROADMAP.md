@@ -71,7 +71,8 @@ reports and the privacy page are there.
     - [ ] It comes to the front when started by hand, and with a window that runs as administrator
 - [x] Tabs come back after a restart. This is the first thing stored: `docs/privacy.md` in the same change
 - [x] Views: details and grid. Each folder remembers its own, and its order
-- [ ] A view in columns, a folder beside the one that holds it
+- [x] A view in columns, a folder beside the one that holds it
+    - [ ] Tried with a server that hangs, in one of the columns
 - [x] Columns of the list: which, in what order, how wide
     - [ ] Dragged with a real mouse, with the pointer's shape over an edge seen
 - [x] Favourites in the sidebar: drag a folder there, move, name, remove

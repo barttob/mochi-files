@@ -14,6 +14,7 @@ pub mod keep;
 mod places;
 mod read;
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
@@ -114,6 +115,8 @@ pub struct Desk {
     /// The number of the last read asked for, whichever pane it was for.
     asked: u64,
     panes: [Pane; 2],
+    /// The folders in columns beside those, by the number of their read.
+    beside: HashMap<u64, Pane>,
     /// The number of the last count asked for.
     count: Arc<AtomicU64>,
     /// To the thread that finds icons, once there were any to find.
@@ -123,7 +126,7 @@ pub struct Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
-        self.panes.iter_mut().for_each(Pane::stop);
+        self.panes.iter_mut().chain(self.beside.values_mut()).for_each(Pane::stop);
     }
 }
 
@@ -137,6 +140,7 @@ impl Desk {
             news,
             asked: 0,
             panes: Default::default(),
+            beside: HashMap::new(),
             count: Arc::default(),
             icons: None,
             _settings: None,
@@ -160,7 +164,36 @@ impl Desk {
     /// takes long comes in parts first. Ends the read before it in that pane.
     pub fn read(&mut self, pane: usize, folder: PathBuf, hidden: bool, order: Order, parts: bool) {
         self.leave(pane);
-        let (asked, pane) = (self.asked, &mut self.panes[pane]);
+        let mut now = std::mem::take(&mut self.panes[pane]);
+        self.follow(&mut now, folder, hidden, order, parts);
+        self.panes[pane] = now;
+    }
+
+    /// The same for a folder in a column beside them, as long as `keep_beside` names the number this gives.
+    pub fn read_beside(&mut self, folder: PathBuf, hidden: bool, order: Order) -> u64 {
+        self.asked += 1;
+        let mut pane = Pane::default();
+        pane.latest.store(self.asked, Ordering::Relaxed);
+        self.follow(&mut pane, folder, hidden, order, true);
+        self.beside.insert(self.asked, pane);
+        self.asked
+    }
+
+    /// Only the folders with these numbers are still in columns.
+    pub fn keep_beside(&mut self, asked: &[u64]) {
+        self.beside.retain(|number, pane| {
+            let keep = asked.contains(number);
+            if !keep {
+                pane.latest.store(0, Ordering::Relaxed);
+                pane.stop();
+            }
+            keep
+        });
+    }
+
+    /// Reads `folder` as the last number asked, and follows it for `pane`.
+    fn follow(&self, pane: &mut Pane, folder: PathBuf, hidden: bool, order: Order, parts: bool) {
+        let asked = self.asked;
         let latest = pane.latest.clone();
         // Without one the folder is read all the same.
         pane.following = Stop::new().ok();

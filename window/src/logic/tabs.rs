@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use files_core::entry::{Entry, Order};
 use files_core::session::{self, Beside, Session};
-use files_core::views::{View, Views};
+use files_core::views::{Kind, View, Views};
 use files_services::Group;
 use mochi_ui::edit::{Editor, Modifiers};
 
@@ -108,10 +108,10 @@ impl State {
         let (mut tabs, mut shown) = (Tabs::default(), None);
         for (i, tab) in session.tabs.into_iter().enumerate() {
             let mut state = Self::new(tab.folder);
-            state.recall(&mut views, tab.order);
+            state.recall(&mut views, tab.order, tab.in_columns);
             if let Some(beside) = tab.beside {
                 let mut other = Self::new(beside.folder);
-                other.recall(&mut views, beside.order);
+                other.recall(&mut views, beside.order, beside.in_columns);
                 other.right = !beside.left;
                 (state.other, state.right) = (Some(Box::new(other)), beside.left);
             }
@@ -133,15 +133,21 @@ impl State {
     }
 
     /// Is shown as `views` have it. A folder they do not know keeps `order`, and they know it from now on.
-    fn recall(&mut self, views: &mut Views, order: Order) {
+    fn recall(&mut self, views: &mut Views, order: Order, in_columns: bool) {
+        if in_columns {
+            (self.kind, self.coming) = (Kind::Columns, Kind::Columns);
+        }
         if !views.has(self.here()) {
             views.set(self.here(), View { order, ..View::default() });
         }
         self.show_as(views.of(self.here()));
     }
 
-    fn show_as(&mut self, view: View) {
+    fn show_as(&mut self, mut view: View) {
         self.order = view.order;
+        if self.coming == Kind::Columns {
+            view.kind = Kind::Columns;
+        }
         if self.kind != view.kind {
             // They have another size now.
             self.icons.clear();
@@ -165,9 +171,12 @@ impl State {
             let beside = state.other().map(|other| Beside {
                 folder: other.here().to_path_buf(),
                 order: other.order,
+                in_columns: other.coming == Kind::Columns,
                 left: !other.right,
             });
-            session::Tab { folder, name: tab.name.clone(), pinned: tab.pinned, order: state.order, beside }
+            let in_columns = state.coming == Kind::Columns;
+            let (name, order) = (tab.name.clone(), state.order);
+            session::Tab { folder, name, pinned: tab.pinned, order, in_columns, beside }
         });
         Session { tabs: tabs.collect(), at: self.tabs.at }
     }
@@ -191,7 +200,11 @@ impl State {
 
     /// Entries that are not shown any more, to be freed elsewhere.
     pub fn spent(&mut self) -> Vec<Entry> {
-        std::mem::take(&mut self.tabs.spent)
+        let mut spent = std::mem::take(&mut self.tabs.spent);
+        if let Some(other) = &mut self.other {
+            spent.append(&mut other.tabs.spent);
+        }
+        spent
     }
 
     /// Turns to the tab at `to`, which is then read again.
@@ -222,13 +235,19 @@ impl State {
         self.tabs.naming = None;
         self.naming_place = None;
         self.tabs.beside = 0;
-        self.each(|state| state.reading = true);
+        self.each(|state| {
+            state.reading = true;
+            state.unask();
+        });
         Some(Ask::Turn)
     }
 
     /// Opens `folder` in a tab beside this one, and turns to it when `show`.
     pub fn open_tab(&mut self, folder: PathBuf, show: bool) -> Option<Ask> {
-        let state = self.begin(folder);
+        let mut state = self.begin(folder);
+        if self.coming == Kind::Columns {
+            (state.kind, state.coming) = (Kind::Columns, Kind::Columns);
+        }
         let at = (self.tabs.at + 1 + self.tabs.beside).max(self.tabs.pinned()).min(self.tabs.count());
         self.tabs.add(at, None, false, state);
         self.tabs.beside += 1;
@@ -354,6 +373,12 @@ impl State {
         self.notice = None;
         let folder = match target {
             Target::There(inner) => return if self.switch() { self.press_middle(inner) } else { None },
+            Target::Near(slot, inner) => {
+                let Target::Row(index) = **inner else { return None };
+                let near = self.neighbour(*slot)?;
+                let entry = near.entries.get(index).filter(|entry| entry.folder && !near.arriving)?;
+                near.here().join(entry.file_name())
+            }
             Target::Tab(index) | Target::CloseTab(index) => return self.close_tab(*index),
             Target::Row(index) => return self.open_beside(*index),
             Target::Place(index) => self.places.get(*index)?.path.clone(),
@@ -424,7 +449,6 @@ mod tests {
     use super::*;
     use crate::logic::Area;
     use files_core::entry::Column;
-    use files_core::views::Kind;
     use files_services::{Group, Place};
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };

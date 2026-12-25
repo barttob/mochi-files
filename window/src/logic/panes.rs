@@ -44,7 +44,10 @@ impl State {
 
     /// Whether scrolling may glide.
     pub fn set_glides(&mut self, glides: bool) {
-        self.each(|state| state.glides = glides);
+        self.each(|state| {
+            state.glides = glides;
+            state.neighbours_mut().for_each(|near| near.glides = glides);
+        });
     }
 
     /// Goes to the other folder. False when there is none.
@@ -85,6 +88,7 @@ impl State {
     pub(super) fn close_other(&mut self) -> Option<Ask> {
         let mut other = self.other.take()?;
         self.tabs.spent.append(&mut other.entries);
+        self.tabs.spent.append(&mut other.drain_near());
         self.right = false;
         self.read_all()
     }
@@ -104,7 +108,10 @@ impl State {
 
     /// Reads both folders again. What is chosen stays.
     pub fn refresh_all(&mut self) -> Ask {
-        self.each(|state| state.reading = true);
+        self.each(|state| {
+            state.reading = true;
+            state.unask();
+        });
         if self.other.is_some() { Ask::All } else { Ask::Read }
     }
 
@@ -141,6 +148,7 @@ impl State {
         let cursor = cursor.map(|entry| entry.file_name().to_os_string());
         let wanted = if self.arriving { self.wanted.take() } else { cursor };
         spent.append(&mut self.entries);
+        spent.append(&mut self.drain_near());
         self.icons.clear();
         self.arrive(wanted);
         spent

@@ -15,6 +15,8 @@ pub enum Kind {
     Details,
     /// Large icons with names under them.
     Grid,
+    /// Names only, with the folders that hold this one beside it. It belongs to a tab and is never kept for a folder.
+    Columns,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
