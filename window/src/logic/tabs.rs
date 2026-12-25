@@ -198,6 +198,7 @@ impl State {
         let next = self.tabs.list.get_mut(to)?.state.take()?;
         // What is under way ends here.
         self.typing = None;
+        self.picking = None;
         self.notice = None;
         self.let_go();
         self.each(|state| {

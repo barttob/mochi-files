@@ -475,6 +475,10 @@ impl Files {
             self.state.move_tab(to);
             return self.state.tabs.at() != before;
         }
+        if self.state.holds_head() {
+            let places = view::column_places(&self.state, self.size());
+            return self.state.drag_head(pointer.0 as f32 / self.scale(), &places);
+        }
         if let Some(grip) = self.state.grip {
             if let Some(at) = view::pulled(&self.state, self.size(), grip, pointer.1 as f32 / self.scale()) {
                 self.state.scroll_to(at);
@@ -553,6 +557,8 @@ impl Files {
             self.state.glide(f64::INFINITY);
             self.paint();
         }
+        let edge = |target: &Target| matches!(target.inner(), Target::Edge(_));
+        self.strip.show_widens(self.state.widening().is_some() || self.hover.as_ref().is_some_and(edge));
         self.desk.discard(self.state.spent());
         // Moving the pointer changes nothing that is kept, and is what comes most.
         if !matches!(event, WindowEvent::MouseMove { .. }) {
@@ -605,8 +611,15 @@ impl Files {
             }
             WindowEvent::Click { button: MouseButton::Left, x, y } if self.state.is_held() => {
                 self.pointer = Some((x, y));
+                // A heading that was not dragged sorts.
+                let clicked = self.state.clicked_head();
                 self.let_go();
                 self.window.release_capture();
+                if let Some(column) = clicked {
+                    let ask = self.state.press(&Target::Column(column), 1, Modifiers::default());
+                    self.ask(ask);
+                }
+                self.paint();
                 self.point();
             }
             WindowEvent::CaptureLost if self.state.is_held() => {
@@ -617,6 +630,16 @@ impl Files {
             WindowEvent::Caption(button) => self.caption = button,
             WindowEvent::MouseDown { button: MouseButton::Left, x, y, press } => {
                 let Some(target) = self.target(x, y) else { return true };
+                if self.state.hold_head(&target, x as f32 / self.scale(), press.clicks) {
+                    self.pointer = Some((x, y));
+                    // What is held shows that itself, and nothing else is pointed at meanwhile.
+                    self.hover = None;
+                    if self.state.is_held() {
+                        self.window.capture();
+                    }
+                    self.paint();
+                    return true;
+                }
                 let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
                 let ask = self.state.press(&target, press.clicks, held);
                 self.pointer = Some((x, y));
@@ -636,6 +659,13 @@ impl Files {
                 let Some(target) = self.target(x, y) else { return true };
                 let ask = self.state.press_middle(&target);
                 self.ask(ask);
+            }
+            WindowEvent::MouseDown { button: MouseButton::Right, x, y, .. } => {
+                let target = self.target(x, y);
+                self.state.press_right(target.as_ref());
+                self.pointer = Some((x, y));
+                self.paint();
+                self.point();
             }
             WindowEvent::Wheel { delta, x, y }
                 if view::over_tabs(&self.state, self.size(), x as f32 / self.scale(), y as f32 / self.scale()) =>

@@ -31,6 +31,9 @@ cargo run --release -- C:\Users
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | a new tab, close this one, bring back the last one closed |
 | Ctrl+N | another window on this folder; its tabs are not kept |
 | Ctrl+Shift+2, Ctrl+Shift+6, a button after the path | a grid of large icons, rows with columns. Each folder keeps its own |
+| A click on a heading | sort by it; again for the other way round |
+| Dragging a heading, or its left edge | move that column, make it wider; a double click on the edge makes it as it was |
+| Ctrl+Shift+H, a right click on a heading | choose the columns, their order and width |
 | Ctrl+Shift+S, the button after the path | two folders side by side, or one again |
 | F6 | the other of the two |
 | Ctrl+Tab, Ctrl+Shift+Tab | the next tab, the one before |

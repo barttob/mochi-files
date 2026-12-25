@@ -50,6 +50,7 @@ impl State {
     pub fn switch(&mut self) -> bool {
         let Some(next) = self.other.take() else { return false };
         self.typing = None;
+        self.picking = None;
         self.notice = None;
         self.let_go();
         let mut last = std::mem::replace(self, *next);

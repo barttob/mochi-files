@@ -36,7 +36,7 @@ pub struct View {
     pub hidden: bool,
     /// How tall a row is, DIPs.
     pub row_height: Spanned<f32>,
-    /// Folders are shown the next time as they were shown last.
+    /// Folders are shown the next time as they were shown last, and with the same columns.
     pub remember: bool,
 }
 
@@ -69,7 +69,7 @@ pub const TEMPLATE: &str = "\
 # [view]
 # hidden = false                # show hidden files and folders
 # row_height = 32               # 24 to 64 DIPs
-# remember = true               # each folder's own view and order, also after a restart
+# remember = true               # each folder's own view and order, and the columns, also after a restart
 
 # [tabs]
 # restore = true                # open the tabs of the last window again

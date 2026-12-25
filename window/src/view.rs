@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use files_core::columns::Columns;
 use files_core::entry::{Column, Counted, Entry};
 use files_core::history::Step;
 use files_core::sizes;
@@ -48,15 +49,20 @@ const GROUP_GAP: f32 = 12.0;
 /// Left free beside the tabs to drag the window by.
 const DRAG_ROOM: f32 = 48.0;
 const OFFER: f32 = 32.0;
+/// Between the edge of a panel over the list and its lines.
+const PANEL_EDGE: f32 = 4.0;
 /// How wide the folders offered for a typed path are at most.
 const OFFERS_WIDE: f32 = 520.0;
 const STEP: f32 = 32.0;
 /// How wide and high icons are, in rows and in tiles.
 const ICON: f32 = 18.0;
 const TILE_ICON: f32 = 48.0;
-/// Each column after the name, how wide it is, and how wide the list must be to have it.
-const COLUMNS: [(Column, f32, f32); 3] =
-    [(Column::Modified, 136.0, 420.0), (Column::Kind, 110.0, 620.0), (Column::Size, 84.0, 320.0)];
+/// Where names begin in a row, and what is between them and the first column.
+const NAME_FROM: f32 = INSET + ICON + 10.0;
+const NAME_GAP: f32 = 12.0;
+/// How wide the panel is in which columns are chosen, and how high its last line, which says what keys do.
+const PICKER: f32 = 270.0;
+const PICKER_HINT: f32 = 26.0;
 /// Windows' own colour for a Close button under the pointer.
 const CLOSE_HOVER: Rgba = Rgba::rgb(196, 43, 28);
 
@@ -168,6 +174,33 @@ pub fn icon(kind: Kind) -> f32 {
 /// How wide the list is, of one folder or of each of two.
 pub fn list_width(state: &State, size: (f32, f32)) -> f32 {
     panes(state, size).0.w
+}
+
+/// How much of a list this wide the name and the columns share.
+pub fn column_room(width: f32) -> f32 {
+    width - NAME_FROM - NAME_GAP - INSET
+}
+
+/// The columns there is room for and where each goes in a line as wide as `list`, the name's first: its left edge and
+/// its width.
+fn columns(columns: &Columns, list: RectF) -> Vec<(Column, f32, f32)> {
+    let shown = columns.fitting(column_room(list.w));
+    let mut right = list.right() - INSET;
+    let mut out: Vec<_> = Vec::with_capacity(4);
+    for shape in shown.iter().rev() {
+        let width = f32::from(shape.width);
+        right -= width;
+        out.push((shape.column, right, width));
+    }
+    let x = list.x + NAME_FROM;
+    out.push((Column::Name, x, (right - NAME_GAP - x).max(0.0)));
+    out.reverse();
+    out
+}
+
+/// The same for the folder in use in a window of this size.
+pub fn column_places(state: &State, size: (f32, f32)) -> Vec<(Column, f32, f32)> {
+    columns(&state.views().columns, panes(state, size).0)
 }
 
 /// Whether the wheel at `x`, `y` is for the folder that is not in use.
@@ -307,7 +340,8 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
     let bounds = RectF::new(0.0, 0.0, frame.width, frame.height);
     let look = Look { ops: DrawOp::wash(bounds, 0.0, theme), ..Look::default() };
     let (list, other) = panes(state, (frame.width, frame.height));
-    let mut draw = Draw { frame, theme, measure, look, two: other.is_some(), there: false };
+    let columns = state.views().columns;
+    let mut draw = Draw { frame, theme, measure, look, columns, two: other.is_some(), there: false };
     if frame.width >= SIDEBAR_FROM {
         draw.sidebar(state);
     }
@@ -325,7 +359,10 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         pane
     });
     let pane = draw.pane(state, list);
-    draw.look.over = draw.apart(|draw| draw.offers(state, pane.path));
+    draw.look.over = draw.apart(|draw| {
+        draw.offers(state, pane.path);
+        draw.picker(state, pane.columns);
+    });
     draw.caption();
     let wide = if frame.width >= SIDEBAR_FROM { SIDEBAR } else { 0.0 };
     let places = RectF::new(0.0, CAPTION_HEIGHT, wide, frame.height - CAPTION_HEIGHT);
@@ -338,6 +375,7 @@ struct Draw<'a> {
     theme: &'a Theme,
     measure: &'a dyn Measure,
     look: Look,
+    columns: Columns,
     /// Two folders are drawn.
     two: bool,
     /// What is being drawn belongs to the one not in use.
@@ -665,20 +703,70 @@ impl Draw<'_> {
         }
     }
 
+    /// The background of something that lies over the list.
+    fn panel(&mut self, rect: RectF) {
+        let p = self.theme.palette;
+        let radius = (self.theme.radius * 0.6).round() + PANEL_EDGE;
+        self.fill(rect, radius, p.surface.with_alpha(255));
+        self.fill(rect, radius, p.raised.with_alpha(16));
+        self.look.ops.push(DrawOp::Stroke { rect: rect.inset(0.5), radius, colour: p.border, width: 1.0 });
+    }
+
+    /// The columns to choose from, at the right under the headings, or as far up as a low window needs.
+    fn picker(&mut self, state: &State, heads: RectF) {
+        let Some(line) = state.picking else { return };
+        let p = self.theme.palette;
+        let fitting = self.columns.fitting(column_room(heads.w));
+        let all = self.columns;
+        let lines = all.all().iter().map(Some).chain([None]);
+        let height = (all.all().len() + 1) as f32 * OFFER + PICKER_HINT + 2.0 * PANEL_EDGE;
+        let wide = PICKER.min(heads.w);
+        let y = (heads.bottom() + 4.0).min(self.frame.height - height - PANEL_EDGE).max(CAPTION_HEIGHT);
+        let panel = RectF::new(heads.right() - wide, y, wide, height);
+        self.panel(panel);
+        self.look.hits.push((panel, Target::Picker));
+        let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, OFFER);
+        for (i, shape) in lines.enumerate() {
+            let target = Target::Pick(i);
+            let pointed = self.hovers(&target);
+            self.back(rect, false, line == i, pointed);
+            let x = rect.x + NAME_FROM;
+            let room = RectF::new(x, rect.y, (rect.right() - INSET - x).max(0.0), rect.h);
+            match shape {
+                Some(shape) => {
+                    let title = shape.column.title();
+                    if shape.shown {
+                        self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), glyph::CHECK, 13.0, p.accent);
+                    }
+                    self.text(room, title, TextSize::Body, p.text);
+                    if shape.shown && !fitting.iter().any(|fits| fits.column == shape.column) {
+                        let after = self.measure.text(title, &self.font(TextSize::Body)).0 + 12.0;
+                        let room = RectF::new(room.x + after, room.y, (room.w - after).max(0.0), room.h);
+                        self.text(room, "no room here", TextSize::Caption, p.text_muted);
+                    }
+                }
+                None => {
+                    self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), glyph::UNDO, 13.0, p.text_muted);
+                    self.text(room, "The usual columns", TextSize::Body, p.text);
+                }
+            }
+            self.look.hits.push((rect, target));
+            rect.y += OFFER;
+        }
+        let hint = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, PICKER_HINT);
+        self.text(hint, "Left, Right: width   ·   Ctrl+Up, Down: order", TextSize::Caption, p.text_muted);
+    }
+
     /// The folders a typed path may go on with, under its field.
     fn offers(&mut self, state: &State, field: RectF) {
         let Some(typing) = state.typing.as_ref().filter(|typing| !typing.offers.is_empty()) else { return };
         let p = self.theme.palette;
-        const EDGE: f32 = 4.0;
-        let height = typing.offers.len() as f32 * OFFER + 2.0 * EDGE;
+        let height = typing.offers.len() as f32 * OFFER + 2.0 * PANEL_EDGE;
         let panel = RectF::new(field.x, field.bottom() + 4.0, field.w.min(OFFERS_WIDE), height);
-        let radius = (self.theme.radius * 0.6).round() + EDGE;
-        self.fill(panel, radius, p.surface.with_alpha(255));
-        self.fill(panel, radius, p.raised.with_alpha(16));
-        self.look.ops.push(DrawOp::Stroke { rect: panel.inset(0.5), radius, colour: p.border, width: 1.0 });
+        self.panel(panel);
         for (i, name) in typing.offers.iter().enumerate() {
-            let y = panel.y + EDGE + i as f32 * OFFER;
-            let rect = RectF::new(panel.x + EDGE, y, panel.w - 2.0 * EDGE, OFFER);
+            let y = panel.y + PANEL_EDGE + i as f32 * OFFER;
+            let rect = RectF::new(panel.x + PANEL_EDGE, y, panel.w - 2.0 * PANEL_EDGE, OFFER);
             let target = Target::Offer(i);
             let pointed = self.hovers(&target);
             self.back(rect, typing.offer == Some(i), false, pointed);
@@ -690,27 +778,20 @@ impl Draw<'_> {
         }
     }
 
-    /// The columns there is room for and where each goes in a line that starts at `list.x`, the name's first.
-    fn columns(list: RectF) -> Vec<(Column, f32, f32)> {
-        let shown = COLUMNS.into_iter().filter(|(_, _, from)| list.w >= *from);
-        let mut right = list.right() - INSET;
-        let mut out: Vec<_> = Vec::with_capacity(4);
-        for (column, width, _) in shown.rev() {
-            right -= width;
-            out.push((column, right, width));
-        }
-        let x = list.x + INSET + ICON + 10.0;
-        out.push((Column::Name, x, (right - 12.0 - x).max(0.0)));
-        out.reverse();
-        out
-    }
-
     fn head(&mut self, state: &State, rect: RectF) {
         let p = self.theme.palette;
-        for (column, x, width) in Self::columns(rect) {
+        let columns = columns(&self.columns, rect);
+        let pointed = columns
+            .iter()
+            .any(|&(column, ..)| self.hovers(&Target::Column(column)) || self.hovers(&Target::Edge(column)));
+        for &(column, x, width) in &columns {
             let target = Target::Column(column);
             let used = state.order.column == column;
-            let colour = if used || self.hovers(&target) { p.text } else { p.text_muted };
+            let moving = state.moving() == Some(column);
+            if moving {
+                self.fill(RectF::new(x - 6.0, rect.y + 3.0, width, rect.h - 6.0), 6.0, p.raised.with_alpha(28));
+            }
+            let colour = if used || moving || self.hovers(&target) { p.text } else { p.text_muted };
             self.text(RectF::new(x, rect.y, width, rect.h), column.title(), TextSize::Caption, colour);
             if used {
                 let after = self.measure.text(column.title(), &self.font(TextSize::Caption)).0 + 4.0;
@@ -718,6 +799,16 @@ impl Draw<'_> {
                 self.icon(RectF::new(x + after, rect.y, 12.0, rect.h), arrow, 9.0, p.accent);
             }
             self.look.hits.push((RectF::new(x, rect.y, width, rect.h), target));
+        }
+        for (column, x, _) in columns.into_iter().skip(1) {
+            let target = Target::Edge(column);
+            // Seen only by who is about to use them.
+            if state.widening() == Some(column) || self.hovers(&target) {
+                self.fill(RectF::new(x - 8.0, rect.y + 6.0, 2.0, rect.h - 12.0), 1.0, p.accent);
+            } else if pointed || state.widening().is_some() {
+                self.fill(RectF::new(x - 7.0, rect.y + 8.0, 1.0, rect.h - 16.0), 0.0, p.border);
+            }
+            self.look.hits.push((RectF::new(x - 12.0, rect.y, 10.0, rect.h), target));
         }
         // Of two, the one in use has it in the accent.
         let colour = if self.two && !self.there { p.accent } else { p.border };
@@ -743,7 +834,7 @@ impl Draw<'_> {
         }
         self.look.hits.push((list, Target::Space));
         let height = state.row() as f32;
-        let columns = Self::columns(list);
+        let columns = columns(&self.columns, list);
         // Where a row begins, on a whole pixel.
         let down = |row: f64| {
             let y = f64::from(list.y) + row * state.row() - state.scroll;
@@ -1040,6 +1131,12 @@ pub fn samples() -> Vec<(&'static str, State)> {
     grid.widen(852.0);
     grid.press(&Target::Kind, 1, Modifiers::default());
     press(&mut grid, 4, true);
+    let mut columns = list.clone();
+    columns.widen(852.0);
+    let keys = [(0x48, true), (0x28, false), (0x0D, false), (0x28, false), (0x27, false), (0x26, true), (0x26, true)];
+    for (key, with) in keys {
+        columns.key(key, Modifiers { ctrl: with, shift: key == 0x48, alt: false });
+    }
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -1054,6 +1151,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("tabs-aside", aside),
         ("two", two),
         ("grid", grid),
+        ("columns", columns),
         ("typing", typing),
         ("empty", empty),
         ("gone", gone),
@@ -1162,6 +1260,58 @@ mod tests {
         let narrow = look(&state, &frame(700.0, 600.0), &Theme::default(), &Fixed);
         assert!(narrow.parts.other.is_none(), "only the one in use");
         assert!(narrow.hits.iter().all(|(_, target)| !matches!(target, Target::There(_) | Target::ClosePane)));
+    }
+
+    #[test]
+    fn a_column_moves_once_it_passes_the_middle_of_the_next() {
+        let (_, mut state) = samples().remove(0);
+        let size = (1100.0, 700.0);
+        state.widen(list_width(&state, size));
+        let places = |state: &State| column_places(state, size);
+        let order = |state: &State| places(state).iter().map(|(column, ..)| column.title()).collect::<Vec<_>>();
+        let (_, x, _) = places(&state)[3];
+        state.hold_head(&Target::Column(Column::Size), x, 1);
+        assert!(!state.drag_head(x - 2.0, &places(&state)));
+        // Slowly over a wider one and back: at each step it changes its place once at most, and never back at once.
+        let mut seen = vec![order(&state)];
+        let way = |i: i32| x - if i < 300 { i as f32 } else { (600 - i) as f32 };
+        for i in 0..=600 {
+            state.drag_head(way(i), &places(&state));
+            if seen.last() != Some(&order(&state)) {
+                seen.push(order(&state));
+            }
+        }
+        assert_eq!(seen.len(), 5, "{seen:?}");
+        assert_eq!(seen[2], ["Name", "Size", "Modified", "Kind"]);
+        assert_eq!(seen[0], seen[4]);
+        // All the way at once.
+        state.drag_head(0.0, &places(&state));
+        assert_eq!(order(&state), seen[2]);
+        assert_eq!(state.clicked_head(), None, "so it does not sort");
+    }
+
+    #[test]
+    fn an_edge_follows_the_pointer() {
+        for (name, right, width) in [("list", false, 1100.0), ("two", true, 1300.0), ("two", false, 1300.0)] {
+            let (_, mut state) = samples().into_iter().find(|(sample, _)| *sample == name).unwrap();
+            let size = (width, 700.0);
+            state.widen(list_width(&state, size));
+            if state.is_right() != right {
+                state.switch();
+            }
+            for column in [Column::Modified, Column::Size] {
+                let at = |state: &State| *column_places(state, size).iter().find(|place| place.0 == column).unwrap();
+                let (_, x, width) = at(&state);
+                state.hold_head(&Target::Edge(column), x - 5.0, 1);
+                assert!(state.drag_head(x - 45.0, &column_places(&state, size)));
+                assert_eq!(at(&state), (column, x - 40.0, width + 40.0), "{name}");
+                state.drag_head(-9999.0, &column_places(&state, size));
+                let (_, _, name_wide) = column_places(&state, size)[0];
+                assert_eq!(name_wide, 160.0);
+                state.hold_head(&Target::Edge(column), x, 2);
+                assert!(!state.is_held() && at(&state).2 == width, "a double click makes it as it was");
+            }
+        }
     }
 
     #[test]

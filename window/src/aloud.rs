@@ -36,6 +36,10 @@ enum Subject {
     Offer(String),
     Columns,
     Column(Column),
+    /// Opens the panel in which columns are chosen, that panel, and a line in it; None is the one for the usual ones.
+    PickColumns,
+    Picker,
+    Pick(Option<Column>),
     /// The list of this folder: another folder is another list, whose name is then read.
     List(PathBuf),
     /// The folder too, for the same reason.
@@ -143,16 +147,23 @@ impl Draft<'_> {
 
         let columns = self.add(window, Role::Group, Subject::Columns, "Columns");
         self.nodes[columns].rect = self.pixels(parts.columns);
-        for column in Column::ALL {
-            let Some(rect) = self.hit(&Target::Column(column)) else { continue };
+        // From left to right, as they were drawn.
+        let heads = self.look.hits.iter().filter(|(_, hit)| matches!(hit, Target::There(_)) == self.there);
+        let heads: Vec<Column> = heads
+            .filter_map(|(_, hit)| if let Target::Column(column) = hit.inner() { Some(*column) } else { None })
+            .collect();
+        for column in heads {
             let node = self.add(columns, Role::Heading, Subject::Column(column), column.title());
-            self.nodes[node].rect = Some(rect);
+            self.nodes[node].rect = self.hit(&Target::Column(column));
             self.nodes[node].acts = true;
             if state.order.column == column {
                 let way = if state.order.descending { "Sorted descending" } else { "Sorted ascending" };
                 self.nodes[node].help = way.into();
             }
         }
+
+        let pick = self.add(columns, Role::Button, Subject::PickColumns, "Choose columns");
+        self.nodes[pick].acts = true;
 
         let here = state.here().to_path_buf();
         let list = self.add(window, Role::List, Subject::List(here.clone()), state.title());
@@ -193,6 +204,24 @@ impl Draft<'_> {
         }
 
         // Last, since they lie over the rest.
+        if let Some(line) = state.picking {
+            let panel = self.add(window, Role::List, Subject::Picker, "Columns to show");
+            self.nodes[panel].rect = self.hit(&Target::Picker);
+            let shapes = state.views().columns;
+            let lines = shapes.all().iter().map(Some).chain([None]);
+            for (i, shape) in lines.enumerate() {
+                let name = shape.map_or("The usual columns", |shape| shape.column.title());
+                let node = self.add(panel, Role::Item, Subject::Pick(shape.map(|shape| shape.column)), name);
+                self.nodes[node].rect = self.hit(&Target::Pick(i));
+                self.nodes[node].acts = true;
+                self.nodes[node].focusable = true;
+                self.nodes[node].chosen = shape.map(|shape| shape.shown);
+                self.nodes[node].place = Some((i + 1, shapes.all().len() + 1));
+                if line == i {
+                    typed = Some(node);
+                }
+            }
+        }
         if let Some(typing) = state.typing.as_ref().filter(|typing| !typing.offers.is_empty()) {
             let offers = self.add(window, Role::List, Subject::Offers, "Folders");
             for (i, name) in typing.offers.iter().enumerate() {
@@ -346,6 +375,27 @@ impl Aloud {
             Subject::Offer(name) => {
                 Target::Offer(state.typing.as_ref()?.offers.iter().position(|offer| offer == name)?)
             }
+            Subject::PickColumns => {
+                if act == Act::Do {
+                    state.pick_columns(None);
+                }
+                return None;
+            }
+            Subject::Pick(column) => {
+                state.picking?;
+                let shapes = state.views().columns;
+                let index = shapes.all().iter().position(|shape| Some(shape.column) == *column);
+                let shown = index.map(|index| shapes.all()[index].shown);
+                let line = index.unwrap_or(shapes.all().len());
+                match act {
+                    Act::Focus => state.picking = Some(line),
+                    Act::Do => state.pick(line),
+                    Act::Choose | Act::Add if shown == Some(false) => state.pick(line),
+                    Act::Remove if shown == Some(true) => state.pick(line),
+                    _ => {}
+                }
+                return None;
+            }
             Subject::Tab(id) => {
                 let index = state.shown_tabs().iter().position(|tab| tab.id == *id)?;
                 return if matches!(act, Act::Do | Act::Choose) { state.turn_to(index) } else { None };
@@ -370,6 +420,7 @@ impl Aloud {
             | Subject::Bar
             | Subject::Offers
             | Subject::Columns
+            | Subject::Picker
             | Subject::Footer => {
                 return None;
             }
@@ -530,6 +581,26 @@ mod tests {
         aloud.act(&mut state, scene.focus.unwrap(), Act::Type("Mine".into()));
         state.key(0x0D, Default::default());
         assert_eq!(state.shown_tabs()[2].title, "Mine");
+    }
+
+    #[test]
+    fn columns_can_be_chosen_and_are_read_in_their_order() {
+        let mut state = sample("columns");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        let heads: Vec<&str> =
+            scene.nodes.iter().filter(|node| node.role == Role::Heading).map(|node| node.name.as_str()).collect();
+        assert_eq!((heads, focused(&scene)), (vec!["Name", "Size", "Modified"], "Size"));
+        assert_eq!((node(&scene, "Kind").chosen, node(&scene, "Size").chosen), (Some(false), Some(true)));
+        for (act, shown) in [(Act::Remove, false), (Act::Choose, true), (Act::Choose, true), (Act::Do, false)] {
+            aloud.act(&mut state, node(&scene, "Size").id, act);
+            assert_eq!(state.views().columns.all()[0].shown, shown);
+        }
+        aloud.act(&mut state, node(&scene, "The usual columns").id, Act::Do);
+        assert!(state.views().is_empty());
+        state.key(0x1B, Default::default());
+        aloud.act(&mut state, node(&scene, "Choose columns").id, Act::Do);
+        assert_eq!(state.picking, Some(0));
     }
 
     #[test]

@@ -72,7 +72,8 @@ reports and the privacy page are there.
 - [x] Tabs come back after a restart. This is the first thing stored: `docs/privacy.md` in the same change
 - [x] Views: details and grid. Each folder remembers its own, and its order
 - [ ] A view in columns, a folder beside the one that holds it
-- [ ] Columns of the list: which, in what order, how wide
+- [x] Columns of the list: which, in what order, how wide
+    - [ ] Dragged with a real mouse, with the pointer's shape over an edge seen
 - [ ] Favourites in the sidebar: drag a folder there, move, name, remove
 - [ ] The window remembers its place on each set of screens
 

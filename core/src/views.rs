@@ -1,7 +1,8 @@
-//! How folders are shown, each in its own way, and that as text for the file that remembers it.
+//! How folders are shown, each in its own way, with the columns of all, and that as text for the file that remembers it.
 
 use std::path::{Path, PathBuf};
 
+use crate::columns::Columns;
 use crate::entry::{Column, Order};
 
 /// Folders remembered. The one changed longest ago is forgotten first.
@@ -27,9 +28,13 @@ pub struct View {
 pub struct Views {
     /// The last is the one changed last.
     list: Vec<(PathBuf, View)>,
+    /// The same in all folders.
+    pub columns: Columns,
 }
 
 const FIRST: &str = "mochi-files views 1";
+/// What the line with the columns starts with.
+const COLUMNS: &str = "columns\t";
 
 impl Views {
     pub fn of(&self, folder: &Path) -> View {
@@ -41,8 +46,9 @@ impl Views {
         self.list.iter().any(|(known, _)| known == folder)
     }
 
+    /// Whether everything is as usual.
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
+        self.list.is_empty() && self.columns == Columns::default()
     }
 
     pub fn set(&mut self, folder: &Path, view: View) {
@@ -56,10 +62,13 @@ impl Views {
         self.list.push((folder.to_path_buf(), view));
     }
 
-    /// A line for each folder: its kind, its order and its path, with tab characters between. Folders whose names are
-    /// not valid Unicode are left out.
+    /// A line for the columns, unless they are the usual ones, and one for each folder: its kind, its order and its
+    /// path, with tab characters between. Folders whose names are not valid Unicode are left out.
     pub fn write(&self) -> String {
         let mut out = format!("{FIRST}\n");
+        if self.columns != Columns::default() {
+            out.push_str(&format!("{COLUMNS}{}\n", self.columns.write()));
+        }
         for (folder, view) in &self.list {
             let Some(folder) = folder.to_str() else { continue };
             let kind = if view.kind == Kind::Grid { "grid" } else { "details" };
@@ -77,6 +86,10 @@ impl Views {
         }
         let mut views = Self::default();
         for line in lines.filter(|line| !line.is_empty()) {
+            if let Some(columns) = line.strip_prefix(COLUMNS) {
+                views.columns = Columns::read(columns)?;
+                continue;
+            }
             let [kind, column, way, folder] = line.split('\t').collect::<Vec<_>>().try_into().ok()?;
             let kind = match kind {
                 "grid" => Kind::Grid,
@@ -106,6 +119,22 @@ mod tests {
         assert_eq!(back.of(Path::new(r"D:\")), View::default());
         for wrong in ["", "hello", &views.write().replace("grid", "pile"), &views.write().replace("Modified", "Age")] {
             assert_eq!(Views::read(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_columns_come_back_and_nothing_else_is_taken_for_them() {
+        let mut views = Views::default();
+        assert!(views.is_empty() && !views.write().contains("columns"));
+        views.columns.put(Column::Size, Column::Modified);
+        views.columns.toggle(Column::Kind);
+        views.columns.widen(Column::Modified, 201.0, 9999.0);
+        let text = views.write();
+        assert_eq!(Views::read(&text), Some(views.clone()));
+        assert!(!views.is_empty(), "worth keeping without any folder");
+        for (from, to) in [("Kind", "Size"), ("201", "20"), ("201", "x"), ("\tKind 110 off", ""), ("Kind", "Name")] {
+            let wrong = text.replace(from, to);
+            assert!(wrong != text && Views::read(&wrong).is_none(), "{wrong}");
         }
     }
 

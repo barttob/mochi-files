@@ -12,7 +12,7 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 | --- | --- | --- |
 | `hidden` | `false` | `true` shows hidden files and folders, paler. Files marked as both hidden and the system's never show |
 | `row_height` | `32` | 24 to 64 DIPs |
-| `remember` | `true` | each folder is shown as it was the last time: as rows or a grid, and in its order. `false` forgets that when the window closes, and deletes what was remembered |
+| `remember` | `true` | each folder is shown as it was the last time: as rows or a grid, and in its order; and the columns are as you made them. `false` forgets that when the window closes, and deletes what was remembered |
 
 ## [tabs]
 

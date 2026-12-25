@@ -1,6 +1,7 @@
 //! What the window shows and what keys, clicks and news do to it. Pure: anything to be done outside comes back as an
 //! `Ask`.
 
+mod heads;
 mod panes;
 mod tabs;
 
@@ -53,6 +54,7 @@ mod vk {
     pub const SIX: u16 = 0x36;
     pub const A: u16 = 0x41;
     pub const D: u16 = 0x44;
+    pub const H: u16 = 0x48;
     pub const I: u16 = 0x49;
     pub const L: u16 = 0x4C;
     pub const N: u16 = 0x4E;
@@ -80,6 +82,11 @@ pub enum Target {
     /// A part of the path, with the folder it stands for.
     Crumb(PathBuf),
     Column(Column),
+    /// The left edge of a column, which makes it wider.
+    Edge(Column),
+    /// The panel in which columns are chosen, and a line in it by its index: the columns, then the usual ones.
+    Picker,
+    Pick(usize),
     /// By its index in `State::places`.
     Place(usize),
     /// By its index in `State::entries`.
@@ -277,6 +284,10 @@ pub struct State {
     pub grip: Option<f32>,
     /// The path is being typed.
     pub typing: Option<Typing>,
+    /// Columns are being chosen, with the keyboard on this line.
+    pub picking: Option<usize>,
+    /// The pointer holds the heading or the edge of a column.
+    head: Option<heads::Head>,
     /// By the names of files in the folder shown.
     icons: HashMap<OsString, Icon>,
     pub places: Vec<Place>,
@@ -324,6 +335,8 @@ impl State {
             glides: false,
             grip: None,
             typing: None,
+            picking: None,
+            head: None,
             icons: HashMap::new(),
             places: Vec::new(),
             place: 0,
@@ -399,6 +412,7 @@ impl State {
         self.arriving = true;
         self.partial = false;
         self.typing = None;
+        self.picking = None;
         self.grip = None;
         self.wanted = wanted;
         self.bring = true;
@@ -659,9 +673,9 @@ impl State {
         self.hold = Some(Hold { from: at, to: at, add: held.ctrl || held.shift, framing: false });
     }
 
-    /// Whether the pointer drags a frame, the scroll bar or a tab.
+    /// Whether the pointer drags a frame, the scroll bar, a tab or a column.
     pub fn is_held(&self) -> bool {
-        self.hold.is_some() || self.grip.is_some() || self.tabs.held
+        self.hold.is_some() || self.grip.is_some() || self.tabs.held || self.head.is_some()
     }
 
     /// The pointer moved to `at` with the button down. False when that changes nothing.
@@ -711,6 +725,7 @@ impl State {
     pub fn let_go(&mut self) {
         self.hold = None;
         self.grip = None;
+        self.head = None;
         self.tabs.held = false;
     }
 
@@ -1026,6 +1041,14 @@ impl State {
             }
             return if self.switch() { self.press(inner, clicks, held) } else { None };
         }
+        if let Target::Pick(line) = *target {
+            self.pick(line);
+            return None;
+        }
+        if *target == Target::Picker {
+            return None;
+        }
+        self.picking = None;
         if let Target::Offer(index) = target {
             let text = self.typing.as_ref()?.with(*index);
             return self.seek(text);
@@ -1036,8 +1059,9 @@ impl State {
                 self.type_path();
                 None
             }
-            // What it does depends on where it was pressed: see `view::grip`.
-            Target::Bar | Target::Offer(_) | Target::There(_) => None,
+            // What these do depends on where they were pressed: see `view::grip` and `hold_head`.
+            Target::Bar | Target::Edge(_) => None,
+            Target::Offer(_) | Target::There(_) | Target::Picker | Target::Pick(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
             Target::Row(index) => {
@@ -1091,6 +1115,9 @@ impl State {
         if let (true, ask) = self.typing_key(key, held) {
             return ask;
         }
+        if self.picking_key(key, held) {
+            return None;
+        }
         match (key, held.alt) {
             (vk::D, true) => {
                 self.type_path();
@@ -1120,6 +1147,10 @@ impl State {
             // As in Explorer.
             (vk::TWO | vk::SIX, _) if held.ctrl && held.shift => {
                 self.set_kind(if key == vk::TWO { Kind::Grid } else { Kind::Details });
+                return None;
+            }
+            (vk::H, _) if held.ctrl && held.shift => {
+                self.pick_columns(None);
                 return None;
             }
             (vk::I, _) if held.ctrl => return self.count(),
@@ -1174,6 +1205,12 @@ impl State {
         }
         if let Some(typing) = &mut self.typing {
             return typing.text.type_char(ch).then(|| typing.changed()).flatten();
+        }
+        if let Some(line) = self.picking {
+            if ch == ' ' {
+                self.pick(line);
+            }
+            return None;
         }
         if ch.is_control() {
             return None;
