@@ -39,8 +39,8 @@ if (-not $NoBuild) {
 if (-not (Test-Path $exe)) { throw "$exe not found; build it or drop -NoBuild" }
 
 $log = [System.IO.Path]::GetTempFileName()
-$start = @{ FilePath = $exe; RedirectStandardOutput = $log; PassThru = $true }
-if ($Arguments.Count -gt 0) { $start.ArgumentList = $Arguments }
+# Without the user's tabs, which would be measured too, and without a tab for the folder among them.
+$start = @{ FilePath = $exe; RedirectStandardOutput = $log; PassThru = $true; ArgumentList = @($Arguments) + '--alone' }
 $process = Start-Process @start
 
 try {

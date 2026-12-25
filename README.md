@@ -27,6 +27,12 @@ cargo run --release -- C:\Users
 | Ctrl+A, Escape | choose everything, nothing |
 | Dragging in the list | choose what the frame touches; with Ctrl, as well as what is chosen |
 | Enter, double click | open |
+| Ctrl+Enter, middle click | open a folder in a tab of its own |
+| Ctrl+T, Ctrl+W, Ctrl+Shift+T | a new tab, close this one, bring back the last one closed |
+| Ctrl+Tab, Ctrl+Shift+Tab | the next tab, the one before |
+| Ctrl+Shift+Page Up, Ctrl+Shift+Page Down, dragging | move this tab |
+| Ctrl+Shift+P, a click on its icon | pin this tab, or no longer |
+| Ctrl+Shift+R, double click on it | name this tab |
 | Backspace, Alt+Up | the folder above |
 | Alt+Left, Alt+Right | back, forward |
 | Ctrl+L, Alt+D, or a click beside the path | type a path. `~`, `%TEMP%` and `shell:startup` work too; Tab completes a folder's name |

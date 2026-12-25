@@ -19,6 +19,12 @@ use crate::view::{self, Frame, Look};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Subject {
     Window,
+    Tabs,
+    /// By `Shown::id`.
+    Tab(u64),
+    TabName,
+    CloseTab,
+    NewTab,
     Places,
     Place(PathBuf),
     Bar,
@@ -82,6 +88,31 @@ impl Aloud {
         draft.nodes[window].rect = draft.pixels(RectF::new(0.0, 0.0, frame.width, frame.height));
         let mut focus = None;
 
+        let tabs = draft.add(window, Role::Tabs, Subject::Tabs, "Tabs");
+        let shown = state.shown_tabs();
+        for (i, tab) in shown.iter().enumerate() {
+            let node = draft.add(tabs, Role::Tab, Subject::Tab(tab.id), &tab.title);
+            draft.nodes[node].rect = draft.hit(&Target::Tab(i));
+            draft.nodes[node].chosen = Some(i == state.tabs.at());
+            draft.nodes[node].place = Some((i + 1, shown.len()));
+            draft.nodes[node].help = if tab.pinned { "Pinned".into() } else { String::new() };
+        }
+        if let Some(name) = &state.tabs.naming {
+            let node = draft.add(window, Role::Field, Subject::TabName, "Name of the tab");
+            draft.nodes[node].rect = draft.hit(&Target::Tab(state.tabs.at()));
+            draft.nodes[node].focusable = true;
+            draft.nodes[node].text = Some(name.to_string());
+            focus = Some(node);
+        }
+        for (target, subject, name) in [
+            (Target::CloseTab(state.tabs.at()), Subject::CloseTab, "Close this tab"),
+            (Target::NewTab, Subject::NewTab, "New tab"),
+        ] {
+            let node = draft.add(window, Role::Button, subject, name);
+            draft.nodes[node].rect = draft.hit(&target);
+            draft.nodes[node].acts = true;
+        }
+
         let places = draft.add(window, Role::List, Subject::Places, "Places");
         draft.nodes[places].rect = draft.pixels(look.parts.places);
         for (i, place) in state.places.iter().enumerate() {
@@ -91,7 +122,7 @@ impl Aloud {
             draft.nodes[node].focusable = true;
             draft.nodes[node].chosen = Some(state.at_place() == Some(i));
             draft.nodes[node].place = Some((i + 1, state.places.len()));
-            if state.area == Area::Places && state.place == i {
+            if focus.is_none() && state.area == Area::Places && state.place == i {
                 focus = Some(node);
             }
         }
@@ -242,11 +273,27 @@ impl Aloud {
             Subject::Offer(name) => {
                 Target::Offer(state.typing.as_ref()?.offers.iter().position(|offer| offer == name)?)
             }
+            Subject::Tab(id) => {
+                let index = state.shown_tabs().iter().position(|tab| tab.id == *id)?;
+                return if matches!(act, Act::Do | Act::Choose) { state.turn_to(index) } else { None };
+            }
+            Subject::TabName => match act {
+                Act::Type(text) => return state.type_over(&text),
+                _ => return None,
+            },
+            Subject::CloseTab => Target::CloseTab(state.tabs.at()),
+            Subject::NewTab => Target::NewTab,
             Subject::Step(step) => Target::Step(*step),
             Subject::Crumb(path) => Target::Crumb(path.clone()),
             Subject::Column(column) => Target::Column(*column),
             Subject::Count => Target::Count,
-            Subject::Window | Subject::Places | Subject::Bar | Subject::Offers | Subject::Columns | Subject::Footer => {
+            Subject::Window
+            | Subject::Tabs
+            | Subject::Places
+            | Subject::Bar
+            | Subject::Offers
+            | Subject::Columns
+            | Subject::Footer => {
                 return None;
             }
         };
@@ -365,6 +412,24 @@ mod tests {
         assert_eq!((focused(&scene), said), (".thumbs", None));
         let list = scene.nodes.iter().find(|node| node.role == Role::List && node.scroll.is_some()).unwrap();
         assert_eq!((list.name.as_str(), list.help.as_str()), ("Kyoto", "37 items"));
+    }
+
+    #[test]
+    fn tabs_can_be_turned_to_and_named() {
+        let mut state = sample("tabs");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        let tabs: Vec<_> = scene.nodes.iter().filter(|node| node.role == Role::Tab).cloned().collect();
+        assert_eq!((tabs.len(), tabs[0].help.as_str(), tabs[1].chosen), (4, "Pinned", Some(true)));
+        assert_eq!(aloud.act(&mut state, tabs[2].id, Act::Choose), Some(Ask::Turn));
+        assert_eq!(state.tabs.at(), 2);
+        assert!(!state.is_held(), "no pointer holds it");
+        state.name_tab();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Name of the tab");
+        aloud.act(&mut state, scene.focus.unwrap(), Act::Type("Mine".into()));
+        state.key(0x0D, Default::default());
+        assert_eq!(state.shown_tabs()[2].title, "Mine");
     }
 
     #[test]

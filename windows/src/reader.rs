@@ -34,6 +34,9 @@ pub enum Role {
     Field,
     List,
     Item,
+    /// The row of tabs, and one of them.
+    Tabs,
+    Tab,
     Text,
 }
 
@@ -152,7 +155,7 @@ fn changes(old: &Scene, new: &Scene) -> Vec<Change> {
         if !new.children(i).map(|node| node.id).eq(old.children(index).map(|node| node.id)) {
             out.push(Change::Inside(node.id));
         }
-        if node.role != Role::List {
+        if !matches!(node.role, Role::List | Role::Tabs) {
             continue;
         }
         let before = &before;
@@ -373,7 +376,9 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
         let node = self.read(|_, _, node| node.clone())?;
         match pattern {
             UIA_InvokePatternId if node.acts => self.to_interface::<IInvokeProvider>().cast(),
-            UIA_SelectionPatternId if node.role == Role::List => self.to_interface::<ISelectionProvider>().cast(),
+            UIA_SelectionPatternId if matches!(node.role, Role::List | Role::Tabs) => {
+                self.to_interface::<ISelectionProvider>().cast()
+            }
             UIA_SelectionItemPatternId if node.chosen.is_some() => self.to_interface::<ISelectionItemProvider>().cast(),
             UIA_ScrollItemPatternId if node.role == Role::Item => self.to_interface::<IScrollItemProvider>().cast(),
             UIA_ScrollPatternId if node.scroll.is_some() => self.to_interface::<IScrollProvider>().cast(),
@@ -394,6 +399,8 @@ impl IRawElementProviderSimple_Impl for Element_Impl {
                 Role::Field => UIA_EditControlTypeId,
                 Role::List => UIA_ListControlTypeId,
                 Role::Item => UIA_ListItemControlTypeId,
+                Role::Tabs => UIA_TabControlTypeId,
+                Role::Tab => UIA_TabItemControlTypeId,
                 Role::Text => UIA_TextControlTypeId,
             }
             .0
@@ -519,7 +526,7 @@ impl ISelectionProvider_Impl for Element_Impl {
     }
 
     fn CanSelectMultiple(&self) -> Result<BOOL> {
-        Ok(true.into())
+        self.read(|_, _, node| (node.role == Role::List).into())
     }
 
     fn IsSelectionRequired(&self) -> Result<BOOL> {

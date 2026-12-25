@@ -22,5 +22,6 @@ Explorer.
 | Where | What |
 | --- | --- |
 | `%APPDATA%\MochiFiles\files.toml` | your settings |
+| `%LOCALAPPDATA%\MochiFiles\tabs.txt` | the tabs of the last window: their folders, order and the names you gave them, as plain text. `[tabs] restore = false` keeps none and deletes the file. `tabs.unreadable` beside it is one that could not be read |
 
-It keeps no list of the folders and files you open.
+It keeps no other list of the folders and files you open.

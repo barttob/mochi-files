@@ -9,6 +9,7 @@ mod count;
 mod find;
 mod follow;
 pub mod icons;
+pub mod keep;
 mod places;
 mod read;
 

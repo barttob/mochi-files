@@ -12,3 +12,9 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 | --- | --- | --- |
 | `hidden` | `false` | `true` shows hidden files and folders, paler. Files marked as both hidden and the system's never show |
 | `row_height` | `32` | 24 to 64 DIPs |
+
+## [tabs]
+
+| Option | Default | Values |
+| --- | --- | --- |
+| `restore` | `true` | `false` begins with one tab each time, keeps no list of tabs and deletes the last one |

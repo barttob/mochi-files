@@ -11,6 +11,20 @@ use toml::Spanned;
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub view: View,
+    pub tabs: Tabs,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Tabs {
+    /// The tabs of the last window are there again in the next.
+    pub restore: bool,
+}
+
+impl Default for Tabs {
+    fn default() -> Self {
+        Self { restore: true }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -51,6 +65,9 @@ pub const TEMPLATE: &str = "\
 # [view]
 # hidden = false                # show hidden files and folders
 # row_height = 32               # 24 to 64 DIPs
+
+# [tabs]
+# restore = true                # open the tabs of the last window again
 ";
 
 #[cfg(test)]
@@ -63,13 +80,18 @@ mod tests {
         assert_eq!(line("[view]\nhiden = true"), 2);
         assert_eq!(line("[view]\nhidden = true\nrow_height = 5"), 3);
         assert_eq!(line("[view]\nrow_height = nan"), 2);
+        assert_eq!(line("[view]\nhidden = true\n[tabs]\nrestore = 1"), 4);
     }
 
     #[test]
     fn the_template_shows_the_defaults() {
-        let on = TEMPLATE.replace("# [", "[").replace("# hidden", "hidden").replace("# row", "row");
+        let on = TEMPLATE
+            .replace("# [", "[")
+            .replace("# hidden", "hidden")
+            .replace("# row", "row")
+            .replace("# restore", "restore");
         let (written, default) = (Config::parse(&on).unwrap(), Config::default());
-        assert_eq!(written.view.hidden, default.view.hidden);
+        assert_eq!((written.view.hidden, &written.tabs), (default.view.hidden, &default.tabs));
         assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());
         assert_eq!(Config::parse(TEMPLATE).unwrap(), default);
     }

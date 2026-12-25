@@ -1,0 +1,476 @@
+//! Tabs: folders open beside the one shown. The tab shown is the `State` itself; the others wait with theirs, and are
+//! read again when they are turned to.
+
+use std::path::PathBuf;
+
+use files_core::entry::{Counted, Entry};
+use files_core::session::{self, Session};
+use mochi_ui::edit::{Editor, Modifiers};
+
+use super::{Ask, State, Target, vk};
+
+/// Closed tabs that can come back.
+const CLOSED: usize = 20;
+
+#[derive(Clone, Debug)]
+struct Tab {
+    /// The same as long as the tab lives, wherever it is moved.
+    id: u64,
+    name: Option<String>,
+    pinned: bool,
+    /// None for the tab shown.
+    state: Option<Box<State>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Tabs {
+    /// The pinned ones first.
+    list: Vec<Tab>,
+    at: usize,
+    /// The last is the last one closed, each with the place it had.
+    closed: Vec<(usize, Tab)>,
+    next: u64,
+    /// Tabs opened beside the one shown since it was turned to; the next goes after them.
+    beside: usize,
+    /// The name of the tab shown, while it is typed.
+    pub naming: Option<Editor>,
+    /// The pointer holds the tab shown and may move it.
+    pub held: bool,
+    /// Entries nobody will see again.
+    spent: Vec<Entry>,
+}
+
+/// A tab as it is drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub id: u64,
+    pub title: String,
+    pub pinned: bool,
+}
+
+impl Tabs {
+    /// With the tab shown and no other.
+    pub(super) fn one() -> Self {
+        Self { list: vec![Tab { id: 1, name: None, pinned: false, state: None }], next: 2, ..Self::default() }
+    }
+
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
+    pub fn count(&self) -> usize {
+        self.list.len()
+    }
+
+    fn pinned(&self) -> usize {
+        self.list.iter().filter(|tab| tab.pinned).count()
+    }
+
+    fn add(&mut self, at: usize, name: Option<String>, pinned: bool, state: State) {
+        self.next += 1;
+        self.list.insert(at, Tab { id: self.next, name, pinned, state: Some(Box::new(state)) });
+        self.at += usize::from(at <= self.at);
+    }
+}
+
+impl State {
+    /// The tabs of an earlier run, with the shown one still to be read; None when there were none.
+    pub fn of_session(session: Session) -> Option<Self> {
+        let at = session.at.min(session.tabs.len().checked_sub(1)?);
+        let (mut tabs, mut shown) = (Tabs::default(), None);
+        for (i, tab) in session.tabs.into_iter().enumerate() {
+            let mut state = Self::new(tab.folder);
+            state.order = tab.order;
+            tabs.next += 1;
+            let state = if i == at {
+                shown = Some(state);
+                None
+            } else {
+                Some(Box::new(state))
+            };
+            tabs.list.push(Tab { id: tabs.next, name: tab.name, pinned: tab.pinned, state });
+        }
+        tabs.at = at;
+        // Whatever the file says, the pinned ones are first.
+        let id = tabs.list[at].id;
+        tabs.list.sort_by_key(|tab| !tab.pinned);
+        tabs.at = tabs.list.iter().position(|tab| tab.id == id)?;
+        shown.map(|shown| Self { tabs, ..shown })
+    }
+
+    pub fn session(&self) -> Session {
+        let tabs = self.tabs.list.iter().map(|tab| {
+            let state = tab.state.as_deref().unwrap_or(self);
+            let folder = state.here().to_path_buf();
+            session::Tab { folder, name: tab.name.clone(), pinned: tab.pinned, order: state.order }
+        });
+        Session { tabs: tabs.collect(), at: self.tabs.at }
+    }
+
+    pub fn shown_tabs(&self) -> Vec<Shown> {
+        let shown = |tab: &Tab| {
+            let title = tab.name.clone().unwrap_or_else(|| tab.state.as_deref().unwrap_or(self).title());
+            Shown { id: tab.id, title, pinned: tab.pinned }
+        };
+        self.tabs.list.iter().map(shown).collect()
+    }
+
+    /// Entries that are not shown any more, to be freed elsewhere.
+    pub fn spent(&mut self) -> Vec<Entry> {
+        std::mem::take(&mut self.tabs.spent)
+    }
+
+    /// Turns to the tab at `to`, which is then read again.
+    pub fn turn_to(&mut self, to: usize) -> Option<Ask> {
+        let next = self.tabs.list.get_mut(to)?.state.take()?;
+        // What is under way ends here.
+        self.typing = None;
+        self.notice = None;
+        self.let_go();
+        self.scroll_to(self.goal);
+        for entry in self.entries.iter_mut().filter(|entry| entry.counted == Counted::Going) {
+            (entry.size, entry.counted) = (0, Counted::No);
+        }
+        self.tally();
+
+        let mut last = std::mem::replace(self, *next);
+        self.tabs = std::mem::take(&mut last.tabs);
+        self.places = std::mem::take(&mut last.places);
+        (self.place, self.glides) = (last.place, last.glides);
+        // The settings may have changed since this one was shown last. It is read in any case.
+        let _ = self.set_config(last.config.clone());
+        self.fit(last.room as f32);
+        let from = std::mem::replace(&mut self.tabs.at, to);
+        self.tabs.list[from].state = Some(Box::new(last));
+        self.tabs.naming = None;
+        self.tabs.beside = 0;
+        self.reading = true;
+        Some(Ask::Turn)
+    }
+
+    /// Opens `folder` in a tab beside this one, and turns to it when `show`.
+    pub fn open_tab(&mut self, folder: PathBuf, show: bool) -> Option<Ask> {
+        let mut state = Self::new(folder);
+        state.order = self.order;
+        let at = (self.tabs.at + 1 + self.tabs.beside).max(self.tabs.pinned()).min(self.tabs.count());
+        self.tabs.add(at, None, false, state);
+        self.tabs.beside += 1;
+        if show { self.turn_to(at) } else { None }
+    }
+
+    /// Closes the tab at `index`; the window with the last one.
+    pub fn close_tab(&mut self, index: usize) -> Option<Ask> {
+        if self.tabs.list.get(index)?.pinned {
+            self.notice = Some("This tab is pinned. Unpin it with Ctrl+Shift+P to close it".into());
+            return None;
+        }
+        if self.tabs.count() == 1 {
+            return Some(Ask::Close);
+        }
+        let shown = index == self.tabs.at;
+        let ask =
+            if shown { self.turn_to(if index + 1 < self.tabs.count() { index + 1 } else { index - 1 }) } else { None };
+        let mut tab = self.tabs.list.remove(index);
+        self.tabs.at -= usize::from(index < self.tabs.at);
+        self.tabs.beside = 0;
+        if let Some(state) = &mut tab.state {
+            // Where it was is enough to bring it back.
+            let cursor = state.cursor.and_then(|cursor| state.entries.get(cursor));
+            let cursor = cursor.map(|entry| entry.file_name().to_os_string());
+            let wanted = if state.arriving { state.wanted.take() } else { cursor };
+            self.tabs.spent.append(&mut state.entries);
+            state.icons.clear();
+            state.arrive(wanted);
+        }
+        if self.tabs.closed.len() == CLOSED {
+            self.tabs.closed.remove(0);
+        }
+        self.tabs.closed.push((index, tab));
+        ask
+    }
+
+    /// Brings back the tab closed last, with the folders it had been to.
+    fn reopen_tab(&mut self) -> Option<Ask> {
+        let (index, tab) = self.tabs.closed.pop()?;
+        let at = index.max(self.tabs.pinned()).min(self.tabs.count());
+        self.tabs.add(at, tab.name, false, *tab.state?);
+        self.turn_to(at)
+    }
+
+    /// Moves the tab shown to `to`, among the pinned ones or among the others.
+    pub fn move_tab(&mut self, to: usize) {
+        let pinned = self.tabs.pinned();
+        let tabs = &mut self.tabs;
+        let at = tabs.at;
+        let to = if tabs.list[at].pinned { to.min(pinned - 1) } else { to.clamp(pinned, tabs.list.len() - 1) };
+        let tab = tabs.list.remove(at);
+        tabs.list.insert(to, tab);
+        tabs.at = to;
+        tabs.beside = 0;
+    }
+
+    /// Pins the tab shown, or no longer: it goes to the end of the pinned ones, or before all others.
+    pub fn pin_tab(&mut self) {
+        let tabs = &mut self.tabs;
+        let mut tab = tabs.list.remove(tabs.at);
+        tab.pinned = !tab.pinned;
+        tabs.at = tabs.pinned();
+        tabs.list.insert(tabs.at, tab);
+        tabs.beside = 0;
+    }
+
+    pub fn name_tab(&mut self) {
+        self.typing = None;
+        let title = self.shown_tabs().swap_remove(self.tabs.at).title;
+        self.tabs.naming = Some(Editor::selected(&title));
+    }
+
+    /// Takes the name that was typed; without one the tab is called like its folder again.
+    pub(super) fn end_naming(&mut self) {
+        let Some(name) = self.tabs.naming.take() else { return };
+        let name = name.trim();
+        let own = !name.is_empty() && name != self.title();
+        self.tabs.list[self.tabs.at].name = own.then(|| name.to_string());
+    }
+
+    /// The left button came down on something of the tabs.
+    pub(super) fn press_tab(&mut self, target: &Target, clicks: u8) -> Option<Ask> {
+        match *target {
+            Target::Tab(index) if index == self.tabs.at && clicks == 2 => {
+                self.name_tab();
+                None
+            }
+            Target::Tab(index) => {
+                let ask = self.turn_to(index);
+                self.tabs.held = true;
+                ask
+            }
+            Target::CloseTab(index) => self.close_tab(index),
+            Target::NewTab => self.new_tab(),
+            Target::Pin => {
+                self.pin_tab();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn new_tab(&mut self) -> Option<Ask> {
+        let folder = self.places.first().map_or_else(|| self.here().to_path_buf(), |home| home.path.clone());
+        self.open_tab(folder, true)
+    }
+
+    /// The middle button came down on `target`: folders open in a tab of their own, and tabs close.
+    pub fn press_middle(&mut self, target: &Target) -> Option<Ask> {
+        self.notice = None;
+        let folder = match target {
+            Target::Tab(index) | Target::CloseTab(index) => return self.close_tab(*index),
+            Target::Row(index) => return self.open_beside(*index),
+            Target::Place(index) => self.places.get(*index)?.path.clone(),
+            Target::Crumb(path) => path.clone(),
+            _ => return None,
+        };
+        self.open_tab(folder, false)
+    }
+
+    /// Opens the folder at `index` in a tab of its own, which waits. Files do nothing.
+    pub(super) fn open_beside(&mut self, index: usize) -> Option<Ask> {
+        let entry = self.entries.get(index).filter(|entry| entry.folder && !self.arriving)?;
+        self.open_tab(self.here().join(entry.file_name()), false)
+    }
+
+    /// A key that is for the tabs, whatever else goes on. False when it is not.
+    pub(super) fn tabs_key(&mut self, key: u16, held: Modifiers) -> (bool, Option<Ask>) {
+        if self.tabs.naming.is_some() {
+            match key {
+                vk::ENTER => self.end_naming(),
+                vk::ESCAPE => self.tabs.naming = None,
+                _ if held.ctrl || held.alt => {
+                    self.end_naming();
+                    return self.tabs_key(key, held);
+                }
+                _ => {}
+            }
+            return (true, None);
+        }
+        if !held.ctrl || held.alt {
+            return (false, None);
+        }
+        let (at, count) = (self.tabs.at, self.tabs.count());
+        let ask = match (key, held.shift) {
+            (vk::TAB, false) => self.turn_to((at + 1) % count),
+            (vk::TAB, true) => self.turn_to((at + count - 1) % count),
+            (vk::T, false) => self.new_tab(),
+            (vk::T, true) => self.reopen_tab(),
+            (vk::W, false) => self.close_tab(at),
+            (vk::P, true) => {
+                self.pin_tab();
+                None
+            }
+            (vk::R, true) => {
+                self.name_tab();
+                None
+            }
+            (vk::PAGE_UP, true) => {
+                self.move_tab(at.saturating_sub(1));
+                None
+            }
+            (vk::PAGE_DOWN, true) => {
+                self.move_tab(at + 1);
+                None
+            }
+            _ => return (false, None),
+        };
+        (true, ask)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::logic::Area;
+    use files_core::entry::{Column, Order};
+    use files_services::Place;
+
+    const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
+    const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
+    const BOTH: Modifiers = Modifiers { shift: true, ..CTRL };
+
+    fn entries(names: &[&str]) -> Vec<Entry> {
+        names.iter().map(|name| Entry::new(name.into(), !name.contains('.'), 0, 0, false)).collect()
+    }
+
+    fn state() -> State {
+        let mut state = State::new(r"C:\work".into());
+        state.places = vec![Place { name: "Home".into(), path: r"C:\me".into(), drive: false }];
+        state.fit(96.0);
+        state.listed(Ok(entries(&["a", "b", "c", "d", "e.txt"])));
+        state
+    }
+
+    /// The titles, the one shown in brackets and pinned ones with a star.
+    fn tabs(state: &State) -> String {
+        let shown = |(i, tab): (usize, Shown)| {
+            let title = if tab.pinned { tab.title + "*" } else { tab.title };
+            if i == state.tabs.at() { format!("[{title}]") } else { title }
+        };
+        state.shown_tabs().into_iter().enumerate().map(shown).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_tab_is_as_it_was_left() {
+        let mut s = state();
+        s.press(&Target::Row(1), 1, NONE);
+        s.press(&Target::Row(3), 1, CTRL);
+        s.scroll_to(40.0);
+        assert_eq!(s.key(vk::T, CTRL), Some(Ask::Turn));
+        assert_eq!((tabs(&s).as_str(), s.here()), ("work [me]", Path::new(r"C:\me")));
+        assert!(s.is_arriving() && s.places.len() == 1);
+        s.listed(Ok(entries(&["x"])));
+        s.fit(64.0);
+        assert_eq!(s.key(vk::TAB, CTRL), Some(Ask::Turn));
+        assert_eq!((tabs(&s).as_str(), s.chosen.count, s.cursor, s.scroll), ("[work] me", 2, Some(3), 40.0));
+        assert!(!s.is_arriving() && s.places.len() == 1, "its rows show at once");
+        assert_eq!(s.end(), 5.0 * 32.0 - 64.0, "the window has another size now");
+        s.listed(Ok(entries(&["b", "c", "d"])));
+        assert_eq!(s.chosen.count, 2);
+        s.key(vk::TAB, BOTH);
+        assert_eq!(tabs(&s), "work [me]");
+    }
+
+    #[test]
+    fn closing_goes_to_the_neighbour_and_can_be_taken_back() {
+        let mut s = state();
+        for i in 0..3 {
+            assert_eq!(s.press_middle(&Target::Row(i)), None);
+        }
+        assert_eq!(tabs(&s), "[work] a b c", "in the order they were opened");
+        assert_eq!(s.press_middle(&Target::Row(4)), None);
+        assert_eq!(s.tabs.count(), 4, "a file is no folder");
+        s.press(&Target::Tab(2), 1, NONE);
+        s.listed(Ok(entries(&["x", "y"])));
+        s.key(vk::END, NONE);
+        s.go(r"C:\work\b\y".into());
+        assert_eq!(s.key(vk::W, CTRL), Some(Ask::Turn));
+        assert_eq!(tabs(&s), "work a [c]");
+        assert_eq!(s.press_middle(&Target::Tab(0)), None);
+        assert_eq!(s.press(&Target::CloseTab(0), 1, NONE), None);
+        assert_eq!(tabs(&s), "[c]");
+        assert_eq!(s.key(vk::T, BOTH), Some(Ask::Turn));
+        s.key(vk::T, BOTH);
+        s.key(vk::T, BOTH);
+        assert_eq!(tabs(&s), "work a [y] c");
+        assert!(s.is_arriving());
+        s.key(vk::BACKSPACE, NONE);
+        assert_eq!(s.here(), Path::new(r"C:\work\b"), "with where it had been");
+        assert_eq!(s.key(vk::T, BOTH), None, "no more");
+        for _ in 0..3 {
+            s.key(vk::W, CTRL);
+        }
+        assert_eq!(s.key(vk::W, CTRL), Some(Ask::Close), "the last one is the window");
+    }
+
+    #[test]
+    fn pinned_tabs_come_first_and_stay() {
+        let mut s = state();
+        for i in 0..3 {
+            s.press_middle(&Target::Row(i));
+        }
+        s.key(vk::TAB, BOTH);
+        s.key(vk::P, BOTH);
+        assert_eq!(tabs(&s), "[c*] work a b");
+        assert_eq!(s.key(vk::W, CTRL), None);
+        assert!(s.notice.is_some() && s.tabs.count() == 4);
+        s.key(vk::PAGE_DOWN, BOTH);
+        assert_eq!(tabs(&s), "[c*] work a b", "not among the others");
+        s.key(vk::TAB, CTRL);
+        s.key(vk::PAGE_UP, BOTH);
+        assert_eq!(tabs(&s), "c* [work] a b");
+        s.move_tab(99);
+        assert_eq!(tabs(&s), "c* a b [work]");
+        s.turn_to(0);
+        s.press(&Target::Pin, 1, NONE);
+        assert_eq!(tabs(&s), "[c] a b work");
+    }
+
+    #[test]
+    fn a_tab_keeps_its_name_until_it_is_taken_away() {
+        let mut s = state();
+        let rename = |s: &mut State, text: &str, end| {
+            s.key(vk::R, BOTH);
+            for ch in text.chars() {
+                s.type_char(ch, std::time::Instant::now());
+            }
+            s.key(end, NONE);
+        };
+        rename(&mut s, "Mine", vk::ENTER);
+        s.go(r"C:\other".into());
+        assert_eq!(tabs(&s), "[Mine]");
+        rename(&mut s, "No", vk::ESCAPE);
+        assert_eq!(tabs(&s), "[Mine]");
+        s.press(&Target::Tab(0), 2, NONE);
+        s.type_char('X', std::time::Instant::now());
+        assert_eq!(s.press(&Target::Space, 1, NONE), None);
+        assert_eq!(tabs(&s), "[X]", "a click elsewhere takes it");
+        rename(&mut s, " ", vk::ENTER);
+        assert_eq!(tabs(&s), "[other]");
+    }
+
+    #[test]
+    fn a_session_brings_back_everything_but_the_entries() {
+        let mut s = state();
+        s.press(&Target::Column(Column::Size), 1, NONE);
+        s.press_middle(&Target::Row(0));
+        s.press_middle(&Target::Row(1));
+        s.key(vk::TAB, BOTH);
+        s.key(vk::P, BOTH);
+        let session = s.session();
+        let back = State::of_session(session.clone()).unwrap();
+        assert_eq!((back.session(), tabs(&back).as_str()), (session, "[b*] work a"));
+        assert_eq!(back.order, Order { column: Column::Size, descending: false });
+        assert!(back.is_arriving() && back.area == Area::List);
+        assert!(State::of_session(Session::default()).is_none());
+    }
+}

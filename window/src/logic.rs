@@ -1,6 +1,8 @@
 //! What the window shows and what keys, clicks and news do to it. Pure: anything to be done outside comes back as an
 //! `Ask`.
 
+mod tabs;
+
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
@@ -15,6 +17,8 @@ use files_core::typed;
 use files_services::{Count, Found, Place};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
+
+pub use tabs::{Shown, Tabs};
 
 /// Letters typed closer together than this look for one name.
 const TYPING: Duration = Duration::from_millis(900);
@@ -44,6 +48,10 @@ mod vk {
     pub const D: u16 = 0x44;
     pub const I: u16 = 0x49;
     pub const L: u16 = 0x4C;
+    pub const P: u16 = 0x50;
+    pub const R: u16 = 0x52;
+    pub const T: u16 = 0x54;
+    pub const W: u16 = 0x57;
     pub const F5: u16 = 0x74;
 }
 
@@ -76,6 +84,12 @@ pub enum Target {
     Offer(usize),
     /// Counts what is in the folders that are chosen.
     Count,
+    /// By its index among the tabs.
+    Tab(usize),
+    CloseTab(usize),
+    /// Pins the tab shown, or no longer.
+    Pin,
+    NewTab,
 }
 
 /// A point in the list: DIPs from its left, and rows from the first entry's top, whatever is in sight.
@@ -178,6 +192,10 @@ pub enum Ask {
     Folders(String),
     /// Count what is in these folders in `State::here`.
     Count(Vec<OsString>),
+    /// Another tab is shown: read its folder, and end what was going on for the last one.
+    Turn,
+    /// Close the window.
+    Close,
 }
 
 /// The icon of a file, as it was when it was changed at `modified`; no picture while it is looked for or when it has
@@ -190,6 +208,8 @@ struct Icon {
 
 #[derive(Clone, Debug)]
 pub struct State {
+    /// The other tabs. Those waiting in it have none.
+    pub tabs: Tabs,
     history: History,
     pub order: Order,
     pub entries: Vec<Entry>,
@@ -239,6 +259,7 @@ impl State {
     /// Showing `folder`, which is still to be read.
     pub fn new(folder: PathBuf) -> Self {
         Self {
+            tabs: Tabs::one(),
             history: History::new(folder),
             order: Order::default(),
             entries: Vec::new(),
@@ -568,9 +589,9 @@ impl State {
         self.hold = Some(Hold { from: at, to: at, add: held.ctrl || held.shift, framing: false });
     }
 
-    /// Whether the pointer drags a frame or the scroll bar.
+    /// Whether the pointer drags a frame, the scroll bar or a tab.
     pub fn is_held(&self) -> bool {
-        self.hold.is_some() || self.grip.is_some()
+        self.hold.is_some() || self.grip.is_some() || self.tabs.held
     }
 
     /// The pointer moved to `at` with the button down. False when that changes nothing.
@@ -613,6 +634,7 @@ impl State {
     pub fn let_go(&mut self) {
         self.hold = None;
         self.grip = None;
+        self.tabs.held = false;
     }
 
     fn cancel_frame(&mut self) {
@@ -697,14 +719,23 @@ impl State {
         }
     }
 
+    /// The field that takes what is typed, if there is one: the name of the tab or the path.
+    pub fn field(&mut self) -> Option<&mut Editor> {
+        self.tabs.naming.as_mut().or(self.typing.as_mut().map(|typing| &mut typing.text))
+    }
+
     fn type_path(&mut self) {
         let text = Editor::selected(&self.here().display().to_string());
         self.typing = Some(Typing { text, offers: vec![], offer: None, of: None, folders: vec![], sought: None });
     }
 
-    /// An editing key, while the path is typed.
+    /// An editing key, while there is a `field`.
     pub fn edit(&mut self, edit: edit::Edit, clipboard: &dyn Clipboard) -> Option<Ask> {
         self.notice = None;
+        if let Some(name) = &mut self.tabs.naming {
+            name.apply(edit, clipboard);
+            return None;
+        }
         let typing = self.typing.as_mut()?;
         (typing.text.apply(edit, clipboard) == edit::Change::Text).then(|| typing.changed()).flatten()
     }
@@ -808,8 +839,12 @@ impl State {
         self.scroll_to(self.goal.clamp((top + self.row() - self.room).min(top), top));
     }
 
-    /// Puts `text` in place of the path being typed.
+    /// Puts `text` in place of what is in the `field`.
     pub fn type_over(&mut self, text: &str) -> Option<Ask> {
+        if let Some(name) = &mut self.tabs.naming {
+            name.set(text);
+            return None;
+        }
         let typing = self.typing.as_mut()?;
         typing.text.set(text).then(|| typing.changed()).flatten()
     }
@@ -824,6 +859,7 @@ impl State {
     /// The left button came down on `target`, for the `clicks`th time in a row.
     pub fn press(&mut self, target: &Target, clicks: u8, held: Modifiers) -> Option<Ask> {
         self.notice = None;
+        self.end_naming();
         if let Target::Offer(index) = target {
             let text = self.typing.as_ref()?.with(*index);
             return self.seek(text);
@@ -837,6 +873,7 @@ impl State {
             // What it does depends on where it was pressed: see `view::grip`.
             Target::Bar | Target::Offer(_) => None,
             Target::Count => self.count(),
+            Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
             Target::Row(index) => {
                 self.area = Area::List;
                 self.typed.clear();
@@ -875,6 +912,9 @@ impl State {
 
     pub fn key(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
         self.notice = None;
+        if let (true, ask) = self.tabs_key(key, held) {
+            return ask;
+        }
         if let (true, ask) = self.typing_key(key, held) {
             return ask;
         }
@@ -928,6 +968,7 @@ impl State {
             Area::List => {
                 let page = ((self.room / self.row()) as usize).saturating_sub(1).max(1);
                 match (key, self.cursor) {
+                    (vk::ENTER, Some(cursor)) if held.ctrl => return self.open_beside(cursor),
                     (vk::ENTER, Some(cursor)) => return self.open(cursor),
                     (vk::HOME, _) | (vk::UP | vk::DOWN | vk::PAGE_UP | vk::PAGE_DOWN, None) => self.put(0, held),
                     (vk::END, _) => self.put(usize::MAX, held),
@@ -945,6 +986,10 @@ impl State {
     /// A character typed at `now`: goes to the next name that starts with what was typed. A space that belongs to no
     /// name chooses the entry under the cursor, or no longer.
     pub fn type_char(&mut self, ch: char, now: Instant) -> Option<Ask> {
+        if let Some(name) = &mut self.tabs.naming {
+            name.type_char(ch);
+            return None;
+        }
         if let Some(typing) = &mut self.typing {
             return typing.text.type_char(ch).then(|| typing.changed()).flatten();
         }

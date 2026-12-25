@@ -8,6 +8,7 @@ pub mod job;
 pub mod known;
 pub mod open;
 pub mod reader;
+pub mod strip;
 pub mod watch;
 
 pub use windows::core::{Error, Result};

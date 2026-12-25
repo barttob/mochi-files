@@ -12,7 +12,7 @@ use mochi_ui::edit::Modifiers;
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Area, Spot, State, Target};
+use crate::logic::{Area, Shown, Spot, State, Target};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -25,6 +25,15 @@ const BAR: f32 = 44.0;
 const HEAD: f32 = 30.0;
 const FOOTER: f32 = 34.0;
 const PLACE: f32 = 32.0;
+/// How high a tab is, how wide at most (pinned and not) and at least, and the gap to the next.
+const TAB: f32 = 28.0;
+const TAB_WIDE: [f32; 2] = [120.0, 200.0];
+const TAB_LEAST: f32 = 64.0;
+const TAB_GAP: f32 = 2.0;
+/// Tabs at least this wide have room for a button that closes them.
+const TAB_CLOSES: f32 = 96.0;
+/// Left free beside the tabs to drag the window by.
+const DRAG_ROOM: f32 = 48.0;
 const OFFER: f32 = 32.0;
 /// How wide the folders offered for a typed path are at most.
 const OFFERS_WIDE: f32 = 520.0;
@@ -135,6 +144,34 @@ pub fn spot(state: &State, (width, height): (f32, f32), x: f32, y: f32) -> (Spot
     (((x - list.x).clamp(0.0, list.w), (state.scroll + f64::from(inside - list.y)) / state.row()), y - inside)
 }
 
+/// Where the tabs go in the title strip, by their index, and the button for a new one. When there are too many, those
+/// around the one shown.
+fn tab_places(tabs: &[Shown], at: usize, width: f32) -> (Vec<(usize, RectF)>, RectF) {
+    let left = list(width, 0.0).x;
+    let room = (width - CAPTION_BUTTON * CaptionButton::ALL.len() as f32 - DRAG_ROOM - TAB - left).max(TAB_LEAST);
+    let most = ((room / TAB_LEAST) as usize).clamp(1, tabs.len().max(1));
+    let first = (at + 1).saturating_sub(most);
+    let tabs = tabs.iter().enumerate().skip(first).take(most);
+    let wide = |tab: &Shown| TAB_WIDE[usize::from(!tab.pinned)];
+    let share = (room / tabs.clone().map(|(_, tab)| wide(tab)).sum::<f32>()).min(1.0);
+    let mut x = left;
+    let places = tabs.map(|(i, tab)| {
+        // All give up the same share of their width when there is no room for it.
+        let rect = RectF::new(x, CAPTION_HEIGHT - TAB, wide(tab) * share - TAB_GAP, TAB);
+        x += rect.w + TAB_GAP;
+        (i, rect)
+    });
+    let places = places.collect();
+    (places, RectF::new(x, CAPTION_HEIGHT - TAB, TAB, TAB))
+}
+
+/// The index of the tab at `x`, or of the nearest.
+pub fn tab_at(state: &State, width: f32, x: f32) -> usize {
+    let (places, _) = tab_places(&state.shown_tabs(), state.tabs.at(), width);
+    let found = places.iter().find(|(_, rect)| x < rect.right()).or(places.last());
+    found.map_or(0, |(i, _)| *i)
+}
+
 pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) -> Look {
     let bounds = RectF::new(0.0, 0.0, frame.width, frame.height);
     let look = Look { ops: DrawOp::wash(bounds, 0.0, theme), ..Look::default() };
@@ -143,6 +180,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.sidebar(state);
     }
     let list = list(frame.width, frame.height);
+    draw.tabs(state);
     let bar = RectF::new(list.x, CAPTION_HEIGHT, list.w, BAR);
     let field = draw.bar(state, bar);
     let columns = RectF::new(list.x, list.y - HEAD, list.w, HEAD);
@@ -211,6 +249,62 @@ impl Draw<'_> {
             let ring = rect.inset(1.0);
             self.look.ops.push(DrawOp::Stroke { rect: ring, radius, colour: p.focus, width: 2.0 });
         }
+    }
+
+    fn tabs(&mut self, state: &State) {
+        let p = self.theme.palette;
+        let tabs = state.shown_tabs();
+        let (places, plus) = tab_places(&tabs, state.tabs.at(), self.frame.width);
+        const EDGE: f32 = 8.0;
+        const MARK: f32 = 16.0;
+        for (i, rect) in places {
+            let (tab, shown) = (&tabs[i], i == state.tabs.at());
+            let pointed = [Target::Tab(i), Target::CloseTab(i)].iter().any(|target| self.hovers(target));
+            if shown {
+                self.fill(rect, 8.0, p.raised.with_alpha(28));
+            } else if pointed {
+                self.fill(rect, 8.0, p.raised.with_alpha(16));
+            }
+            self.look.hits.push((rect, Target::Tab(i)));
+            let mark = RectF::new(rect.x + EDGE, rect.y, MARK, rect.h);
+            let pins = shown && self.hovers(&Target::Pin);
+            let icon = match (tab.pinned, pins) {
+                (true, true) => glyph::UNPIN,
+                (true, false) | (false, true) => glyph::PIN,
+                (false, false) => glyph::FOLDER,
+            };
+            self.icon(mark, icon, 12.0, if shown { p.accent } else { p.text_muted });
+            if shown {
+                self.look.hits.push((RectF::new(rect.x + EDGE - 4.0, rect.y, MARK + 8.0, rect.h), Target::Pin));
+            }
+            let mut right = rect.right() - EDGE;
+            if !tab.pinned && rect.w >= TAB_CLOSES && (shown || pointed) {
+                let close = RectF::new(rect.right() - 24.0, rect.y + 4.0, 20.0, 20.0);
+                if self.hovers(&Target::CloseTab(i)) {
+                    self.fill(close, 6.0, p.raised.with_alpha(28));
+                }
+                self.icon(close, glyph::CLOSE, 8.0, p.text_muted);
+                self.look.hits.push((close, Target::CloseTab(i)));
+                right = close.x - 2.0;
+            }
+            let x = mark.right() + 6.0;
+            let room = RectF::new(x, rect.y, (right - x).max(0.0), rect.h);
+            match state.tabs.naming.as_ref().filter(|_| shown) {
+                Some(name) => {
+                    let font = self.font(TextSize::Caption);
+                    let caret = font.size * 1.4;
+                    self.look.ops.extend(name.draw(room, caret, &font, p.accent, self.theme, self.measure));
+                }
+                None => {
+                    let colour = if shown { p.text } else { p.text_muted };
+                    self.text(room, tab.title.clone(), TextSize::Caption, colour);
+                }
+            }
+        }
+        let pointed = self.hovers(&Target::NewTab);
+        self.back(plus, false, false, pointed);
+        self.icon(plus, glyph::ADD, 11.0, p.text_muted);
+        self.look.hits.push((plus, Target::NewTab));
     }
 
     fn sidebar(&mut self, state: &State) {
@@ -650,6 +744,13 @@ pub fn samples() -> Vec<(&'static str, State)> {
     icons.key(0x49, Modifiers { ctrl: true, ..Modifiers::default() });
     icons.counted(&here, food.file_name(), Count { bytes: 48_211_004, missed: false }, true);
     press(&mut icons, 1, true);
+    let mut tabs = list.clone();
+    for folder in [r"D:\work\mochi", r"C:\Users\mochi\Downloads", r"D:\work\a project with a long name"] {
+        tabs.open_tab(folder.into(), false);
+    }
+    tabs.turn_to(1);
+    tabs.pin_tab();
+    tabs.turn_to(1);
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -660,6 +761,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("several", several),
         ("framed", framed),
         ("icons", icons),
+        ("tabs", tabs),
         ("typing", typing),
         ("empty", empty),
         ("gone", gone),
@@ -691,9 +793,30 @@ mod tests {
                 state.scroll_by(50.0, false);
                 for (rect, target) in look(&state, &frame(width, height), &Theme::default(), &Fixed).hits {
                     let inside = rect.x >= 0.0 && rect.right() <= width && rect.bottom() <= height && rect.w > 0.0;
-                    assert!(inside && rect.y >= CAPTION_HEIGHT, "{name} at {width}: {target:?} {rect:?}");
+                    let clear = rect.y >= CAPTION_HEIGHT || rect.right() <= width - 3.0 * CAPTION_BUTTON;
+                    assert!(inside && clear, "{name} at {width}: {target:?} {rect:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn the_tab_shown_is_in_sight_however_many_there_are() {
+        let (_, mut state) = samples().remove(0);
+        for i in 0..40 {
+            state.open_tab(format!(r"C:\{i}").into(), false);
+        }
+        for (width, at) in [(420.0, 0), (420.0, 40), (1100.0, 0), (1100.0, 17), (1100.0, 40)] {
+            state.turn_to(at);
+            let (places, plus) = tab_places(&state.shown_tabs(), at, width);
+            let (_, rect) = places.iter().find(|(i, _)| *i == at).unwrap();
+            assert!(
+                rect.w >= TAB_LEAST - TAB_GAP - 0.1 && plus.right() <= width - 3.0 * CAPTION_BUTTON - DRAG_ROOM + 0.1
+            );
+            for (i, rect) in &places {
+                assert_eq!(tab_at(&state, width, rect.x + 1.0), *i);
+            }
+            assert_eq!(tab_at(&state, width, 9999.0), places.last().unwrap().0);
         }
     }
 

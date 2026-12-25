@@ -8,16 +8,21 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
+use files_core::session::Session;
+use files_services::keep::Keep;
 use files_services::{Desk, News};
 use files_windows::dates;
 use files_windows::reader::{Act, Reader};
+use files_windows::strip::Strip;
 use mochi_core::geometry::Rect;
 use mochi_glaze::{Scheme, Theme};
 use mochi_look::LookWatch;
 use mochi_ui::{DrawOp, edit};
 use mochi_windows::composition::{Compositor, Fill, Layer, Panel};
 use mochi_windows::paint::{Painter, Surface};
-use mochi_windows::window::{self, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec};
+use mochi_windows::window::{
+    self, CAPTION_HEIGHT, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec,
+};
 use mochi_windows::{composition, monitors, process};
 
 use crate::aloud::Aloud;
@@ -35,7 +40,10 @@ const EXIT_TIMER: usize = 1;
 const VK_CONTROL: u16 = 0x11;
 
 pub struct Options {
-    pub folder: PathBuf,
+    /// At least one tab.
+    pub session: Session,
+    /// Where the tabs are kept for the next time, if at all.
+    pub tabs: Option<PathBuf>,
     /// files.toml, or None to run with the defaults.
     pub settings: Option<PathBuf>,
     /// Closes the window by itself, for measuring.
@@ -56,6 +64,11 @@ struct Files {
     active: bool,
     /// The number of the read under way.
     asked: u64,
+    /// The last tab was closed.
+    closing: bool,
+    keep: Option<Keep>,
+    /// Where the title strip has tabs.
+    strip: Strip,
     /// Answers screen readers.
     reader: Reader,
     /// What it answers, made only once somebody has asked.
@@ -134,7 +147,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     };
     let reader = Reader::start(window.id().raw(), first, wish);
     let mut files = Files {
-        state: State::new(options.folder),
+        state: State::of_session(options.session).unwrap_or_else(|| State::new(r"C:\".into())),
         theme,
         look: Look::default(),
         hover: None,
@@ -144,6 +157,9 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         caption: None,
         active: true,
         asked: 0,
+        closing: false,
+        keep: options.tabs.map(Keep::start),
+        strip: Strip::start(window.id().raw()),
         reader,
         aloud: Aloud::default(),
         wishes,
@@ -192,9 +208,9 @@ impl Files {
 
     fn ask(&mut self, ask: Option<Ask>) {
         match ask {
-            Some(Ask::Read) => {
+            Some(ask @ (Ask::Read | Ask::Turn)) => {
                 let (state, hidden) = (&self.state, self.state.config.view.hidden);
-                if state.is_arriving() {
+                if state.is_arriving() || ask == Ask::Turn {
                     self.desk.stop_counting();
                 }
                 self.asked = self.desk.read(state.here().to_path_buf(), hidden, state.order, state.is_arriving());
@@ -205,6 +221,7 @@ impl Files {
                 self.desk.folders(text, self.state.here().to_path_buf(), self.state.config.view.hidden);
             }
             Some(Ask::Count(names)) => self.desk.count(self.state.here().to_path_buf(), names),
+            Some(Ask::Close) => self.closing = true,
             None => {}
         }
     }
@@ -347,6 +364,10 @@ impl Files {
         let rows = std::mem::take(&mut look.rows).into_iter().chain(std::mem::take(&mut look.over));
         let rows = rows.map(|op| op.offset(0.0, up)).collect();
         self.look = look;
+        let in_strip = self.look.hits.iter().filter(|(rect, _)| rect.y < CAPTION_HEIGHT);
+        let pixels = |at: f32| (at * scale).round() as i32;
+        let places = in_strip.map(|(rect, _)| [rect.x, rect.y, rect.right(), rect.bottom()].map(pixels));
+        self.strip.set(places.collect());
         for ((surface, ops), drawn) in [(&self.surface, all), (&self.rows, rows)].into_iter().zip(&mut self.drawn) {
             if drawn.as_ref() != Some(&ops) {
                 *drawn = None;
@@ -374,6 +395,12 @@ impl Files {
     /// The pointer moved, or the rows under it, while it holds the list or the scroll bar. Whether to draw again.
     fn drag(&mut self) -> bool {
         let Some(pointer) = self.pointer else { return false };
+        if self.state.tabs.held {
+            let to = view::tab_at(&self.state, self.size().0, pointer.0 as f32 / self.scale());
+            let before = self.state.tabs.at();
+            self.state.move_tab(to);
+            return self.state.tabs.at() != before;
+        }
         if let Some(grip) = self.state.grip {
             if let Some(at) = view::pulled(&self.state, self.size(), grip, pointer.1 as f32 / self.scale()) {
                 self.state.scroll_to(at);
@@ -416,12 +443,12 @@ impl Files {
         }
     }
 
-    /// Gives an event to the path being typed first. False when it is not for that.
+    /// Gives an event to the field being typed in first. False when it is not for that.
     fn typing(&mut self, event: &WindowEvent) -> bool {
         let scale = self.scale();
-        let Some(typing) = &mut self.state.typing else { return false };
+        let Some(field) = self.state.field() else { return false };
         let measure = self.painter.measurer();
-        if let Some(changed) = self.window.text_mouse(&mut typing.text, event, scale, (0.0, 0.0), measure) {
+        if let Some(changed) = self.window.text_mouse(field, event, scale, (0.0, 0.0), measure) {
             if changed {
                 self.paint();
             }
@@ -442,15 +469,23 @@ impl Files {
 
     /// Handles one event; false closes the window.
     fn event(&mut self, event: WindowEvent) -> bool {
-        let typed = self.state.typing.is_some();
-        let stays = self.typing(&event) || self.handle(event);
-        if typed && self.state.typing.is_none() {
+        let typed = self.state.field().is_some();
+        let stays = (self.typing(&event) || self.handle(event)) && !self.closing;
+        if typed && self.state.field().is_none() {
             self.window.set_text_cursor(false);
         }
         if !self.frames.run(self.state.is_gliding() || self.beyond != 0.0) {
             // Without a beat it is there at once.
             self.state.glide(f64::INFINITY);
             self.paint();
+        }
+        self.desk.discard(self.state.spent());
+        // Moving the pointer changes no tab, and is what comes most.
+        if !matches!(event, WindowEvent::MouseMove { .. })
+            && let Some(keep) = &mut self.keep
+        {
+            // Closing the last tab closes the window, which has it again next time.
+            keep.set(self.state.config.tabs.restore.then(|| self.state.session()));
         }
         if stays {
             self.find_icons();
@@ -512,8 +547,14 @@ impl Files {
                         self.window.capture();
                     }
                     Target::Bar => self.press_bar(y),
+                    Target::Tab(_) if self.state.tabs.held => self.window.capture(),
                     _ => {}
                 }
+                self.ask(ask);
+            }
+            WindowEvent::MouseDown { button: MouseButton::Middle, x, y, .. } => {
+                let Some(target) = self.target(x, y) else { return true };
+                let ask = self.state.press_middle(&target);
                 self.ask(ask);
             }
             WindowEvent::Wheel { delta, x, y } => {

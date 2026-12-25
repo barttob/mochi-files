@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use args::Role;
+use files_services::keep;
 
 fn main() -> ExitCode {
     mochi_windows::system::attach_parent_console();
@@ -20,11 +21,16 @@ fn main() -> ExitCode {
         }
     };
     let done = match role {
-        Role::Window { folder, config, exit_after_ms } => {
-            let folder = folder.or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
-            let folder = std::path::absolute(folder.unwrap_or_else(|| r"C:\".into())).unwrap_or_default();
+        Role::Window { folder, config, exit_after_ms, alone } => {
+            let tabs = config.as_ref().map(|config| config.with_extension("tabs.txt")).or_else(tabs).filter(|_| !alone);
             let settings = config.or_else(settings);
-            files_window::run(files_window::Options { folder, settings, exit_after_ms }).map_err(|e| e.to_string())
+            let mut session = tabs.as_ref().map(|tabs| keep::load(tabs, settings.as_deref())).unwrap_or_default();
+            if folder.is_some() || session.tabs.is_empty() {
+                let folder = folder.or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
+                session.show(std::path::absolute(folder.unwrap_or_else(|| r"C:\".into())).unwrap_or_default());
+            }
+            let options = files_window::Options { session, tabs, settings, exit_after_ms };
+            files_window::run(options).map_err(|e| e.to_string())
         }
         Role::Render(options) => render::run(&options),
         Role::Icons => files_services::icons::help().map_err(|error| error.to_string()),
@@ -40,6 +46,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Where the tabs are kept.
+fn tabs() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"MochiFiles\tabs.txt"))
 }
 
 /// files.toml in %APPDATA%\MochiFiles, written with every option switched off when there is none.

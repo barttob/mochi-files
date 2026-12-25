@@ -5,8 +5,9 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "\
 Usage:
-  mochi-files [folder]                     open a folder (your user folder without one)
-      --config <file>                      settings other than %APPDATA%\\MochiFiles\\files.toml
+  mochi-files [folder]                     open a folder beside the tabs of last time (your user folder without either)
+      --config <file>                      settings other than %APPDATA%\\MochiFiles\\files.toml, with tabs of their own
+      --alone                              without the tabs of last time, and without keeping these
       --exit-after-ms <n>                  close again, for measuring
   mochi-files render                       draw the window's looks as PNG files, with sample data
       --light  --scale <percent>  --out <folder>
@@ -18,6 +19,7 @@ pub enum Role {
         folder: Option<PathBuf>,
         config: Option<PathBuf>,
         exit_after_ms: Option<u32>,
+        alone: bool,
     },
     Render(Render),
     /// Started by the window for itself (`files_services::icons`); not in `USAGE`.
@@ -59,12 +61,13 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, Stri
         }
         _ => {}
     }
-    let (mut folder, mut config, mut exit_after_ms) = (None, None, None);
+    let (mut folder, mut config, mut exit_after_ms, mut alone) = (None, None, None, false);
     while let Some(argument) = arguments.next() {
         let shown = argument.to_string_lossy().into_owned();
         let mut value = || arguments.next().ok_or(format!("{shown} needs a value"));
         match shown.as_str() {
             "--config" => config = Some(value()?.into()),
+            "--alone" => alone = true,
             "--exit-after-ms" => {
                 let ms = value()?.to_string_lossy().parse();
                 exit_after_ms = Some(ms.map_err(|_| "--exit-after-ms needs a number")?);
@@ -74,7 +77,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, Stri
             _ => folder = Some(argument.into()),
         }
     }
-    Ok(Role::Window { folder, config, exit_after_ms })
+    Ok(Role::Window { folder, config, exit_after_ms, alone })
 }
 
 #[cfg(test)]
@@ -87,8 +90,12 @@ mod tests {
 
     #[test]
     fn reads_folders_and_options() {
-        let window = |folder: &str, ms| Role::Window { folder: Some(folder.into()), config: None, exit_after_ms: ms };
-        assert_eq!(read(r"D:\x --exit-after-ms 5"), Ok(window(r"D:\x", Some(5))));
+        let window = |folder: &str, ms| {
+            let folder = Some(folder.into());
+            Role::Window { folder, config: None, exit_after_ms: ms, alone: ms.is_some() }
+        };
+        assert_eq!(read(r"D:\x --exit-after-ms 5 --alone"), Ok(window(r"D:\x", Some(5))));
+        assert_eq!(read(r"D:\x"), Ok(window(r"D:\x", None)));
         assert!(matches!(read(""), Ok(Role::Window { folder: None, .. })));
         assert!(matches!(read("render --scale 150 --light"), Ok(Role::Render(Render { light: true, scale: 1.5, .. }))));
         for wrong in ["a b", "--nope", "--config", "render --scale 5", "render x", "--exit-after-ms x"] {

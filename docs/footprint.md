@@ -14,3 +14,4 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-25 | scrolling, parts, typed paths | `C:\Windows` | 16.4 MB | 0.003 % | 1.27 MB | 181 ms |
 | 2026-12-25 | icons, counting, dates | `C:\Windows` | 16.4 MB | 0.000 % | 1.38 MB | 191 ms |
 | 2026-12-25 | screen readers | `C:\Windows` | 16.6 MB | 0.000 % | 1.44 MB | 175 ms |
+| 2026-12-25 | tabs | `C:\Windows` | 18.1 MB | 0.003 % | 1.50 MB | 185 ms |
