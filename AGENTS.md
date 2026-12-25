@@ -10,7 +10,7 @@ Read before working: this file, then `docs/design.md` for anything seen, `docs/f
 Windows' shell, `docs/mochi.md` for the shared code. `ROADMAP.md` says what comes next and `docs/decisions/` why things are as
 they are.
 
-**What works now:** one window for all folders, with tabs in the title strip or the sidebar that come back
+**What works now:** one window for all folders, which opens where it was on the screens there are, with tabs in the title strip or the sidebar that come back
 after a restart, each with one folder or two side by side. It reads folders off the interface thread, follows their changes in
 place, sorts, goes back, forward and up, goes to typed paths, shows rows or a grid as each folder remembers it, with columns to
 choose, move and widen, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders,
@@ -57,9 +57,9 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 | --- | --- |
 | `app/` | `mochi-files.exe`: arguments, the `render` and `icons-helper` roles, icon and manifest |
 | `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
-| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the files of tabs, views and favourites, the pipe that makes it one window |
+| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the files of tabs, views, favourites and the window's place, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |
-| `window/` | `files-window`: `logic.rs` (state; tabs, panes, headings and places in `logic/`), `view.rs` (drawing and hits), `shell.rs` (the window), `frames.rs` (motion), `aloud.rs` (the window in words) |
+| `window/` | `files-window`: `logic.rs` (state; tabs, panes, headings and places in `logic/`), `view.rs` (drawing and hits), `shell.rs` (the window), `stand.rs` (where it is), `frames.rs` (motion), `aloud.rs` (the window in words) |
 | `look/` | `mochi-look`: Mochi's theme, live |
 | `mochi/`, `reference/` | From Mochi Shell. **Never edit**; see `docs/mochi.md` |
 | `assets/` | `make.py` makes the icon. Never edit its output |

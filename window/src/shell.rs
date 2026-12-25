@@ -11,14 +11,14 @@ use std::time::Instant;
 
 use files_core::favourites::Favourites;
 use files_core::session::Session;
+use files_core::stands::Stands;
 use files_core::views::Views;
 use files_services::hand::Post;
 use files_services::keep::Keep;
 use files_services::{Desk, News};
-use files_windows::dates;
 use files_windows::reader::{Act, Reader};
 use files_windows::strip::Strip;
-use mochi_core::geometry::Rect;
+use files_windows::{dates, place};
 use mochi_glaze::{Scheme, Theme};
 use mochi_look::LookWatch;
 use mochi_ui::{DrawOp, edit};
@@ -27,22 +27,23 @@ use mochi_windows::paint::{Painter, Surface};
 use mochi_windows::window::{
     self, CAPTION_HEIGHT, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec,
 };
-use mochi_windows::{composition, monitors, process};
+use mochi_windows::{composition, process};
 
 use crate::aloud::Aloud;
 use crate::frames::Frames;
 use crate::logic::{Ask, Spot, State, Target};
+use crate::stand::Standing;
 use crate::view::{self, Frame, Letters, Look};
 
-/// The window's size on its first start and the least it may have, DIPs.
-const SIZE: (f32, f32) = (1080.0, 700.0);
+/// The least size the window may have, DIPs.
 const LEAST: (f32, f32) = (420.0, 320.0);
 /// Rows a notch of the wheel moves, and what Windows calls one.
 const NOTCH: f64 = 3.0;
 const WHEEL_DELTA: i32 = 120;
-/// How far a window opened beside another is from the middle of the screen, DIPs, so that both can be seen.
-const BESIDE: f32 = 32.0;
 const EXIT_TIMER: usize = 1;
+/// Ends once the screens have not changed for so long. Windows moves windows about until then.
+const SCREENS_TIMER: usize = 2;
+const SCREENS_SETTLE_MS: u32 = 1000;
 const VK_CONTROL: u16 = 0x11;
 
 pub struct Options {
@@ -56,6 +57,9 @@ pub struct Options {
     /// The folders the user keeps in the sidebar, and where that is kept, if at all.
     pub favourites: Favourites,
     pub favourites_file: Option<PathBuf>,
+    /// Where the window stood on each set of screens, and where that is kept, if at all.
+    pub stands: Stands,
+    pub stands_file: Option<PathBuf>,
     /// Folders opened from elsewhere come here, when this is the window for them.
     pub post: Option<Post>,
     /// Opened beside another.
@@ -89,6 +93,7 @@ struct Files {
     favourites_file: Option<PathBuf>,
     /// The favourites when their file was last asked for.
     favourites_then: Favourites,
+    standing: Standing,
     /// Dropped after `keep`: whoever is the first window next reads what that has written.
     post: Option<Post>,
     again: Vec<OsString>,
@@ -124,7 +129,9 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     let painter = Painter::new(&compositor)?;
     let slot: Rc<RefCell<Option<Files>>> = Rc::default();
     let handler = slot.clone();
-    let spec = WindowSpec { title: "Mochi Files", kind: WindowKind::App, rect: centred(options.new_window) };
+    let standing = Standing::new(options.stands, options.stands_file.map(|file| Keep::start(file, Stands::write)));
+    let stand = standing.first(options.new_window);
+    let spec = WindowSpec { title: "Mochi Files", kind: WindowKind::App, rect: stand.rect };
     let window = Window::create(&spec, move |window, event| {
         let Ok(mut slot) = handler.try_borrow_mut() else {
             // Busy further up this thread's stack: try again from the queue.
@@ -191,6 +198,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         }),
         favourites_file: options.favourites_file,
         favourites_then: Favourites::default(),
+        standing,
         post: options.post,
         again: options.again,
         strip: Strip::start(window.id().raw()),
@@ -214,7 +222,9 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     files.state.set_favourites(options.favourites);
     files.ask(Some(Ask::Turn));
     files.fit();
-    files.paint();
+    if !stand.maximised {
+        files.paint();
+    }
     if let Some(ms) = options.exit_after_ms {
         window.set_timer(EXIT_TIMER, ms);
     }
@@ -222,24 +232,16 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         post.serve(waker, window.id());
     }
     *slot.borrow_mut() = Some(files);
+    if stand.maximised {
+        // It hears of its new size, and paints for that, before it is seen.
+        place::maximise(window.id().raw());
+    }
     window.activate();
     composition::wait_for_frame()?;
     println!("ready startup_ms={}", process::uptime_ms());
     window::run_message_loop();
     drop(slot.borrow_mut().take());
     Ok(())
-}
-
-/// In the middle of the screen under the pointer, or a little off it for a window beside another. No larger than the
-/// screen's work area.
-fn centred(beside: bool) -> Rect {
-    let Some(screen) = monitors::at_cursor() else { return Rect::new(100, 100, SIZE.0 as i32, SIZE.1 as i32) };
-    let (work, scale) = (screen.work, screen.scale());
-    let w = ((SIZE.0 * scale).round() as i32).min(work.width);
-    let h = ((SIZE.1 * scale).round() as i32).min(work.height);
-    let off = if beside { (BESIDE * scale).round() as i32 } else { 0 };
-    let middle = |room: i32, size: i32| ((room - size) / 2 + off).min(room - size);
-    Rect::new(work.x + middle(work.width, w), work.y + middle(work.height, h), w, h)
 }
 
 impl Files {
@@ -615,6 +617,10 @@ impl Files {
                 keep.set(Some(self.state.favourites()).filter(|all| !all.0.is_empty()).as_ref());
             }
         }
+        // Moving the window is over by the time another one or the button that closes it is used.
+        if !stays || matches!(event, WindowEvent::Activated(_) | WindowEvent::Resized) {
+            self.standing.note(&self.window);
+        }
         if stays {
             self.find_icons();
             // Not while rows are in motion, nor while those of a folder already left are shown.
@@ -787,6 +793,20 @@ impl Files {
                 // The folder shown may have been on it.
                 let ask = self.state.refresh_all();
                 self.ask(Some(ask));
+            }
+            WindowEvent::DisplayChanged => {
+                self.standing.unsettle();
+                self.window.set_timer(SCREENS_TIMER, SCREENS_SETTLE_MS);
+                return true;
+            }
+            WindowEvent::Timer(SCREENS_TIMER) => {
+                self.window.kill_timer(SCREENS_TIMER);
+                if !self.standing.settle(&self.window) {
+                    return true;
+                }
+                // The window is busy here and has not heard of its new size and scale.
+                self.state.forget_icons();
+                self.fit();
             }
             WindowEvent::DpiChanged { suggested, .. } => {
                 self.state.forget_icons();

@@ -25,6 +25,7 @@ Explorer.
 | `%LOCALAPPDATA%\MochiFiles\tabs.txt` | the tabs of the last window: their folders (both, when there are two side by side), order and the names you gave them, as plain text. `[tabs] restore = false` keeps none and deletes the file. `tabs.unreadable` beside it is one that could not be read |
 | `%LOCALAPPDATA%\MochiFiles\views.txt` | the last 500 folders you chose a view or an order for, with that, and which columns lists have, as plain text. `[view] remember = false` keeps none and deletes the file. `views.unreadable` as above |
 | `%LOCALAPPDATA%\MochiFiles\favourites.txt` | the folders you put in the sidebar and what you call them there, as plain text. Removing the last one deletes the file. `favourites.unreadable` as above |
+| `%LOCALAPPDATA%\MochiFiles\window.txt` | where the window was on each of the last 20 sets of screens: their places, sizes and scales, and the window's. `window.unreadable` as above |
 
 It keeps no other list of the folders and files you open.
 

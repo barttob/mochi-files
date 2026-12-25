@@ -18,3 +18,4 @@ and hold here too unless one here says otherwise.
 | [0010](0010-views.md) | A grid is rows with several entries in each; what differs from the usual view is remembered | Accepted |
 | [0011](0011-columns.md) | The columns are the same in every folder, and the name has what they leave | Accepted |
 | [0012](0012-favourites.md) | Favourites are places like the others, in a file that every window writes | Accepted |
+| [0013](0013-window-place.md) | The window's place is remembered for each set of screens | Accepted |

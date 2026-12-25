@@ -76,7 +76,8 @@ reports and the privacy page are there.
     - [ ] Dragged with a real mouse, with the pointer's shape over an edge seen
 - [x] Favourites in the sidebar: drag a folder there, move, name, remove
     - [ ] Dragged with a real mouse
-- [ ] The window remembers its place on each set of screens
+- [x] The window remembers its place on each set of screens
+    - [ ] Tried with a screen that is plugged in and out, and with screens of different scales
 
 **Done when** two projects can be worked on in one window for a day without opening Explorer.
 

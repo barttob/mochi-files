@@ -11,6 +11,7 @@ use std::time::Duration;
 use files_core::config::Config;
 use files_core::favourites::Favourites;
 use files_core::session::Session;
+use files_core::stands::Stands;
 use files_core::views::Views;
 
 /// Changes closer together than this are written once.
@@ -26,6 +27,11 @@ pub fn load(file: &Path, settings: Option<&Path>) -> Session {
 /// The same for how folders are shown.
 pub fn load_views(file: &Path, settings: Option<&Path>) -> Views {
     load_if(file, settings, |config| config.view.remember, Views::read)
+}
+
+/// Where the window stood on each set of screens.
+pub fn load_stands(file: &Path) -> Stands {
+    load_if(file, None, |_| true, Stands::read)
 }
 
 /// The favourites in `file`, for before there is a window. They are the user's own, so no setting forgets them.

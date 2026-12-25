@@ -7,6 +7,7 @@ pub mod icon;
 pub mod job;
 pub mod known;
 pub mod open;
+pub mod place;
 pub mod reader;
 pub mod strip;
 pub mod watch;

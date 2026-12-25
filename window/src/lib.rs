@@ -5,6 +5,7 @@ mod aloud;
 mod frames;
 pub mod logic;
 mod shell;
+mod stand;
 pub mod view;
 
 pub use shell::{Options, run};

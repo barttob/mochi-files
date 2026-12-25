@@ -9,5 +9,6 @@ pub mod favourites;
 pub mod history;
 pub mod session;
 pub mod sizes;
+pub mod stands;
 pub mod typed;
 pub mod views;
