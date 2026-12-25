@@ -1,9 +1,14 @@
 //! What the window draws and where its clicks go, in DIPs from its top left. Pure, so that `mochi-files render` and
 //! tests see what the window shows. Rows are apart from the rest, since they are cut off at the edges of the list.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use files_core::entry::{Column, Counted, Entry};
 use files_core::history::Step;
 use files_core::sizes;
+use files_core::views::Kind;
 use files_services::{Count, Place};
 use mochi_core::events::Picture;
 use mochi_core::time::LocalTime;
@@ -46,13 +51,31 @@ const OFFER: f32 = 32.0;
 /// How wide the folders offered for a typed path are at most.
 const OFFERS_WIDE: f32 = 520.0;
 const STEP: f32 = 32.0;
-/// How wide and high icons are.
-pub const ICON: f32 = 18.0;
+/// How wide and high icons are, in rows and in tiles.
+const ICON: f32 = 18.0;
+const TILE_ICON: f32 = 48.0;
 /// Each column after the name, how wide it is, and how wide the list must be to have it.
 const COLUMNS: [(Column, f32, f32); 3] =
     [(Column::Modified, 136.0, 420.0), (Column::Kind, 110.0, 620.0), (Column::Size, 84.0, 320.0)];
 /// Windows' own colour for a Close button under the pointer.
 const CLOSE_HOVER: Rgba = Rgba::rgb(196, 43, 28);
+
+/// How wide the letters of one font are. Measuring takes some 20 µs, and a large grid has names by the hundred.
+#[derive(Debug, Default)]
+pub struct Letters(RefCell<(Option<Font>, HashMap<char, f32>)>);
+
+impl Letters {
+    fn width(&self, letter: char, font: &Font, measure: &dyn Measure) -> f32 {
+        let (known, widths) = &mut *self.0.borrow_mut();
+        if known.as_ref() != Some(font) {
+            *known = Some(font.clone());
+            widths.clear();
+        }
+        // Ten of them, since what is measured is rounded up.
+        let wide = || measure.text(&letter.to_string().repeat(10), font).0 / 10.0;
+        *widths.entry(letter).or_insert_with(wide)
+    }
+}
 
 /// The window apart from its state.
 #[derive(Clone, Debug)]
@@ -68,6 +91,8 @@ pub struct Frame {
     pub caption: Option<CaptionButton>,
     /// A time in seconds since 1970-01-01 UTC, in words.
     pub date: fn(i64) -> String,
+    /// The same for every frame of a window.
+    pub letters: Rc<Letters>,
 }
 
 /// Where the parts of the window are that hold others.
@@ -133,6 +158,16 @@ fn panes(state: &State, (width, height): (f32, f32)) -> (RectF, Option<RectF>) {
     let left = RectF::new(all.x, all.y, wide, all.h);
     let right = RectF::new(all.right() - wide, all.y, wide, all.h);
     if state.is_right() { (right, Some(left)) } else { (left, Some(right)) }
+}
+
+/// How wide and high the icons of a folder shown as `kind` are.
+pub fn icon(kind: Kind) -> f32 {
+    if kind == Kind::Grid { TILE_ICON } else { ICON }
+}
+
+/// How wide the list is, of one folder or of each of two.
+pub fn list_width(state: &State, size: (f32, f32)) -> f32 {
+    panes(state, size).0.w
 }
 
 /// Whether the wheel at `x`, `y` is for the folder that is not in use.
@@ -480,9 +515,10 @@ impl Draw<'_> {
     fn bar(&mut self, state: &State, mut rect: RectF) -> RectF {
         let p = self.theme.palette;
         let mut x = rect.x;
+        let place = |rect: RectF| RectF::new(rect.right(), rect.y + (rect.h - STEP) / 2.0, STEP, STEP);
         if room_for_two(self.frame.width) {
             rect.w -= STEP;
-            let button = RectF::new(rect.right(), rect.y + (rect.h - STEP) / 2.0, STEP, STEP);
+            let button = place(rect);
             let target = if self.two { Target::ClosePane } else { Target::Split };
             let pointed = self.hovers(&target);
             self.back(button, false, false, pointed);
@@ -496,8 +532,14 @@ impl Draw<'_> {
                 self.fill(RectF::new(sheet.x + 7.0, sheet.y, 1.0, h), 0.0, p.text_muted);
             }
             self.look.hits.push((button, target));
-            rect.w -= 4.0;
         }
+        rect.w -= STEP;
+        let button = place(rect);
+        let pointed = self.hovers(&Target::Kind);
+        self.back(button, false, false, pointed);
+        self.kinds(button, if state.kind() == Kind::Grid { Kind::Details } else { Kind::Grid });
+        self.look.hits.push((button, Target::Kind));
+        rect.w -= 4.0;
         let steps =
             [(Step::Back, glyph::CHEVRON_LEFT), (Step::Forward, glyph::CHEVRON_RIGHT), (Step::Up, glyph::ARROW_UP)];
         for (step, icon) in steps {
@@ -555,6 +597,72 @@ impl Draw<'_> {
             }
         }
         field
+    }
+
+    /// The sign for a way to show folders, in the middle of `rect`: four squares or three lines.
+    fn kinds(&mut self, rect: RectF, kind: Kind) {
+        const SIDE: f32 = 13.0;
+        let (x, y) = (rect.x + ((rect.w - SIDE) / 2.0).floor(), rect.y + ((rect.h - SIDE) / 2.0).floor());
+        let colour = self.theme.palette.text_muted;
+        match kind {
+            Kind::Grid => {
+                for (dx, dy) in [(0.0, 0.0), (8.0, 0.0), (0.0, 8.0), (8.0, 8.0)] {
+                    self.fill(RectF::new(x + dx, y + dy, 5.0, 5.0), 1.0, colour);
+                }
+            }
+            Kind::Details => {
+                for dy in [1.0, 6.0, 11.0] {
+                    self.fill(RectF::new(x, y + dy, SIDE, 1.0), 0.0, colour);
+                }
+            }
+        }
+    }
+
+    /// The icon of `entry` in the middle of `rect`, `side` wide and high: its own or that of its kind.
+    fn entry_icon(&mut self, state: &State, entry: &Entry, rect: RectF, side: f32) {
+        if let Some(picture) = state.icon(entry) {
+            // On whole pixels, for which it was made.
+            let whole = |at: f32| (at * self.frame.scale).round() / self.frame.scale;
+            let x = whole(rect.x + (rect.w - side) / 2.0);
+            let place = RectF::new(x, whole(rect.y + (rect.h - side) / 2.0), side, side);
+            self.look.ops.push(DrawOp::Picture { rect: place, radius: 0.0, picture: picture.clone() });
+            return;
+        }
+        let (icon, mut tint) = glyph_of(entry, self.theme);
+        if entry.hidden {
+            tint = tint.with_alpha(120);
+        }
+        self.icon(rect, icon, (side * 0.88).round(), tint);
+    }
+
+    /// An entry as a tile: a large icon and its name in at most two lines.
+    fn tile(&mut self, state: &State, entry: &Entry, rect: RectF, keyboard: bool, pointed: bool) {
+        let p = self.theme.palette;
+        let radius = (self.theme.radius * 0.6).round();
+        let tile = rect.inset(2.0);
+        if entry.chosen {
+            let tint = if self.there { p.raised.with_alpha(24) } else { p.accent.with_alpha(40) };
+            self.fill(tile, radius, tint);
+        } else if pointed {
+            self.fill(tile, radius, p.raised.with_alpha(16));
+        }
+        if keyboard && self.frame.active && !self.there {
+            self.look.ops.push(DrawOp::Stroke { rect: tile.inset(1.0), radius, colour: p.focus, width: 2.0 });
+        }
+        const TOP: f32 = 10.0;
+        self.entry_icon(state, entry, RectF::new(tile.x, tile.y + TOP, tile.w, TILE_ICON), TILE_ICON);
+        let font = self.font(TextSize::Body);
+        let colour = if entry.hidden { p.text_muted } else { p.text };
+        let high = 18.0;
+        let line = RectF::new(tile.x + 6.0, tile.y + TOP + TILE_ICON + 6.0, tile.w - 12.0, high);
+        let (first, second) =
+            two_lines(&entry.name, line.w, |letter| self.frame.letters.width(letter, &font, self.measure));
+        for (text, y) in [(first, line.y), (second, line.y + high)] {
+            if !text.is_empty() {
+                let (rect, text) = (RectF { y, ..line }, text.to_string());
+                self.look.ops.push(DrawOp::Text { rect, text, font: font.clone(), colour, centre: true });
+            }
+        }
     }
 
     /// The folders a typed path may go on with, under its field.
@@ -641,31 +749,27 @@ impl Draw<'_> {
             let y = f64::from(list.y) + row * state.row() - state.scroll;
             (y as f32 * self.frame.scale).round() / self.frame.scale
         };
+        let grid = state.kind() == Kind::Grid;
+        let across = state.across();
+        let wide = list.w / across as f32;
         // A cursor on the only chosen row needs no ring, as in Pop: the tint says where the keyboard is.
-        let alone = |cursor: usize| state.chosen.count == 1 && state.entries[cursor].chosen;
+        let alone = |cursor: usize| !grid && state.chosen.count == 1 && state.entries[cursor].chosen;
         let ringed = state.cursor.filter(|&cursor| {
             state.area == Area::List && state.frame().is_none() && cursor < state.entries.len() && !alone(cursor)
         });
         // Only what is in sight is ever drawn, however many entries there are.
         let shown = state.in_view();
         for (i, entry) in shown.clone().zip(&state.entries[shown]) {
-            let rect = RectF::new(list.x, down(i as f64), list.w, height);
+            let rect = RectF::new(list.x + (i % across) as f32 * wide, down((i / across) as f64), wide, height);
             let target = Target::Row(i);
             let pointed = self.hovers(&target);
-            self.back(rect, entry.chosen, ringed == Some(i), pointed);
-            if let Some(picture) = state.icon(entry) {
-                // On whole pixels, for which it was made.
-                let whole = |at: f32| (at * self.frame.scale).round() / self.frame.scale;
-                let place = RectF::new(whole(rect.x + INSET), whole(rect.y + (rect.h - ICON) / 2.0), ICON, ICON);
-                self.look.ops.push(DrawOp::Picture { rect: place, radius: 0.0, picture: picture.clone() });
+            if grid {
+                self.tile(state, entry, rect, ringed == Some(i), pointed);
             } else {
-                let (icon, mut tint) = glyph_of(entry, self.theme);
-                if entry.hidden {
-                    tint = tint.with_alpha(120);
-                }
-                self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), icon, 16.0, tint);
+                self.back(rect, entry.chosen, ringed == Some(i), pointed);
+                self.entry_icon(state, entry, RectF::new(rect.x + INSET, rect.y, ICON, rect.h), ICON);
             }
-            for &(column, x, width) in &columns {
+            for &(column, x, width) in columns.iter().filter(|_| !grid) {
                 let text = match column {
                     Column::Name => entry.name.clone(),
                     Column::Modified => (self.frame.date)(entry.modified),
@@ -759,6 +863,22 @@ impl Draw<'_> {
             self.icon(rect, glyph, 10.0, colour);
         }
     }
+}
+
+/// `name` in two lines no wider than `width`, the first ending where words do if it can. What is left may still be too
+/// long for the second. `wide` says how wide a letter is.
+fn two_lines(name: &str, width: f32, wide: impl Fn(char) -> f32) -> (&str, &str) {
+    let mut end = 0.0;
+    let past = name.char_indices().find(|&(at, letter)| {
+        end += wide(letter);
+        end > width && at > 0
+    });
+    let Some((most, _)) = past else { return (name, "") };
+    // After what parts words, or before the extension.
+    let words = name[..most].rfind([' ', '-', '_']).map(|at| at + 1).max(name[..most].rfind('.'));
+    let words = words.filter(|at| *at > most / 3);
+    let (first, second) = name.split_at(words.unwrap_or(most));
+    (first.trim_end(), second.trim_start())
 }
 
 /// What stands in place of the rows, when there are none.
@@ -916,6 +1036,10 @@ pub fn samples() -> Vec<(&'static str, State)> {
     two.listed(Ok(names.map(entry).into()));
     press(&mut two, 1, false);
     press(&mut two, 4, true);
+    let mut grid = list.clone();
+    grid.widen(852.0);
+    grid.press(&Target::Kind, 1, Modifiers::default());
+    press(&mut grid, 4, true);
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -929,6 +1053,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("tabs", tabs),
         ("tabs-aside", aside),
         ("two", two),
+        ("grid", grid),
         ("typing", typing),
         ("empty", empty),
         ("gone", gone),
@@ -938,6 +1063,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logic::TILE;
 
     struct Fixed;
 
@@ -948,8 +1074,8 @@ mod tests {
     }
 
     fn frame(width: f32, height: f32) -> Frame {
-        let date = sample_date;
-        Frame { width, height, scale: 1.0, maximised: false, active: true, hover: None, caption: None, date }
+        let (date, letters) = (sample_date, Default::default());
+        Frame { width, height, scale: 1.0, maximised: false, active: true, hover: None, caption: None, date, letters }
     }
 
     #[test]
@@ -957,6 +1083,7 @@ mod tests {
         for (width, height) in [(360.0, 240.0), (560.0, 400.0), (1100.0, 700.0), (3000.0, 1600.0)] {
             for (name, mut state) in samples() {
                 state.fit(strip(width, height).h);
+                state.widen(list_width(&state, (width, height)));
                 state.scroll_by(50.0, false);
                 for (rect, target) in look(&state, &frame(width, height), &Theme::default(), &Fixed).hits {
                     let inside = rect.x >= 0.0 && rect.right() <= width && rect.bottom() <= height && rect.w > 0.0;
@@ -1035,6 +1162,47 @@ mod tests {
         let narrow = look(&state, &frame(700.0, 600.0), &Theme::default(), &Fixed);
         assert!(narrow.parts.other.is_none(), "only the one in use");
         assert!(narrow.hits.iter().all(|(_, target)| !matches!(target, Target::There(_) | Target::ClosePane)));
+    }
+
+    #[test]
+    fn long_names_break_where_words_do() {
+        for (name, first, second) in [
+            ("short.txt", "short.txt", ""),
+            ("a name with words.txt", "a name", "with words.txt"),
+            ("Wewnątrzwspólnotowe", "Wewnątrzws", "pólnotowe"),
+            ("unattend.exe", "unattend", ".exe"),
+            ("a loooooooooooooong", "a looooooo", "ooooooong"),
+            ("🍡🍡🍡🍡🍡🍡🍡🍡🍡🍡🍡", "🍡🍡🍡🍡🍡🍡🍡🍡🍡🍡", "🍡"),
+        ] {
+            assert_eq!(two_lines(name, 50.0, |_| 5.0), (first, second));
+        }
+        assert_eq!(two_lines("ab", 1.0, |_| 5.0), ("a", "b"));
+    }
+
+    #[test]
+    fn a_spot_in_the_grid_is_the_tile_drawn_there() {
+        let (_, mut state) = samples().into_iter().find(|(name, _)| *name == "grid").unwrap();
+        let size = (900.0, 600.0);
+        state.fit(strip(size.0, size.1).h);
+        state.widen(list_width(&state, size));
+        state.scroll_by(60.0, false);
+        let tiles: Vec<_> = look(&state, &frame(size.0, size.1), &Theme::default(), &Fixed).hits;
+        let tiles = tiles.iter().filter_map(|(rect, target)| match target {
+            Target::Row(i) => Some((*rect, *i)),
+            _ => None,
+        });
+        let mut seen = 0;
+        for (rect, i) in tiles {
+            assert!(rect.w >= TILE.0);
+            let (at, _) = spot(&state, size, rect.x + 5.0, rect.y + 5.0);
+            state.hold(at, Modifiers::default());
+            state.drag((at.0 + 6.0, at.1));
+            assert_eq!(state.cursor, Some(i));
+            assert!(state.chosen.count == 1 && state.entries[i].chosen, "the frame is inside it");
+            state.let_go();
+            seen += 1;
+        }
+        assert!(seen > 20);
     }
 
     #[test]

@@ -23,14 +23,16 @@ const PATIENCE: Duration = Duration::from_secs(3);
 const IDLE: Duration = Duration::from_secs(10);
 /// Helpers that may fail one after the other before there are no more.
 const STRIKES: usize = 3;
-/// Icons kept, for going back to a folder.
-const KEPT: usize = 1000;
+/// Bytes of icons kept, for going back to a folder: a thousand small ones or some hundred large ones.
+const KEPT: usize = 4 << 20;
 /// The largest icon, pixels each way, and the longest path, UTF-16 units: more is not a question of ours.
 const LARGEST: u32 = 256;
 const LONGEST: u32 = 32_768;
 
 /// Icons to find in a folder, those in sight first.
 pub(crate) struct Wanted {
+    /// Which of two folders side by side.
+    pub pane: usize,
     pub folder: PathBuf,
     /// Names, and when each was changed last.
     pub names: VecDeque<(OsString, i64)>,
@@ -148,12 +150,13 @@ impl Drop for Helper {
     }
 }
 
-/// Finds what is wanted until the window is gone. The folder asked for last comes first, and the others are given up:
-/// nobody sees them any more.
+/// Finds what is wanted until the window is gone. The folder asked for last comes first, and those shown before in the
+/// same pane are given up: nobody sees them any more.
 pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(PathBuf, OsString, i64, Option<Picture>)) {
     let mut helper: Option<Helper> = None;
     let mut strikes = 0;
     let mut known: HashMap<(PathBuf, i64, u32), Option<Picture>> = HashMap::new();
+    let mut kept = 0;
     let mut waiting: Vec<Wanted> = Vec::new();
     loop {
         if waiting.is_empty() {
@@ -172,9 +175,9 @@ pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(PathBuf, OsString, i6
             }
         }
         waiting.extend(orders.try_iter());
-        let Some(last) = waiting.last().map(|order| order.folder.clone()) else { continue };
-        waiting.retain(|order| order.folder == last);
+        give_up(&mut waiting);
         let Some(order) = waiting.last_mut() else { continue };
+        let last = order.folder.clone();
         let Some((name, modified)) = order.names.pop_front() else {
             waiting.pop();
             continue;
@@ -201,12 +204,22 @@ pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(PathBuf, OsString, i6
             }
             None => None,
         };
-        if known.len() >= KEPT {
+        // One without a picture takes some room too.
+        kept += picture.as_ref().map_or(0, |picture| picture.pixels().len()) + 256;
+        if kept > KEPT {
             known.clear();
+            kept = 0;
         }
         known.insert(key, picture.clone());
         tell(last, name, modified, picture);
     }
+}
+
+/// Leaves only what is wanted for the folder each pane shows now.
+fn give_up(waiting: &mut Vec<Wanted>) {
+    let shown = |pane| waiting.iter().rfind(|order| order.pane == pane).map(|order| order.folder.clone());
+    let shown = [shown(0), shown(1)];
+    waiting.retain(|order| shown[order.pane].as_ref() == Some(&order.folder));
 }
 
 fn start() -> io::Result<Helper> {
@@ -219,6 +232,15 @@ fn start() -> io::Result<Helper> {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn a_folder_left_is_given_up_and_the_one_beside_it_is_not() {
+        let wanted = |pane, folder: &str| Wanted { pane, folder: folder.into(), names: VecDeque::new(), side: 18 };
+        let mut waiting = vec![wanted(0, "a"), wanted(1, "b"), wanted(0, "a"), wanted(1, "c"), wanted(1, "c")];
+        give_up(&mut waiting);
+        let left: Vec<_> = waiting.iter().map(|order| order.folder.to_str().unwrap()).collect();
+        assert_eq!(left, ["a", "a", "c", "c"]);
+    }
 
     #[test]
     fn questions_and_answers_arrive_as_they_were_sent() {

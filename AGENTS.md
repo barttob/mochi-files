@@ -12,8 +12,8 @@ they are.
 
 **What works now:** one window for all folders, with tabs in the title strip or the sidebar that come back
 after a restart, each with one folder or two side by side. It reads folders off the interface thread, follows their changes in
-place, sorts, goes back, forward and up, goes to typed paths, finds names by typing, chooses several, scrolls smoothly, opens
-files, lists the user's folders and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen
+place, sorts, goes back, forward and up, goes to typed paths, shows rows or a grid as each folder remembers it,
+finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen
 readers what it shows, follows Mochi's look live, and follows `files.toml`. It changes no file. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
@@ -44,6 +44,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 - **The tab shown is the `State`**; the others wait in `State::tabs` with theirs, and nothing works for them.
 - **Of two folders side by side the one in use is the `State`**, and the other is in it (`State::other`). What a function does to the
   window and not to one folder has to reach both: see `each` in `logic/panes.rs`.
+- **A line may hold several entries.** Go from an index to a line and back through `across`, `at` and `lines_on` in `logic.rs`.
 - **Every read has a number.** An answer that is not the latest is dropped. A server that hangs holds up its own thread only.
 - **Rows shown are the old folder's until the first part of the new one is read**, so nothing flashes; `State::is_arriving` keeps
   them from being opened.
@@ -56,7 +57,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 | --- | --- |
 | `app/` | `mochi-files.exe`: arguments, the `render` and `icons-helper` roles, icon and manifest |
 | `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
-| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the file of tabs, the pipe that makes it one window |
+| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the files of tabs and views, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |
 | `window/` | `files-window`: `logic.rs` (state), `view.rs` (drawing and hits), `shell.rs` (the window), `frames.rs` (motion), `aloud.rs` (the window in words) |
 | `look/` | `mochi-look`: Mochi's theme, live |

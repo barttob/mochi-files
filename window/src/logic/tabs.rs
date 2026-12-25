@@ -3,8 +3,9 @@
 
 use std::path::PathBuf;
 
-use files_core::entry::Entry;
+use files_core::entry::{Entry, Order};
 use files_core::session::{self, Beside, Session};
+use files_core::views::{View, Views};
 use mochi_ui::edit::{Editor, Modifiers};
 
 use super::{Ask, State, Target, vk};
@@ -101,15 +102,16 @@ impl Tabs {
 
 impl State {
     /// The tabs of an earlier run, with the shown one still to be read; None when there were none.
-    pub fn of_session(session: Session) -> Option<Self> {
+    pub fn of_session(session: Session, mut views: Views) -> Option<Self> {
         let at = session.at.min(session.tabs.len().checked_sub(1)?);
         let (mut tabs, mut shown) = (Tabs::default(), None);
         for (i, tab) in session.tabs.into_iter().enumerate() {
             let mut state = Self::new(tab.folder);
-            state.order = tab.order;
+            state.recall(&mut views, tab.order);
             if let Some(beside) = tab.beside {
                 let mut other = Self::new(beside.folder);
-                (other.order, other.right) = (beside.order, !beside.left);
+                other.recall(&mut views, beside.order);
+                other.right = !beside.left;
                 (state.other, state.right) = (Some(Box::new(other)), beside.left);
             }
             tabs.next += 1;
@@ -126,7 +128,33 @@ impl State {
         let id = tabs.list[at].id;
         tabs.list.sort_by_key(|tab| !tab.pinned);
         tabs.at = tabs.list.iter().position(|tab| tab.id == id)?;
-        shown.map(|shown| Self { tabs, ..shown })
+        shown.map(|shown| Self { tabs, views, ..shown })
+    }
+
+    /// Is shown as `views` have it. A folder they do not know keeps `order`, and they know it from now on.
+    fn recall(&mut self, views: &mut Views, order: Order) {
+        if !views.has(self.here()) {
+            views.set(self.here(), View { order, ..View::default() });
+        }
+        self.show_as(views.of(self.here()));
+    }
+
+    fn show_as(&mut self, view: View) {
+        self.order = view.order;
+        if self.kind != view.kind {
+            // They have another size now.
+            self.icons.clear();
+        }
+        (self.kind, self.coming) = (view.kind, view.kind);
+        self.scroll_to(self.goal);
+    }
+
+    /// Showing `folder` as it was shown last; it is still to be read.
+    pub(super) fn begin(&self, folder: PathBuf) -> Self {
+        let view = self.views.of(&folder);
+        let mut state = Self::new(folder);
+        state.show_as(view);
+        state
     }
 
     pub fn session(&self) -> Session {
@@ -182,6 +210,10 @@ impl State {
         // The settings may have changed since this one was shown last. It is read in any case.
         let _ = self.set_config(last.config.clone());
         self.fit(last.room as f32);
+        // So may the way the folder is shown, in another tab.
+        let views = std::mem::take(&mut self.views);
+        self.each(|state| state.show_as(views.of(state.here())));
+        self.views = views;
         let from = std::mem::replace(&mut self.tabs.at, to);
         self.tabs.list[from].state = Some(Box::new(last));
         self.tabs.naming = None;
@@ -192,8 +224,7 @@ impl State {
 
     /// Opens `folder` in a tab beside this one, and turns to it when `show`.
     pub fn open_tab(&mut self, folder: PathBuf, show: bool) -> Option<Ask> {
-        let mut state = Self::new(folder);
-        state.order = self.order;
+        let state = self.begin(folder);
         let at = (self.tabs.at + 1 + self.tabs.beside).max(self.tabs.pinned()).min(self.tabs.count());
         self.tabs.add(at, None, false, state);
         self.tabs.beside += 1;
@@ -386,7 +417,8 @@ mod tests {
 
     use super::*;
     use crate::logic::Area;
-    use files_core::entry::{Column, Order};
+    use files_core::entry::Column;
+    use files_core::views::Kind;
     use files_services::Place;
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
@@ -553,16 +585,37 @@ mod tests {
     #[test]
     fn a_session_brings_back_everything_but_the_entries() {
         let mut s = state();
-        s.press(&Target::Column(Column::Size), 1, NONE);
         s.press_middle(&Target::Row(0));
         s.press_middle(&Target::Row(1));
         s.key(vk::TAB, BOTH);
+        s.press(&Target::Column(Column::Size), 1, NONE);
         s.key(vk::P, BOTH);
         let session = s.session();
-        let back = State::of_session(session.clone()).unwrap();
+        let back = State::of_session(session.clone(), Views::default()).unwrap();
         assert_eq!((back.session(), tabs(&back).as_str()), (session, "[b*] work a"));
         assert_eq!(back.order, Order { column: Column::Size, descending: false });
         assert!(back.is_arriving() && back.area == Area::List);
-        assert!(State::of_session(Session::default()).is_none());
+        assert!(State::of_session(Session::default(), Views::default()).is_none());
+    }
+
+    #[test]
+    fn a_folder_is_shown_in_its_own_way_in_every_tab() {
+        let mut s = state();
+        s.key(vk::TWO, BOTH);
+        s.press(&Target::Column(Column::Size), 1, NONE);
+        s.go(r"C:\work\a".into());
+        assert_eq!((s.kind(), s.order), (Kind::Grid, Order::default()), "rows of the last folder stay as they are");
+        s.listed(Ok(entries(&["x"])));
+        assert_eq!(s.kind(), Kind::Details);
+        s.open_tab(r"C:\work".into(), true);
+        assert_eq!((s.kind(), s.order.column), (Kind::Grid, Column::Size));
+        s.listed(Ok(entries(&["a", "b"])));
+        s.key(vk::SIX, BOTH);
+        s.key(vk::TAB, CTRL);
+        s.key(vk::BACKSPACE, NONE);
+        s.listed(Ok(entries(&["a", "b"])));
+        assert_eq!((s.kind(), s.order.column), (Kind::Details, Column::Size), "changed in the other tab");
+        let back = State::of_session(s.session(), s.views().clone()).unwrap();
+        assert_eq!((back.kind(), back.order.column), (Kind::Details, Column::Size));
     }
 }

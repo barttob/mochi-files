@@ -30,6 +30,7 @@ cargo run --release -- C:\Users
 | Ctrl+Enter, middle click | open a folder in a tab of its own |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | a new tab, close this one, bring back the last one closed |
 | Ctrl+N | another window on this folder; its tabs are not kept |
+| Ctrl+Shift+2, Ctrl+Shift+6, a button after the path | a grid of large icons, rows with columns. Each folder keeps its own |
 | Ctrl+Shift+S, the button after the path | two folders side by side, or one again |
 | F6 | the other of the two |
 | Ctrl+Tab, Ctrl+Shift+Tab | the next tab, the one before |

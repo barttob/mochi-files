@@ -15,3 +15,4 @@ and hold here too unless one here says otherwise.
 | [0007](0007-tabs.md) | The tab shown is the state itself; the others wait with theirs | Accepted |
 | [0008](0008-one-window.md) | The first window answers on a pipe, and later starts hand it their folder | Accepted |
 | [0009](0009-two-folders.md) | Of two folders side by side, the one in use is the state itself | Accepted |
+| [0010](0010-views.md) | A grid is rows with several entries in each; what differs from the usual view is remembered | Accepted |

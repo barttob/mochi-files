@@ -15,6 +15,7 @@ use files_core::config::Config;
 use files_core::entry::{Column, Counted, Entry, Order, starting_with};
 use files_core::history::{History, Step};
 use files_core::typed;
+use files_core::views::{Kind, View, Views};
 use files_services::{Count, Found, Place};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
@@ -29,8 +30,11 @@ const DRAG: f32 = 4.0;
 const GLIDE: f64 = 0.05;
 /// The most folders offered to go on a typed path with.
 const OFFERS: usize = 6;
-/// Icons kept for the folder shown.
+/// Icons kept for the folder shown, in rows and in a grid, where they are larger.
 const ICONS: usize = 2000;
+const TILE_ICONS: usize = 300;
+/// How wide a tile of the grid is at least, and how high, DIPs.
+pub const TILE: (f32, f32) = (112.0, 112.0);
 
 mod vk {
     pub const BACKSPACE: u16 = 0x08;
@@ -45,6 +49,8 @@ mod vk {
     pub const UP: u16 = 0x26;
     pub const RIGHT: u16 = 0x27;
     pub const DOWN: u16 = 0x28;
+    pub const TWO: u16 = 0x32;
+    pub const SIX: u16 = 0x36;
     pub const A: u16 = 0x41;
     pub const D: u16 = 0x44;
     pub const I: u16 = 0x49;
@@ -94,6 +100,8 @@ pub enum Target {
     /// Pins the tab shown, or no longer.
     Pin,
     NewTab,
+    /// Shows the folder as a grid, or as rows again.
+    Kind,
     /// Shows two folders side by side.
     Split,
     /// Closes the one of two folders this is in.
@@ -237,7 +245,14 @@ pub struct State {
     /// Whether the window has room for two.
     pub wide: bool,
     history: History,
+    /// How each folder is shown; empty in tabs that wait and in the other pane.
+    views: Views,
     pub order: Order,
+    /// How the entries are shown, and how those of the folder being read will be.
+    kind: Kind,
+    coming: Kind,
+    /// How wide the list is, DIPs.
+    width: f32,
     pub entries: Vec<Entry>,
     /// Why there is nothing to show.
     pub problem: Option<String>,
@@ -290,7 +305,11 @@ impl State {
             right: false,
             wide: true,
             history: History::new(folder),
+            views: Views::default(),
             order: Order::default(),
+            kind: Kind::default(),
+            coming: Kind::default(),
+            width: 1.0,
             entries: Vec::new(),
             problem: None,
             notice: None,
@@ -375,6 +394,8 @@ impl State {
         if let Some(other) = &mut self.other {
             other.forget_counts();
         }
+        let view = self.views.of(self.here());
+        (self.order, self.coming) = (view.order, view.kind);
         self.arriving = true;
         self.partial = false;
         self.typing = None;
@@ -425,6 +446,7 @@ impl State {
             self.cursor = None;
             self.anchor = None;
             self.icons.clear();
+            self.kind = self.coming;
         } else {
             let marked = |entry: &&Entry| entry.chosen || entry.kept || entry.counted != Counted::No;
             let marked: HashMap<&OsStr, &Entry> =
@@ -464,7 +486,7 @@ impl State {
     pub fn changed(&mut self, changes: Vec<Change>) {
         let mark = |index: Option<usize>| index.map(Mark::on_entry);
         // At the very top, what is new there is to be seen.
-        let first = (self.goal / self.row()) as usize;
+        let first = self.first();
         let marks = [mark(self.cursor), mark(self.anchor), (self.goal > 0.0).then(|| Mark::at_place(first))];
         let mut kept: Vec<Mark> = marks.into_iter().flatten().collect();
         apply(&mut self.entries, changes, self.order, &mut kept);
@@ -472,7 +494,8 @@ impl State {
         let mut kept = kept.into_iter();
         let [cursor, anchor, top] = marks.map(|mark| mark.and_then(|_| Some(kept.next()?.index.min(last?))));
         (self.cursor, self.anchor) = (cursor, anchor);
-        let moved = (top.unwrap_or(first) as f64 - first as f64) * self.row();
+        let line = |index: usize| (index / self.across()) as f64;
+        let moved = (line(top.unwrap_or(first)) - line(first)) * self.row();
         self.goal += moved;
         self.scroll += moved;
         self.settle();
@@ -502,7 +525,8 @@ impl State {
         if self.arriving {
             return Vec::new();
         }
-        if self.icons.len() > ICONS {
+        let most = if self.kind == Kind::Grid { TILE_ICONS.max(2 * self.in_view().len()) } else { ICONS };
+        if self.icons.len() > most {
             self.icons.clear();
         }
         let mut out = Vec::new();
@@ -528,7 +552,11 @@ impl State {
             return;
         }
         if let Some(icon) = self.icons.get_mut(name).filter(|icon| icon.modified == modified) {
-            icon.picture = picture;
+            // The same folder beside this one may be asking for small ones.
+            let smaller = picture.as_ref().zip(icon.picture.as_ref()).is_some_and(|(new, old)| new.side() < old.side());
+            if !smaller {
+                icon.picture = picture;
+            }
         }
     }
 
@@ -639,6 +667,7 @@ impl State {
     /// The pointer moved to `at` with the button down. False when that changes nothing.
     pub fn drag(&mut self, at: Spot) -> bool {
         let row = self.row();
+        let from = self.hold.map(|hold| self.at(hold.from));
         let Some(hold) = &mut self.hold else { return false };
         hold.to = at;
         if !hold.framing {
@@ -649,12 +678,12 @@ impl State {
             hold.framing = true;
             let add = hold.add;
             self.entries.iter_mut().for_each(|entry| entry.kept = add && entry.chosen);
-            self.anchor = Some(hold.from.1 as usize).filter(|&from| from < self.entries.len());
+            self.anchor = from.filter(|&from| from < self.entries.len());
         }
         self.choose_framed();
         self.tally();
         if let Some(last) = self.entries.len().checked_sub(1) {
-            self.cursor = Some((at.1.max(0.0) as usize).min(last));
+            self.cursor = Some(self.at(at).min(last));
         }
         true
     }
@@ -665,10 +694,16 @@ impl State {
     }
 
     fn choose_framed(&mut self) {
-        let Some(((_, from), (_, to))) = self.frame() else { return };
-        let taken = from.min(to).floor() as usize..from.max(to).ceil() as usize;
+        let Some(((x1, from), (x2, to))) = self.frame() else { return };
+        let lines = from.min(to).floor() as usize..from.max(to).ceil() as usize;
+        let (across, tile) = (self.across(), self.width / self.across() as f32);
+        // Rows are taken in as wide as they are, tiles where the frame touches them.
+        let columns = match self.kind {
+            Kind::Details => 0..1,
+            Kind::Grid => (x1.min(x2) / tile).floor() as usize..(x1.max(x2) / tile).ceil() as usize,
+        };
         for (i, entry) in self.entries.iter_mut().enumerate() {
-            entry.chosen = entry.kept || taken.contains(&i);
+            entry.chosen = entry.kept || (lines.contains(&(i / across)) && columns.contains(&(i % across)));
         }
     }
 
@@ -690,6 +725,7 @@ impl State {
             other.set_config(config.clone());
         }
         let reads = config.view.hidden != self.config.view.hidden;
+        // Views that are not remembered any more still hold until the window closes.
         let first = self.goal / self.row();
         self.config = config;
         self.scroll_to(first * self.row());
@@ -704,14 +740,88 @@ impl State {
         });
     }
 
-    /// The height of a row, DIPs.
+    /// Takes how wide the list is, DIPs. What is at its top stays there.
+    pub fn widen(&mut self, width: f32) {
+        self.each(|state| {
+            let (top, across) = (state.first(), state.across());
+            state.width = width.max(1.0);
+            if state.across() != across {
+                state.scroll_to((top / state.across()) as f64 * state.row());
+            }
+        });
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// How folders are shown that have a way of their own.
+    pub fn views(&self) -> &Views {
+        &self.views
+    }
+
+    /// Shows the folder as `kind` from now on. What is at the top stays there, and the cursor stays in sight.
+    fn set_kind(&mut self, kind: Kind) {
+        self.coming = kind;
+        self.remember();
+        if self.arriving || self.kind == kind {
+            return;
+        }
+        let bring = self.cursor.is_some_and(|cursor| self.in_sight(cursor));
+        let top = self.first();
+        self.let_go();
+        self.kind = kind;
+        self.icons.clear();
+        self.scroll_to((top / self.across()) as f64 * self.row());
+        if bring {
+            self.reveal();
+        }
+    }
+
+    fn remember(&mut self) {
+        let view = View { kind: self.coming, order: self.order };
+        self.views.set(self.history.here(), view);
+    }
+
+    /// How many entries are beside one another.
+    pub fn across(&self) -> usize {
+        match self.kind {
+            Kind::Details => 1,
+            Kind::Grid => ((self.width / TILE.0) as usize).max(1),
+        }
+    }
+
+    /// The first entry of the line at the top, or partly above it.
+    fn first(&self) -> usize {
+        (self.goal / self.row()) as usize * self.across()
+    }
+
+    /// The index at a spot, which may be past the last entry.
+    fn at(&self, (x, line): Spot) -> usize {
+        let across = self.across();
+        let column = (x / self.width * across as f32) as usize;
+        line.max(0.0) as usize * across + column.min(across - 1)
+    }
+
+    /// The index as many lines from `index` as `lines` says, or in the first or last line, as far along it.
+    fn lines_on(&self, index: usize, lines: isize) -> usize {
+        let across = self.across();
+        let last = self.entries.len().saturating_sub(1);
+        let line = (index / across).saturating_add_signed(lines).min(last / across);
+        (line * across + index % across).min(last)
+    }
+
+    /// The height of a row, or of a line of tiles, DIPs.
     pub fn row(&self) -> f64 {
-        f64::from(*self.config.view.row_height.get_ref())
+        match self.kind {
+            Kind::Details => f64::from(*self.config.view.row_height.get_ref()),
+            Kind::Grid => f64::from(TILE.1),
+        }
     }
 
     /// How far the list can be scrolled.
     pub fn end(&self) -> f64 {
-        (self.entries.len() as f64 * self.row() - self.room).max(0.0)
+        (self.entries.len().div_ceil(self.across()) as f64 * self.row() - self.room).max(0.0)
     }
 
     /// Scrolls to `at` at once.
@@ -751,14 +861,14 @@ impl State {
 
     /// The entries of which at least a part is in sight.
     pub fn in_view(&self) -> Range<usize> {
-        let first = (self.scroll / self.row()) as usize;
-        let last = ((self.scroll + self.room) / self.row()).ceil() as usize;
+        let first = (self.scroll / self.row()) as usize * self.across();
+        let last = ((self.scroll + self.room) / self.row()).ceil() as usize * self.across();
         first.min(self.entries.len())..last.min(self.entries.len())
     }
 
     /// Whether the whole row is in sight, or will be after the glide.
     fn in_sight(&self, index: usize) -> bool {
-        let top = index as f64 * self.row() - self.goal;
+        let top = (index / self.across()) as f64 * self.row() - self.goal;
         top > -0.5 && top + self.row() < self.room + 0.5
     }
 
@@ -885,7 +995,7 @@ impl State {
 
     /// Scrolls no more than it takes for the row at `index` to be in sight.
     pub fn show_row(&mut self, index: usize) {
-        let top = index as f64 * self.row();
+        let top = (index / self.across()) as f64 * self.row();
         self.scroll_to(self.goal.clamp((top + self.row() - self.room).min(top), top));
     }
 
@@ -952,6 +1062,10 @@ impl State {
                 None
             }
             _ if clicks > 1 && !matches!(target, Target::Step(_) | Target::Column(_)) => None,
+            Target::Kind => {
+                self.set_kind(if self.coming == Kind::Grid { Kind::Details } else { Kind::Grid });
+                None
+            }
             Target::Split => self.split(),
             Target::ClosePane => self.close_pane(),
             Target::Step(step) => self.step(*step),
@@ -962,6 +1076,7 @@ impl State {
             }
             Target::Column(column) => {
                 self.order = self.order.clicked(*column);
+                self.remember();
                 self.bring = true;
                 Some(self.refresh())
             }
@@ -1002,6 +1117,11 @@ impl State {
                 }
                 return None;
             }
+            // As in Explorer.
+            (vk::TWO | vk::SIX, _) if held.ctrl && held.shift => {
+                self.set_kind(if key == vk::TWO { Kind::Grid } else { Kind::Details });
+                return None;
+            }
             (vk::I, _) if held.ctrl => return self.count(),
             (vk::A, _) if held.ctrl => {
                 self.area = Area::List;
@@ -1025,16 +1145,19 @@ impl State {
                 }
             }
             Area::List => {
-                let page = ((self.room / self.row()) as usize).saturating_sub(1).max(1);
+                let page = ((self.room / self.row()) as isize - 1).max(1);
                 match (key, self.cursor) {
                     (vk::ENTER, Some(cursor)) if held.ctrl => return self.open_beside(cursor),
                     (vk::ENTER, Some(cursor)) => return self.open(cursor),
                     (vk::HOME, _) | (vk::UP | vk::DOWN | vk::PAGE_UP | vk::PAGE_DOWN, None) => self.put(0, held),
                     (vk::END, _) => self.put(usize::MAX, held),
-                    (vk::UP, Some(cursor)) => self.put(cursor.saturating_sub(1), held),
-                    (vk::DOWN, Some(cursor)) => self.put(cursor + 1, held),
-                    (vk::PAGE_UP, Some(cursor)) => self.put(cursor.saturating_sub(page), held),
-                    (vk::PAGE_DOWN, Some(cursor)) => self.put(cursor + page, held),
+                    (vk::UP, Some(cursor)) => self.put(self.lines_on(cursor, -1), held),
+                    (vk::DOWN, Some(cursor)) => self.put(self.lines_on(cursor, 1), held),
+                    (vk::PAGE_UP, Some(cursor)) => self.put(self.lines_on(cursor, -page), held),
+                    (vk::PAGE_DOWN, Some(cursor)) => self.put(self.lines_on(cursor, page), held),
+                    (vk::LEFT | vk::RIGHT, None) if self.kind == Kind::Grid => self.put(0, held),
+                    (vk::LEFT, Some(cursor)) if self.kind == Kind::Grid => self.put(cursor.saturating_sub(1), held),
+                    (vk::RIGHT, Some(cursor)) if self.kind == Kind::Grid => self.put(cursor + 1, held),
                     _ => {}
                 }
             }
@@ -1372,6 +1495,72 @@ mod tests {
         assert_eq!(s.key(vk::HOME, NONE), None);
         assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Read), "opens at once");
         assert_eq!(s.here(), Path::new(r"C:\b"));
+    }
+
+    #[test]
+    fn arrows_go_through_the_grid_as_it_looks() {
+        let names: Vec<String> = (10..21).map(|i| format!("{i}")).collect();
+        let mut s = state(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        // Four beside one another, and three in the last line.
+        s.widen(4.5 * TILE.0);
+        s.fit(2.0 * TILE.1);
+        s.key(vk::TWO, Modifiers { shift: true, ..CTRL });
+        let steps = [
+            (vk::RIGHT, "10"),
+            (vk::RIGHT, "11"),
+            (vk::DOWN, "15"),
+            (vk::DOWN, "19"),
+            (vk::DOWN, "19"),
+            (vk::UP, "15"),
+            (vk::LEFT, "14"),
+            (vk::LEFT, "13"),
+            (vk::UP, "13"),
+            (vk::PAGE_DOWN, "17"),
+            (vk::DOWN, "20"),
+            (vk::RIGHT, "20"),
+            (vk::HOME, "10"),
+            (vk::LEFT, "10"),
+        ];
+        for (i, (key, expected)) in steps.into_iter().enumerate() {
+            s.key(key, NONE);
+            assert_eq!(name(&s), expected, "step {i}");
+        }
+        assert_eq!((s.end(), s.in_view()), (f64::from(TILE.1), 0..8));
+        s.key(vk::RIGHT, SHIFT);
+        s.key(vk::DOWN, SHIFT);
+        assert_eq!(chosen(&s), "10 11 12 13 14 15", "a range is as they are read");
+    }
+
+    #[test]
+    fn a_frame_takes_the_tiles_it_touches() {
+        let mut s = state(&["0", "1", "2", "3", "4", "5", "6"]);
+        s.widen(3.0 * TILE.0);
+        s.fit(1000.0);
+        s.press(&Target::Kind, 1, NONE);
+        s.hold((TILE.0 * 1.5, 0.5), NONE);
+        s.drag((TILE.0 * 2.5, 1.5));
+        assert_eq!((chosen(&s).as_str(), name(&s)), ("1 2 4 5", "5"));
+        s.drag((TILE.0 * 0.5, 0.6));
+        assert_eq!((chosen(&s).as_str(), name(&s)), ("0 1", "0"));
+    }
+
+    #[test]
+    fn what_is_at_the_top_stays_there_in_another_view_and_width() {
+        let names: Vec<String> = (100..400).map(|i| format!("{i}")).collect();
+        let mut s = state(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        s.widen(5.0 * TILE.0);
+        s.scroll_to(100.0 * ROW);
+        s.press(&Target::Kind, 1, NONE);
+        assert_eq!((s.across(), s.in_view().start), (5, 100));
+        s.widen(4.0 * TILE.0);
+        assert_eq!((s.across(), s.in_view().start), (4, 100));
+        // Five new ones above push it on by one line.
+        let new = |i: usize| Change::Is(Entry::new(format!("0{i}").into(), true, 0, 0, false));
+        s.changed((0..5).map(new).collect());
+        assert!(s.entries[s.in_view()].iter().any(|entry| entry.name == "200"));
+        s.press(&Target::Kind, 1, NONE);
+        assert_eq!(s.across(), 1);
+        assert!(s.entries[s.in_view().start].name.as_str() >= "195");
     }
 
     #[test]

@@ -17,3 +17,4 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-25 | tabs | `C:\Windows` | 18.1 MB | 0.003 % | 1.50 MB | 185 ms |
 | 2026-12-25 | one window, tabs in the sidebar | `C:\Windows` | 17.0 MB | 0.000 % | 1.52 MB | 178 ms |
 | 2026-12-25 | two folders side by side | `C:\Windows` | 16.8 MB | 0.000 % | 1.53 MB | 185 ms |
+| 2026-12-25 | grid, a view for each folder | `C:\Windows` | 16.7 MB | 0.000 % | 1.55 MB | 199 ms, 167 ms (median of 20) on a calmer PC, the same as before it |

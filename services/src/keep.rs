@@ -1,4 +1,5 @@
-//! The file that brings the tabs back. Written on a thread, a moment after the last change and whole or not at all.
+//! The files that bring the tabs back and each folder's view. Written on a thread, a moment after the last change and
+//! whole or not at all.
 
 use std::fs;
 use std::io::{self, Write};
@@ -9,6 +10,7 @@ use std::time::Duration;
 
 use files_core::config::Config;
 use files_core::session::Session;
+use files_core::views::Views;
 
 /// Changes closer together than this are written once.
 const SETTLE: Duration = Duration::from_secs(1);
@@ -17,49 +19,64 @@ const SETTLE: Duration = Duration::from_secs(1);
 ///
 /// A file that holds something else is put aside, so that nothing of the user's is written over.
 pub fn load(file: &Path, settings: Option<&Path>) -> Session {
+    load_if(file, settings, |config| config.tabs.restore, Session::read)
+}
+
+/// The same for how folders are shown.
+pub fn load_views(file: &Path, settings: Option<&Path>) -> Views {
+    load_if(file, settings, |config| config.view.remember, Views::read)
+}
+
+fn load_if<T: Default>(
+    file: &Path,
+    settings: Option<&Path>,
+    wanted: fn(&Config) -> bool,
+    read: fn(&str) -> Option<T>,
+) -> T {
     let text = settings.and_then(|settings| fs::read_to_string(settings).ok()).unwrap_or_default();
     // A mistake in the settings is shown by the window; until then the defaults apply.
-    if Config::parse(&text).is_ok_and(|config| !config.tabs.restore) {
-        return Session::default();
+    if Config::parse(&text).is_ok_and(|config| !wanted(&config)) {
+        return T::default();
     }
-    let session = match fs::read(file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Session::default(),
-        read => read.ok().and_then(|bytes| Session::read(&String::from_utf8(bytes).ok()?)),
+    let kept = match fs::read(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return T::default(),
+        bytes => bytes.ok().and_then(|bytes| read(&String::from_utf8(bytes).ok()?)),
     };
-    session.unwrap_or_else(|| {
+    kept.unwrap_or_else(|| {
         let _ = fs::rename(file, file.with_extension("unreadable"));
-        Session::default()
+        T::default()
     })
 }
 
-/// Keeps the file as the window has its tabs. Dropping it writes what is still to be written.
-pub struct Keep {
+/// Keeps a file as the window has its tabs or views. Dropping it writes what is still to be written.
+pub struct Keep<T> {
     tell: Option<Sender<Option<String>>>,
     thread: Option<JoinHandle<()>>,
-    last: Option<Option<Session>>,
+    write: fn(&T) -> String,
+    last: Option<Option<T>>,
 }
 
-impl Keep {
-    pub fn start(file: PathBuf) -> Self {
+impl<T: Clone + PartialEq> Keep<T> {
+    pub fn start(file: PathBuf, write: fn(&T) -> String) -> Self {
         let (tell, sessions) = channel();
         let work = move || run(&file, &sessions);
         let thread = std::thread::Builder::new().name("files-keep".into()).spawn(work).ok();
-        Self { tell: Some(tell), thread, last: None }
+        Self { tell: Some(tell), thread, write, last: None }
     }
 
-    /// The tabs are these now; None when they are not to be kept.
-    pub fn set(&mut self, session: Option<Session>) {
-        if self.last.as_ref() == Some(&session) {
+    /// They are these now; None when they are not to be kept.
+    pub fn set(&mut self, now: Option<&T>) {
+        if self.last.as_ref().is_some_and(|last| last.as_ref() == now) {
             return;
         }
         if let Some(tell) = &self.tell {
-            let _ = tell.send(session.as_ref().map(Session::write));
+            let _ = tell.send(now.map(self.write));
         }
-        self.last = Some(session);
+        self.last = Some(now.cloned());
     }
 }
 
-impl Drop for Keep {
+impl<T> Drop for Keep<T> {
     fn drop(&mut self) {
         self.tell = None;
         if let Some(thread) = self.thread.take() {
@@ -102,10 +119,10 @@ mod tests {
         let (file, settings) = (at.join(r"state\tabs.txt"), at.join("files.toml"));
         let mut session = Session::default();
         assert_eq!(load(&file, None), session);
-        let mut keep = Keep::start(file.clone());
+        let mut keep = Keep::start(file.clone(), Session::write);
         for folder in [r"C:\", r"D:\"] {
             session.show(folder.into());
-            keep.set(Some(session.clone()));
+            keep.set(Some(&session));
         }
         drop(keep);
         assert_eq!(load(&file, Some(&settings)), session, "the last ones, written before it ended");
@@ -113,7 +130,7 @@ mod tests {
 
         fs::write(&settings, "[tabs]\nrestore = false").unwrap();
         assert_eq!(load(&file, Some(&settings)), Session::default());
-        let mut keep = Keep::start(file.clone());
+        let mut keep = Keep::start(file.clone(), Session::write);
         keep.set(None);
         drop(keep);
         assert!(!file.exists());

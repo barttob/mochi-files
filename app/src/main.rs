@@ -35,8 +35,12 @@ fn main() -> ExitCode {
                 }
             };
             // Only the first window keeps its tabs: two would write over each other's.
-            let tabs = config.as_ref().map(|config| config.with_extension("tabs.txt")).or_else(tabs);
-            let tabs = tabs.filter(|_| post.is_some());
+            let file = |name: &str| match &config {
+                Some(config) => Some(config.with_extension(name)),
+                None => kept(name),
+            };
+            let tabs = file("tabs.txt").filter(|_| post.is_some());
+            let views_file = file("views.txt").filter(|_| !alone);
             let mut again = vec!["--new-window".into()];
             if let Some(config) = &config {
                 again.extend(["--config".into(), config.into()]);
@@ -47,7 +51,19 @@ fn main() -> ExitCode {
                 let folder = folder.or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
                 session.show(folder.unwrap_or_else(|| r"C:\".into()));
             }
-            let options = files_window::Options { session, tabs, post, new_window, again, settings, exit_after_ms };
+            let views = views_file.as_ref().map(|views| keep::load_views(views, settings.as_deref()));
+            let (views, views_file) = (views.unwrap_or_default(), views_file.filter(|_| post.is_some()));
+            let options = files_window::Options {
+                session,
+                tabs,
+                views,
+                views_file,
+                post,
+                new_window,
+                again,
+                settings,
+                exit_after_ms,
+            };
             files_window::run(options).map_err(|e| e.to_string())
         }
         Role::Render(options) => render::run(&options),
@@ -66,9 +82,9 @@ fn main() -> ExitCode {
     }
 }
 
-/// Where the tabs are kept.
-fn tabs() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"MochiFiles\tabs.txt"))
+/// Where the tabs and views are kept.
+fn kept(name: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("MochiFiles").join(name))
 }
 
 /// files.toml in %APPDATA%\MochiFiles, written with every option switched off when there is none.

@@ -70,7 +70,8 @@ reports and the privacy page are there.
 - [x] One window for folders opened from elsewhere, through a pipe of its own; a new window when asked
     - [ ] It comes to the front when started by hand, and with a window that runs as administrator
 - [x] Tabs come back after a restart. This is the first thing stored: `docs/privacy.md` in the same change
-- [ ] Views: details, grid, columns. Each folder remembers its own
+- [x] Views: details and grid. Each folder remembers its own, and its order
+- [ ] A view in columns, a folder beside the one that holds it
 - [ ] Columns of the list: which, in what order, how wide
 - [ ] Favourites in the sidebar: drag a folder there, move, name, remove
 - [ ] The window remembers its place on each set of screens

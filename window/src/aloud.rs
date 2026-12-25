@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use files_core::entry::{Column, Counted, Entry};
 use files_core::history::Step;
 use files_core::sizes;
+use files_core::views::Kind;
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
@@ -41,6 +42,7 @@ enum Subject {
     Row(PathBuf, OsString),
     Footer,
     Count,
+    Kind,
     Split,
     ClosePane,
     /// One of two folders side by side.
@@ -127,7 +129,9 @@ impl Draft<'_> {
                 }
             }
         }
+        let kind = if state.kind() == Kind::Grid { "Show as rows" } else { "Show as a grid" };
         for (target, subject, name) in [
+            (Target::Kind, Subject::Kind, kind),
             (Target::Split, Subject::Split, "Two folders side by side"),
             (Target::ClosePane, Subject::ClosePane, "Close this folder"),
         ] {
@@ -356,6 +360,7 @@ impl Aloud {
             Subject::Crumb(path) => Target::Crumb(path.clone()),
             Subject::Column(column) => Target::Column(*column),
             Subject::Count => Target::Count,
+            Subject::Kind => Target::Kind,
             Subject::Split => Target::Split,
             Subject::ClosePane => Target::ClosePane,
             Subject::Window
@@ -442,7 +447,9 @@ mod tests {
         let (width, height) = (1080.0, 700.0);
         state.fit(view::strip(width, height).h);
         let date = view::sample_date;
-        let frame = Frame { width, height, scale: 2.0, maximised: false, active, hover: None, caption: None, date };
+        let letters = Default::default();
+        let (hover, caption) = (None, None);
+        let frame = Frame { width, height, scale: 2.0, maximised: false, active, hover, caption, date, letters };
         let look = view::look(state, &frame, &Theme::default(), &Fixed);
         aloud.scene(state, &look, &frame)
     }

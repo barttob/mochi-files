@@ -198,8 +198,8 @@ impl Desk {
     }
 
     /// Asks for the icons, `side` pixels each way, of the files with these names and dates in `folder`:
-    /// `News::Icon` for each. The last ones asked for come first.
-    pub fn find_icons(&mut self, folder: PathBuf, names: Vec<(OsString, i64)>, side: u32) {
+    /// `News::Icon` for each. The last ones asked for come first, and those of a folder the pane 0 or 1 has left never.
+    pub fn find_icons(&mut self, pane: usize, folder: PathBuf, names: Vec<(OsString, i64)>, side: u32) {
         let orders = self.icons.take().unwrap_or_else(|| {
             let (tx, orders) = channel();
             self.work("files-icons", move |tell| {
@@ -210,7 +210,7 @@ impl Desk {
             tx
         });
         // Without the thread there are the icons by kind.
-        let _ = orders.send(icons::Wanted { folder, names: names.into(), side });
+        let _ = orders.send(icons::Wanted { pane, folder, names: names.into(), side });
         self.icons = Some(orders);
     }
 

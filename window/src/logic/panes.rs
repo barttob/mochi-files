@@ -35,6 +35,7 @@ impl State {
     pub(super) fn take_window(&mut self, last: &mut Self) {
         self.tabs = std::mem::take(&mut last.tabs);
         self.places = std::mem::take(&mut last.places);
+        self.views = std::mem::take(&mut last.views);
         self.place = last.place;
         self.wide = last.wide;
         self.set_glides(last.glides);
@@ -67,8 +68,8 @@ impl State {
             self.notice = Some("The window is too narrow for two folders side by side".into());
             return None;
         }
-        let mut new = Self::new(self.here().to_path_buf());
-        (new.order, new.right) = (self.order, true);
+        let mut new = self.begin(self.here().to_path_buf());
+        new.right = true;
         new.set_config(self.config.clone());
         new.fit(self.room as f32);
         self.other = Some(Box::new(new));
@@ -255,7 +256,7 @@ mod tests {
     fn both_come_back_with_the_tab_and_after_a_restart() {
         let mut s = two();
         let session = s.session();
-        let back = State::of_session(session.clone()).unwrap();
+        let back = State::of_session(session.clone(), Default::default()).unwrap();
         assert_eq!((back.session(), back.is_right()), (session, true));
         assert_eq!(back.other().unwrap().here(), Path::new(r"C:\work"));
 

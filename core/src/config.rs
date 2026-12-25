@@ -36,11 +36,13 @@ pub struct View {
     pub hidden: bool,
     /// How tall a row is, DIPs.
     pub row_height: Spanned<f32>,
+    /// Folders are shown the next time as they were shown last.
+    pub remember: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { hidden: false, row_height: Spanned::new(0..0, 32.0) }
+        Self { hidden: false, row_height: Spanned::new(0..0, 32.0), remember: true }
     }
 }
 
@@ -67,6 +69,7 @@ pub const TEMPLATE: &str = "\
 # [view]
 # hidden = false                # show hidden files and folders
 # row_height = 32               # 24 to 64 DIPs
+# remember = true               # each folder's own view and order, also after a restart
 
 # [tabs]
 # restore = true                # open the tabs of the last window again
@@ -92,10 +95,12 @@ mod tests {
             .replace("# [", "[")
             .replace("# hidden", "hidden")
             .replace("# row", "row")
+            .replace("# remember", "remember")
             .replace("# restore", "restore")
             .replace("# sidebar", "sidebar");
         let (written, default) = (Config::parse(&on).unwrap(), Config::default());
         assert_eq!((written.view.hidden, &written.tabs), (default.view.hidden, &default.tabs));
+        assert_eq!(written.view.remember, default.view.remember);
         assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());
         assert_eq!(Config::parse(TEMPLATE).unwrap(), default);
     }

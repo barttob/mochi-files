@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use files_core::session::Session;
+use files_core::views::Views;
 use files_services::hand::Post;
 use files_services::keep::Keep;
 use files_services::{Desk, News};
@@ -30,7 +31,7 @@ use mochi_windows::{composition, monitors, process};
 use crate::aloud::Aloud;
 use crate::frames::Frames;
 use crate::logic::{Ask, Spot, State, Target};
-use crate::view::{self, Frame, Look};
+use crate::view::{self, Frame, Letters, Look};
 
 /// The window's size on its first start and the least it may have, DIPs.
 const SIZE: (f32, f32) = (1080.0, 700.0);
@@ -48,6 +49,9 @@ pub struct Options {
     pub session: Session,
     /// Where the tabs are kept for the next time, if at all.
     pub tabs: Option<PathBuf>,
+    /// How folders are shown, and where that is kept, if at all.
+    pub views: Views,
+    pub views_file: Option<PathBuf>,
     /// Folders opened from elsewhere come here, when this is the window for them.
     pub post: Option<Post>,
     /// Opened beside another.
@@ -70,11 +74,13 @@ struct Files {
     /// How far past the rows in sight a frame is dragged, DIPs, which scrolls them.
     beyond: f32,
     frames: Frames,
+    letters: Rc<Letters>,
     caption: Option<CaptionButton>,
     active: bool,
     /// The last tab was closed.
     closing: bool,
-    keep: Option<Keep>,
+    keep: Option<Keep<Session>>,
+    keep_views: Option<Keep<Views>>,
     /// Dropped after `keep`: whoever is the first window next reads what that has written.
     post: Option<Post>,
     again: Vec<OsString>,
@@ -158,17 +164,19 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     };
     let reader = Reader::start(window.id().raw(), first, wish);
     let mut files = Files {
-        state: State::of_session(options.session).unwrap_or_else(|| State::new(r"C:\".into())),
+        state: State::of_session(options.session, options.views).unwrap_or_else(|| State::new(r"C:\".into())),
         theme,
         look: Look::default(),
         hover: None,
         pointer: None,
         beyond: 0.0,
         frames: Frames::new(waker),
+        letters: Rc::default(),
         caption: None,
         active: true,
         closing: false,
-        keep: options.tabs.map(Keep::start),
+        keep: options.tabs.map(|file| Keep::start(file, Session::write)),
+        keep_views: options.views_file.map(|file| Keep::start(file, Views::write)),
         post: options.post,
         again: options.again,
         strip: Strip::start(window.id().raw()),
@@ -269,12 +277,13 @@ impl Files {
 
     /// Has the icons found that are in sight and not known yet.
     fn find_icons(&mut self) {
-        let side = (view::ICON * self.scale()).round() as u32;
+        let scale = self.scale();
         for right in [false, true] {
             let Some(state) = self.state.pane(right) else { continue };
             let names = state.icons_to_find();
             if !names.is_empty() {
-                self.desk.find_icons(state.here().to_path_buf(), names, side);
+                let side = (view::icon(state.kind()) * scale).round() as u32;
+                self.desk.find_icons(usize::from(right), state.here().to_path_buf(), names, side);
             }
         }
     }
@@ -383,6 +392,7 @@ impl Files {
             hover: self.hover.clone(),
             caption: self.caption,
             date: dates::words,
+            letters: self.letters.clone(),
         }
     }
 
@@ -395,6 +405,7 @@ impl Files {
         if let Some(room) = view::tab_room(&self.state, self.size()) {
             self.state.tabs.fit(room);
         }
+        self.state.widen(view::list_width(&self.state, self.size()));
         let scale = self.scale();
         let (w, h) = self.window.client_size();
         let (w, h) = (w.max(1) as u32, h.max(1) as u32);
@@ -543,12 +554,17 @@ impl Files {
             self.paint();
         }
         self.desk.discard(self.state.spent());
-        // Moving the pointer changes no tab, and is what comes most.
-        if !matches!(event, WindowEvent::MouseMove { .. })
-            && let Some(keep) = &mut self.keep
-        {
-            // Closing the last tab closes the window, which has it again next time.
-            keep.set(self.state.config.tabs.restore.then(|| self.state.session()));
+        // Moving the pointer changes nothing that is kept, and is what comes most.
+        if !matches!(event, WindowEvent::MouseMove { .. }) {
+            let config = &self.state.config;
+            if let Some(keep) = &mut self.keep {
+                // Closing the last tab closes the window, which has it again next time.
+                keep.set(config.tabs.restore.then(|| self.state.session()).as_ref());
+            }
+            if let Some(keep) = &mut self.keep_views {
+                let views = self.state.views();
+                keep.set((config.view.remember && !views.is_empty()).then_some(views));
+            }
         }
         if stays {
             self.find_icons();
@@ -630,7 +646,9 @@ impl Files {
                 self.point();
             }
             WindowEvent::Wheel { delta, x, y } => {
-                let dips = -f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH * self.state.row();
+                // As far in a grid as in rows.
+                let row = f64::from(*self.state.config.view.row_height.get_ref());
+                let dips = -f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH * row;
                 let (at_x, at_y) = (x as f32 / self.scale(), y as f32 / self.scale());
                 let over = !self.state.is_held() && view::over_other(&self.state, self.size(), at_x, at_y);
                 let state = match self.state.other_mut() {

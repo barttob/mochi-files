@@ -1,7 +1,9 @@
 //! Draws the window's looks with sample data into PNG files: the quickest way to see a change, and what the tests
 //! below paint at every scale.
 
-use files_window::view::{self, Frame};
+use std::rc::Rc;
+
+use files_window::view::{self, Frame, Letters};
 use mochi_glaze::Scheme;
 use mochi_windows::paint::{TextMeasurer, render_png};
 
@@ -13,14 +15,16 @@ pub fn run(options: &Render) -> Result<(), String> {
     std::fs::create_dir_all(&options.out).map_err(|error| error.to_string())?;
     let theme = mochi_look::sample(if options.light { Scheme::Light } else { Scheme::Dark });
     let measure = TextMeasurer::new().map_err(|error| error.to_string())?;
+    let letters = Rc::<Letters>::default();
     for (name, state) in view::samples() {
         for (size, width, height) in SIZES {
             let mut state = state.clone();
             let strip = view::strip(width, height);
             state.fit(strip.h);
+            state.widen(view::list_width(&state, (width, height)));
             let (scale, date) = (options.scale, view::sample_date);
-            let frame =
-                Frame { width, height, scale, maximised: false, active: true, hover: None, caption: None, date };
+            let (hover, caption, letters) = (None, None, letters.clone());
+            let frame = Frame { width, height, scale, maximised: false, active: true, hover, caption, date, letters };
             let look = view::look(&state, &frame, &theme, &measure).flat(strip);
             let path = options.out.join(format!("{name}-{size}.png"));
             let back = Some(theme.palette.surface.with_alpha(255));
