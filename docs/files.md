@@ -26,7 +26,10 @@ write down what you find.
   (**check** with a benchmark before switching).
 - Attributes decide: `REPARSE_POINT`, `OFFLINE`, `RECALL_ON_DATA_ACCESS`, `RECALL_ON_OPEN`. Files with the last three are
   online only. Never read their contents for a thumbnail, a preview, a search or a checksum unless the user asked.
-- Send a long list in parts once it takes more than about 50 ms, sorted at the end. The first screen matters most.
+- A folder opened for the first time comes in parts once it takes more than 50 ms (`read::folder`). A part is as large as sorting it
+  costs an eighth of the time so far, and each comes four times later than the one before: parts of everything made 100,000 files
+  take 60 ms longer.
+- `std::path::absolute` and most of Windows drop a dot or space at a name's end. A typed path cannot lead to such a name.
 
 ## Following changes
 

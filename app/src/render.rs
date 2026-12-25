@@ -17,13 +17,14 @@ pub fn run(options: &Render) -> Result<(), String> {
     for (name, state) in view::samples() {
         for (size, width, height) in SIZES {
             let mut state = state.clone();
-            state.fit(view::rows(height, *state.config.view.row_height.get_ref()));
-            let now = LocalTime::from_epoch_seconds(1_798_200_000);
-            let frame = Frame { width, height, maximised: false, active: true, hover: None, caption: None, now };
-            let look = view::look(&state, &frame, &theme, &measure);
+            let strip = view::strip(width, height);
+            state.fit(strip.h);
+            let (scale, now) = (options.scale, LocalTime::from_epoch_seconds(1_798_200_000));
+            let frame = Frame { width, height, scale, maximised: false, active: true, hover: None, caption: None, now };
+            let look = view::look(&state, &frame, &theme, &measure).flat(strip);
             let path = options.out.join(format!("{name}-{size}.png"));
             let back = Some(theme.palette.surface.with_alpha(255));
-            render_png(&look.ops, width, height, options.scale, back, &path).map_err(|error| error.to_string())?;
+            render_png(&look, width, height, scale, back, &path).map_err(|error| error.to_string())?;
             println!("{}", path.display());
         }
     }

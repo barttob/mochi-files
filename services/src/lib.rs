@@ -5,6 +5,7 @@
 //! gone can hold one up for a minute; the next folder must not wait for it. `Desk::latest` lets an overtaken read stop
 //! early and its answer be dropped.
 
+mod find;
 mod follow;
 mod places;
 mod read;
@@ -22,6 +23,7 @@ use files_windows::watch::Stop;
 use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
+pub use find::Found;
 use follow::{Follow, Told};
 pub use places::Place;
 
@@ -34,10 +36,25 @@ pub enum News {
         asked: u64,
         entries: Result<Vec<Entry>, String>,
     },
+    /// Some of what that folder holds, in order; `Folder` follows with everything.
+    Part {
+        asked: u64,
+        entries: Vec<Entry>,
+    },
     /// What changed in that folder since.
     Changes {
         asked: u64,
         changes: Vec<Change>,
+    },
+    /// Where the path typed as `text` leads, or why nowhere.
+    Found {
+        text: String,
+        found: Result<Found, String>,
+    },
+    /// The folders in the one typed as `text`.
+    Folders {
+        text: String,
+        names: Vec<String>,
     },
     Places(Vec<Place>),
     /// files.toml as it is now, or what is wrong with it.
@@ -83,18 +100,20 @@ impl Desk {
         self.latest.load(Ordering::Relaxed) == asked
     }
 
-    /// Asks for what `folder` holds, and for its changes from then on. The answers have the number returned.
-    pub fn read(&mut self, folder: PathBuf, hidden: bool, order: Order) -> u64 {
+    /// Asks for what `folder` holds, and for its changes from then on. The answers have the number returned. With
+    /// `parts`, a folder that takes long comes in parts first.
+    pub fn read(&mut self, folder: PathBuf, hidden: bool, order: Order, parts: bool) -> u64 {
         let asked = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
         let latest = self.latest.clone();
         self.stop_following();
         // Without one the folder is read all the same.
         self.following = Stop::new().ok();
-        let follow = Follow { folder, hidden, order, stop: self.following.clone() };
+        let follow = Follow { folder, hidden, order, parts, stop: self.following.clone() };
         self.work("files-folder", move |tell| {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
             follow.run(&overtaken, &|told| {
                 tell(match told {
+                    Told::Part(entries) => News::Part { asked, entries },
                     Told::All(entries) => News::Folder { asked, entries },
                     Told::Changes(changes) => News::Changes { asked, changes },
                 });
@@ -107,6 +126,30 @@ impl Desk {
     fn stop_following(&mut self) {
         if let Some(stop) = self.following.take() {
             stop.set();
+        }
+    }
+
+    /// Asks where the path typed as `text` leads from `here`: `News::Found`.
+    pub fn find(&self, text: String, here: PathBuf) {
+        self.work("files-find", move |tell| {
+            let found = find::find(&text, &here);
+            tell(News::Found { text, found });
+        });
+    }
+
+    /// Asks for the folders in the one typed as `text`: `News::Folders`.
+    pub fn folders(&self, text: String, here: PathBuf, hidden: bool) {
+        self.work("files-find", move |tell| {
+            let names = find::folders(&text, &here, hidden);
+            tell(News::Folders { text, names });
+        });
+    }
+
+    /// Frees a list that is not shown any more; a long one takes too long for the window's thread.
+    pub fn discard(&self, entries: Vec<Entry>) {
+        const LONG: usize = 2000;
+        if entries.len() > LONG {
+            self.work("files-discard", move |_| drop(entries));
         }
     }
 

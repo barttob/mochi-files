@@ -1,6 +1,7 @@
 //! The Windows system calls only Mochi Files makes, wrapped in safe functions. What Mochi Shell makes too is in
 //! mochi-windows.
 
+mod com;
 pub mod known;
 pub mod open;
 pub mod watch;

@@ -12,6 +12,8 @@ pub(crate) struct Follow {
     pub folder: PathBuf,
     pub hidden: bool,
     pub order: Order,
+    /// Tell a folder that takes long in parts, because nothing of it is shown yet.
+    pub parts: bool,
     /// Ends the following; without one the folder is read once.
     pub stop: Option<Stop>,
 }
@@ -19,6 +21,8 @@ pub(crate) struct Follow {
 /// What there is to tell of the folder.
 #[derive(Debug)]
 pub(crate) enum Told {
+    /// Some of what is in it, in order; the rest is still being read.
+    Part(Vec<Entry>),
     /// Everything in it, in order.
     All(Result<Vec<Entry>, String>),
     Changes(Vec<Change>),
@@ -28,7 +32,7 @@ impl Follow {
     pub(crate) fn run(&self, overtaken: &dyn Fn() -> bool, tell: &dyn Fn(Told)) {
         // Before reading, so that nothing between the two is missed. A change that was read already does no harm.
         let watch = self.stop.as_ref().and_then(|stop| Watch::start(&self.folder, stop).ok());
-        if !self.read(overtaken, tell) {
+        if !self.read(self.parts, overtaken, tell) {
             return;
         }
         let Some(mut watch) = watch else { return };
@@ -42,13 +46,13 @@ impl Follow {
                     }
                 }
                 Event::Unknown => {
-                    if !self.read(overtaken, tell) {
+                    if !self.read(false, overtaken, tell) {
                         return;
                     }
                 }
                 Event::Ended => {
                     // Says that the folder is gone, if it is.
-                    self.read(overtaken, tell);
+                    self.read(false, overtaken, tell);
                     return;
                 }
                 Event::Stopped => return,
@@ -57,8 +61,15 @@ impl Follow {
     }
 
     /// Tells what the folder holds; false when that is no use to anybody any more.
-    fn read(&self, overtaken: &dyn Fn() -> bool, tell: &dyn Fn(Told)) -> bool {
-        let read = read::folder(&self.folder, self.hidden, overtaken);
+    fn read(&self, parts: bool, overtaken: &dyn Fn() -> bool, tell: &dyn Fn(Told)) -> bool {
+        let mut part = |entries: &[Entry]| {
+            if parts {
+                let mut entries = entries.to_vec();
+                sort(&mut entries, self.order);
+                tell(Told::Part(entries));
+            }
+        };
+        let read = read::folder(&self.folder, self.hidden, overtaken, &mut part);
         if overtaken() {
             return false;
         }
@@ -95,6 +106,23 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
+    /// Run with `--release --ignored --nocapture` and a large folder in `MOCHI_MEASURE`; the budget for 100,000 files
+    /// is 250 ms.
+    #[test]
+    #[ignore = "measures"]
+    fn measure_a_large_folder() {
+        let folder = std::path::PathBuf::from(std::env::var_os("MOCHI_MEASURE").expect("a folder to read"));
+        for parts in [true, false, true] {
+            let follow = Follow { folder: folder.clone(), hidden: true, order: Order::default(), parts, stop: None };
+            let start = std::time::Instant::now();
+            follow.run(&|| false, &|told| match told {
+                Told::Part(entries) => println!("{:?}: {} so far", start.elapsed(), entries.len()),
+                Told::All(entries) => println!("{:?}: all {}", start.elapsed(), entries.unwrap().len()),
+                Told::Changes(_) => unreachable!("nothing is followed"),
+            });
+        }
+    }
+
     #[test]
     fn the_list_ends_as_the_folder_does() {
         let at = std::env::temp_dir().join(format!("mochi-files-follow-{}", std::process::id()));
@@ -104,7 +132,7 @@ mod tests {
         }
         let stop = Stop::new().unwrap();
         let order = Order::default();
-        let follow = Follow { folder: at.clone(), hidden: false, order, stop: Some(stop.clone()) };
+        let follow = Follow { folder: at.clone(), hidden: false, order, parts: false, stop: Some(stop.clone()) };
         let (tx, told) = channel();
         let thread = std::thread::spawn(move || follow.run(&|| false, &|news| tx.send(news).unwrap()));
         let next = || told.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -122,11 +150,12 @@ mod tests {
         assert!(hide.success());
         while let Ok(news) = told.recv_timeout(Duration::from_millis(700)) {
             match news {
+                Told::Part(_) => unreachable!("not asked for"),
                 Told::All(all) => entries = all.unwrap(),
                 Told::Changes(changes) => apply(&mut entries, changes, order, &mut []),
             }
         }
-        let mut expected = read::folder(&at, false, &|| false).unwrap();
+        let mut expected = read::folder(&at, false, &|| false, &mut |_| {}).unwrap();
         sort(&mut expected, order);
         assert_eq!((entries.len(), &entries), (49, &expected));
 

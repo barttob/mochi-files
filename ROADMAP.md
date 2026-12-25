@@ -43,9 +43,10 @@ reports and the privacy page are there.
 4. [x] Changes go into the list in place; the cursor, what is chosen and the scroll stay
 5. [x] Choosing several: Ctrl, Shift, Ctrl+A, dragging a frame, Space. By name, as the cursor is
     - [ ] Ctrl and Shift tried in the window by hand (so far in tests only)
-6. [ ] Smooth scrolling by pixels, and a scroll bar to drag
-7. [ ] Large folders come in parts, the first screen at once
-8. [ ] The path as text on Ctrl+L, with completion; `%VAR%`, `shell:` and `~` work
+6. [x] Smooth scrolling by pixels, and a scroll bar to drag
+    - [ ] Tried with a real touchpad
+7. [x] Large folders come in parts, the first screen at once
+8. [x] The path as text on Ctrl+L, with completion; `%VAR%`, `shell:` and `~` work
 9. [ ] Icons of programs, shortcuts and folders with their own, from a helper process
 10. [ ] The size of what is chosen, at the bottom (done for files); the sizes of folders when asked
 11. [ ] Dates in the user's own format, with daylight saving as it was on that day (now: today's offset)
@@ -53,7 +54,8 @@ reports and the privacy page are there.
     family; begin with a decision record
 
 ### Done when
-- [ ] 100,000 files are listed within the budget, and a million can be scrolled without a dropped frame
+- [ ] 100,000 files are listed within the budget (done), and a million can be scrolled without a dropped frame (each frame takes
+      4 ms at most here; not yet counted on a screen)
 - [x] A folder in which another program renames 1,000 files a second can be used
 - [ ] An unplugged server spoils nothing but its own folder
 - [ ] You use it for a week to find things

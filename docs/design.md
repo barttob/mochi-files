@@ -89,6 +89,7 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | Title strip of a window | 32, its three buttons 46 wide each |
 | Corners | `theme.radius` (16) for panels, 0.8 of it for rows in small panels, 0.6 in large windows |
 | Lines | 1, in `border` |
+| Scroll bar | 3 wide, 6 under the pointer, in a strip of 12; at least 24 high |
 
 An `App` window keeps its smallest size (`Window::set_min_size`), and at that size nothing overlaps or is cut off except
 long names, which end in "…". A layout test checks it.
@@ -100,6 +101,7 @@ long names, which end in "…". A layout test checks it.
 - Opening may overshoot a little and settle. Closing never does, and is quicker.
 - Pop-ups fade in over 120 ms while sliding a few pixels into place.
 - A reaction to a key or click starts in the next frame. Never delay what the user asked for to show an animation.
+- The wheel glides, a third of the way left after 50 ms. Keys and touchpads scroll at once.
 - With `theme.motion` false (mochi.toml or Windows' own setting) everything is where it ends, at once.
 
 ## Keyboard

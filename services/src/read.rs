@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use files_core::entry::Entry;
 
@@ -12,16 +13,37 @@ const SYSTEM: u32 = 0x4;
 const FOLDER: u32 = 0x10;
 /// Entries between two looks at whether anybody still wants them.
 const LOOK_UP: usize = 512;
+/// When the first part of a folder that takes long is given.
+const PART: Duration = Duration::from_millis(50);
+/// How long reading must have taken for each entry in a part. Sorting and showing one takes about an eighth of that,
+/// so parts add little to the whole: a fast disk gives the first screens only, and a slow server all there is so far.
+const PART_ENTRY: Duration = Duration::from_micros(5);
 /// From 1601-01-01, where Windows counts from, to 1970-01-01, in seconds.
 const TO_1970: i64 = 11_644_473_600;
 
 /// What `folder` holds, in no order; whatever was read so far once `overtaken`. Windows gives sizes, dates and
 /// attributes along with the names, so no file is opened and online-only files stay online.
-pub(crate) fn folder(folder: &Path, hidden: bool, overtaken: &dyn Fn() -> bool) -> io::Result<Vec<Entry>> {
+///
+/// `part` gets some of it after 50 ms and then ever more rarely.
+pub(crate) fn folder(
+    folder: &Path,
+    hidden: bool,
+    overtaken: &dyn Fn() -> bool,
+    part: &mut dyn FnMut(&[Entry]),
+) -> io::Result<Vec<Entry>> {
     let mut out = Vec::new();
+    let (start, mut next) = (Instant::now(), PART);
     for (i, found) in std::fs::read_dir(folder)?.enumerate() {
-        if i % LOOK_UP == 0 && overtaken() {
-            break;
+        if i % LOOK_UP == 0 {
+            if overtaken() {
+                break;
+            }
+            let passed = start.elapsed();
+            if passed >= next && !out.is_empty() {
+                let most = (passed.as_nanos() / PART_ENTRY.as_nanos()) as usize;
+                part(&out[..out.len().min(most)]);
+                next = passed * 4;
+            }
         }
         let found = found?;
         // Deleted a moment ago, perhaps: the rest of the folder still counts.
@@ -61,14 +83,14 @@ mod tests {
         let at = std::env::temp_dir().join(format!("mochi-files-read-{}", std::process::id()));
         std::fs::create_dir_all(at.join("folder")).unwrap();
         std::fs::write(at.join("zażółć 🍡.txt"), "12345").unwrap();
-        let mut entries = folder(&at, false, &|| false).unwrap();
+        let mut entries = folder(&at, false, &|| false, &mut |_| {}).unwrap();
         entries.sort_by_key(|e| e.folder);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
         assert_eq!((entries[0].name.as_str(), entries[0].size), ("zażółć 🍡.txt", 5));
         assert!((now - entries[0].modified).abs() < 60);
         assert!(entries[1].folder && entries.len() == 2);
-        assert!(folder(&at, false, &|| true).unwrap().is_empty());
+        assert!(folder(&at, false, &|| true, &mut |_| {}).unwrap().is_empty());
         std::fs::remove_dir_all(&at).unwrap();
-        assert_eq!(words(&folder(&at, false, &|| false).unwrap_err()), "This folder is gone");
+        assert_eq!(words(&folder(&at, false, &|| false, &mut |_| {}).unwrap_err()), "This folder is gone");
     }
 }

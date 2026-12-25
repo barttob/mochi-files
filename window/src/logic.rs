@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -10,13 +11,18 @@ use files_core::changes::{Change, Mark, apply};
 use files_core::config::Config;
 use files_core::entry::{Column, Entry, Order, starting_with};
 use files_core::history::{History, Step};
-use files_services::Place;
-use mochi_ui::edit::Modifiers;
+use files_core::typed;
+use files_services::{Found, Place};
+use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
 /// Letters typed closer together than this look for one name.
 const TYPING: Duration = Duration::from_millis(900);
 /// How far the pointer moves with the button down before it drags a frame, DIPs. As in Mochi Tune.
 const DRAG: f32 = 4.0;
+/// How quickly a glide gets where it goes: the seconds after which about a third of the way is left.
+const GLIDE: f64 = 0.05;
+/// The most folders offered to go on a typed path with.
+const OFFERS: usize = 6;
 
 mod vk {
     pub const BACKSPACE: u16 = 0x08;
@@ -32,6 +38,8 @@ mod vk {
     pub const RIGHT: u16 = 0x27;
     pub const DOWN: u16 = 0x28;
     pub const A: u16 = 0x41;
+    pub const D: u16 = 0x44;
+    pub const L: u16 = 0x4C;
     pub const F5: u16 = 0x74;
 }
 
@@ -56,10 +64,61 @@ pub enum Target {
     Row(usize),
     /// The list where it has no rows.
     Space,
+    /// The scroll bar.
+    Bar,
+    /// The path, to type another.
+    Path,
+    /// By its index in `Typing::offers`.
+    Offer(usize),
 }
 
 /// A point in the list: DIPs from its left, and rows from the first entry's top, whatever is in sight.
-pub type Spot = (f32, f32);
+pub type Spot = (f32, f64);
+
+/// The path while it is typed.
+#[derive(Clone, Debug)]
+pub struct Typing {
+    pub text: Editor,
+    /// Names of folders the text may go on with, and which of them is chosen.
+    pub offers: Vec<String>,
+    pub offer: Option<usize>,
+    /// The folder last asked for, as it was typed, and the folders in it once they are known.
+    of: Option<String>,
+    folders: Vec<String>,
+    /// The text that Enter was pressed on, until it is known where it leads.
+    sought: Option<String>,
+}
+
+impl Typing {
+    /// The whole path with the offer at `index`.
+    fn with(&self, index: usize) -> Option<String> {
+        Some(format!("{}{}", typed::split(&self.text).0, self.offers.get(index)?))
+    }
+
+    fn look(&mut self) {
+        let (folder, start) = typed::split(&self.text);
+        self.offer = None;
+        self.offers.clear();
+        if self.of.as_deref() == Some(folder) {
+            let start = start.to_lowercase();
+            let fits = self.folders.iter().filter(|name| name.to_lowercase().starts_with(&start));
+            self.offers.extend(fits.take(OFFERS).cloned());
+        }
+    }
+
+    /// The text is another now.
+    fn changed(&mut self) -> Option<Ask> {
+        self.sought = None;
+        let folder = typed::split(&self.text).0;
+        let ask = (self.of.as_deref() != Some(folder)).then(|| folder.to_string());
+        if ask.is_some() {
+            self.of.clone_from(&ask);
+            self.folders.clear();
+        }
+        self.look();
+        ask.map(Ask::Folders)
+    }
+}
 
 /// The left button held down in the list, which drags a frame once the pointer has moved.
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +139,18 @@ pub struct Chosen {
     pub bytes: u64,
 }
 
+impl Chosen {
+    fn among(entries: &[Entry]) -> Self {
+        let mut chosen = Self::default();
+        for entry in entries.iter().filter(|entry| entry.chosen) {
+            chosen.count += 1;
+            chosen.folders += usize::from(entry.folder);
+            chosen.bytes += entry.size;
+        }
+        chosen
+    }
+}
+
 /// What the window is to have done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
@@ -87,6 +158,10 @@ pub enum Ask {
     Read,
     /// Open a file with its program.
     Open(PathBuf),
+    /// Find where a typed path leads.
+    Find(String),
+    /// Name the folders in the one typed.
+    Folders(String),
 }
 
 #[derive(Clone, Debug)]
@@ -106,10 +181,17 @@ pub struct State {
     /// Counts the entries that are `Entry::chosen`.
     pub chosen: Chosen,
     hold: Option<Hold>,
-    /// The first row in sight.
-    pub top: usize,
-    /// Rows that fit.
-    pub visible: usize,
+    /// How far the list is scrolled, DIPs, and where to it glides. A million rows are too long for an `f32`.
+    pub scroll: f64,
+    goal: f64,
+    /// How much of the list is in sight, DIPs.
+    room: f64,
+    /// Whether scrolling may glide, or is there at once.
+    pub glides: bool,
+    /// The scroll bar is held, this far below the top of its thumb, DIPs.
+    pub grip: Option<f32>,
+    /// The path is being typed.
+    pub typing: Option<Typing>,
     pub places: Vec<Place>,
     /// Where the keyboard is among the places.
     pub place: usize,
@@ -117,6 +199,8 @@ pub struct State {
     pub config: Config,
     /// The folder being read is another one than that of `entries`.
     arriving: bool,
+    /// More of the folder is still to come.
+    pub partial: bool,
     /// The name to put the cursor on once that folder is read.
     wanted: Option<OsString>,
     /// Bring the cursor into sight once the folder is read.
@@ -139,13 +223,18 @@ impl State {
             anchor: None,
             chosen: Chosen::default(),
             hold: None,
-            top: 0,
-            visible: 1,
+            scroll: 0.0,
+            goal: 0.0,
+            room: 1.0,
+            glides: false,
+            grip: None,
+            typing: None,
             places: Vec::new(),
             place: 0,
             area: Area::default(),
             config: Config::default(),
             arriving: true,
+            partial: false,
             wanted: None,
             bring: false,
             typed: String::new(),
@@ -199,15 +288,23 @@ impl State {
         moved.then(|| self.arrive(name))
     }
 
+    /// Whether nothing of the folder being read is shown yet.
+    pub fn is_arriving(&self) -> bool {
+        self.arriving
+    }
+
     fn arrive(&mut self, wanted: Option<OsString>) -> Ask {
         self.arriving = true;
+        self.partial = false;
+        self.typing = None;
+        self.grip = None;
         self.wanted = wanted;
         self.bring = true;
         self.hold = None;
         self.choose_none();
         self.cursor = None;
         self.anchor = None;
-        self.top = 0;
+        self.scroll_to(0.0);
         self.area = Area::List;
         self.reading = true;
         Ask::Read
@@ -219,22 +316,33 @@ impl State {
         Ask::Read
     }
 
-    /// The folder has been read, for the first time or again.
-    pub fn listed(&mut self, entries: Result<Vec<Entry>, String>) {
+    /// The folder has been read, for the first time or again. Gives the entries it replaces.
+    pub fn listed(&mut self, entries: Result<Vec<Entry>, String>) -> Vec<Entry> {
         self.reading = false;
-        let bring = std::mem::take(&mut self.bring) || self.cursor.is_some_and(|cursor| self.in_sight(cursor));
+        self.partial = false;
         let (entries, problem) = match entries {
             Ok(entries) => (entries, None),
             Err(problem) => (Vec::new(), Some(problem)),
         };
         self.problem = problem;
+        let old = self.show(entries);
+        self.wanted = None;
+        old
+    }
+
+    /// Some of the folder has been read. Gives the entries it replaces.
+    pub fn part(&mut self, entries: Vec<Entry>) -> Vec<Entry> {
+        self.partial = true;
+        self.problem = None;
+        self.show(entries)
+    }
+
+    fn show(&mut self, entries: Vec<Entry>) -> Vec<Entry> {
+        let mut bring = std::mem::take(&mut self.bring) || self.cursor.is_some_and(|cursor| self.in_sight(cursor));
         let old = std::mem::replace(&mut self.entries, entries);
         if std::mem::take(&mut self.arriving) {
-            self.cursor = self.wanted.take().and_then(|name| self.position(&name));
-            self.anchor = self.cursor;
-            if let Some(cursor) = self.cursor {
-                self.entries[cursor].chosen = true;
-            }
+            self.cursor = None;
+            self.anchor = None;
         } else {
             let chosen: HashMap<&OsStr, &Entry> =
                 old.iter().filter(|e| e.chosen || e.kept).map(|entry| (entry.file_name(), entry)).collect();
@@ -251,31 +359,43 @@ impl State {
             let beside = || Some(self.cursor?.min(self.entries.len().checked_sub(1)?));
             (self.cursor, self.anchor) = (cursor.or_else(beside), anchor);
         }
+        // Until the user goes elsewhere.
+        if self.cursor.is_none()
+            && let Some(index) = self.wanted.as_ref().and_then(|name| self.position(name))
+        {
+            self.entries[index].chosen = true;
+            (self.cursor, self.anchor) = (Some(index), Some(index));
+            bring = true;
+        }
         self.settle();
         if bring {
             self.reveal();
         }
+        old
     }
 
     /// The folder shown has changed. Nothing in sight moves more than it must.
     pub fn changed(&mut self, changes: Vec<Change>) {
         let mark = |index: Option<usize>| index.map(Mark::on_entry);
         // At the very top, what is new there is to be seen.
-        let top = (self.top > 0).then(|| Mark::at_place(self.top));
-        let marks = [mark(self.cursor), mark(self.anchor), top];
+        let first = (self.goal / self.row()) as usize;
+        let marks = [mark(self.cursor), mark(self.anchor), (self.goal > 0.0).then(|| Mark::at_place(first))];
         let mut kept: Vec<Mark> = marks.into_iter().flatten().collect();
         apply(&mut self.entries, changes, self.order, &mut kept);
         let last = self.entries.len().checked_sub(1);
         let mut kept = kept.into_iter();
         let [cursor, anchor, top] = marks.map(|mark| mark.and_then(|_| Some(kept.next()?.index.min(last?))));
         (self.cursor, self.anchor) = (cursor, anchor);
-        self.top = top.unwrap_or(0);
+        let moved = (top.unwrap_or(first) as f64 - first as f64) * self.row();
+        self.goal += moved;
+        self.scroll += moved;
         self.settle();
     }
 
     /// Brings what depends on the entries up to date with them.
     fn settle(&mut self) {
-        self.top = self.top.min(self.last_top());
+        self.goal = self.goal.clamp(0.0, self.end());
+        self.scroll = self.scroll.clamp(0.0, self.end());
         if self.frame().is_some() {
             self.choose_framed();
         }
@@ -287,17 +407,16 @@ impl State {
     }
 
     fn tally(&mut self) {
-        let mut chosen = Chosen::default();
-        for entry in self.entries.iter().filter(|entry| entry.chosen) {
-            chosen.count += 1;
-            chosen.folders += usize::from(entry.folder);
-            chosen.bytes += entry.size;
-        }
-        self.chosen = chosen;
+        self.chosen = Chosen::among(&self.entries);
     }
 
     fn choose_none(&mut self) {
-        if self.chosen.count > 0 {
+        let cursor = self.cursor.and_then(|cursor| self.entries.get_mut(cursor));
+        if let (1, Some(only)) = (self.chosen.count, cursor.filter(|entry| entry.chosen)) {
+            // Moving through a long list must not go through all of it each time.
+            only.chosen = false;
+            self.chosen = Chosen::default();
+        } else if self.chosen.count > 0 {
             self.entries.iter_mut().for_each(|entry| entry.chosen = false);
             self.chosen = Chosen::default();
         }
@@ -314,15 +433,23 @@ impl State {
     /// chosen what is.
     fn choose(&mut self, index: usize, held: Modifiers) {
         let Some(last) = self.entries.len().checked_sub(1) else { return };
+        if !self.arriving {
+            self.wanted = None;
+        }
         let index = index.min(last);
         let from = self.anchor.or(self.cursor).filter(|_| held.shift).unwrap_or(index).min(last);
         if !held.ctrl {
             self.choose_none();
         }
-        self.entries[from.min(index)..=from.max(index)].iter_mut().for_each(|entry| entry.chosen = true);
+        let range = from.min(index)..=from.max(index);
+        self.entries[range.clone()].iter_mut().for_each(|entry| entry.chosen = true);
         self.anchor = Some(from);
         self.cursor = Some(index);
-        self.tally();
+        if held.ctrl {
+            self.tally();
+        } else {
+            self.chosen = Chosen::among(&self.entries[range]);
+        }
     }
 
     /// The left button is held down at `at`, after `press`.
@@ -330,18 +457,19 @@ impl State {
         self.hold = Some(Hold { from: at, to: at, add: held.ctrl || held.shift, framing: false });
     }
 
+    /// Whether the pointer drags a frame or the scroll bar.
     pub fn is_held(&self) -> bool {
-        self.hold.is_some()
+        self.hold.is_some() || self.grip.is_some()
     }
 
     /// The pointer moved to `at` with the button down. False when that changes nothing.
     pub fn drag(&mut self, at: Spot) -> bool {
-        let row = *self.config.view.row_height.get_ref();
+        let row = self.row();
         let Some(hold) = &mut self.hold else { return false };
         hold.to = at;
         if !hold.framing {
             let (x, y) = (at.0 - hold.from.0, (at.1 - hold.from.1) * row);
-            if x.abs().max(y.abs()) < DRAG {
+            if x.abs().max(y.abs() as f32) < DRAG {
                 return false;
             }
             hold.framing = true;
@@ -373,6 +501,7 @@ impl State {
     /// The button is up, or something took the pointer away. What the frame took in stays chosen.
     pub fn let_go(&mut self) {
         self.hold = None;
+        self.grip = None;
     }
 
     fn cancel_frame(&mut self) {
@@ -383,31 +512,154 @@ impl State {
 
     pub fn set_config(&mut self, config: Config) -> Option<Ask> {
         let reads = config.view.hidden != self.config.view.hidden;
+        let first = self.goal / self.row();
         self.config = config;
+        self.scroll_to(first * self.row());
         reads.then(|| self.refresh())
     }
 
-    /// Takes how many rows fit, after a change of size.
-    pub fn fit(&mut self, visible: usize) {
-        self.visible = visible.max(1);
-        self.top = self.top.min(self.last_top());
+    /// Takes how high the list is, DIPs, after a change of size.
+    pub fn fit(&mut self, room: f32) {
+        self.room = f64::from(room);
+        self.scroll_to(self.goal);
     }
 
-    fn last_top(&self) -> usize {
-        self.entries.len().saturating_sub(self.visible)
+    /// The height of a row, DIPs.
+    pub fn row(&self) -> f64 {
+        f64::from(*self.config.view.row_height.get_ref())
     }
 
-    pub fn scroll(&mut self, rows: isize) {
-        self.top = self.top.saturating_add_signed(rows).min(self.last_top());
+    /// How far the list can be scrolled.
+    pub fn end(&self) -> f64 {
+        (self.entries.len() as f64 * self.row() - self.room).max(0.0)
     }
 
+    /// Scrolls to `at` at once.
+    pub fn scroll_to(&mut self, at: f64) {
+        self.goal = at.clamp(0.0, self.end());
+        self.scroll = self.goal;
+    }
+
+    /// Scrolls on by `dips`, down when above 0; gliding, when that is allowed at all.
+    pub fn scroll_by(&mut self, dips: f64, glide: bool) {
+        self.goal = (self.goal + dips).clamp(0.0, self.end());
+        if !(glide && self.glides) {
+            self.scroll = self.goal;
+        }
+    }
+
+    /// Scrolls by as much as is in sight, less one row to go on from.
+    pub fn page(&mut self, down: bool) {
+        let page = (self.room - self.row()).max(self.row());
+        self.scroll_by(if down { page } else { -page }, true);
+    }
+
+    pub fn is_gliding(&self) -> bool {
+        self.scroll != self.goal
+    }
+
+    /// Glides on for the `seconds` since the last frame.
+    pub fn glide(&mut self, seconds: f64) {
+        self.scroll += (self.goal - self.scroll) * (1.0 - (-seconds / GLIDE).exp());
+        if (self.goal - self.scroll).abs() < 0.5 {
+            self.scroll = self.goal;
+        }
+    }
+
+    /// The entries of which at least a part is in sight.
+    pub fn in_view(&self) -> Range<usize> {
+        let first = (self.scroll / self.row()) as usize;
+        let last = ((self.scroll + self.room) / self.row()).ceil() as usize;
+        first.min(self.entries.len())..last.min(self.entries.len())
+    }
+
+    /// Whether the whole row is in sight, or will be after the glide.
     fn in_sight(&self, index: usize) -> bool {
-        (self.top..self.top + self.visible).contains(&index)
+        let top = index as f64 * self.row() - self.goal;
+        top > -0.5 && top + self.row() < self.room + 0.5
     }
 
+    /// Scrolls no more than it takes for the whole row of the cursor to be in sight.
     fn reveal(&mut self) {
         let Some(cursor) = self.cursor else { return };
-        self.top = self.top.clamp((cursor + 1).saturating_sub(self.visible), cursor);
+        let top = cursor as f64 * self.row();
+        self.scroll_to(self.goal.clamp((top + self.row() - self.room).min(top), top));
+    }
+
+    fn type_path(&mut self) {
+        let text = Editor::selected(&self.here().display().to_string());
+        self.typing = Some(Typing { text, offers: vec![], offer: None, of: None, folders: vec![], sought: None });
+    }
+
+    /// An editing key, while the path is typed.
+    pub fn edit(&mut self, edit: edit::Edit, clipboard: &dyn Clipboard) -> Option<Ask> {
+        self.notice = None;
+        let typing = self.typing.as_mut()?;
+        (typing.text.apply(edit, clipboard) == edit::Change::Text).then(|| typing.changed()).flatten()
+    }
+
+    /// The folders in the one typed as `text` are known.
+    pub fn offered(&mut self, text: &str, folders: Vec<String>) {
+        if let Some(typing) = self.typing.as_mut().filter(|typing| typing.of.as_deref() == Some(text)) {
+            typing.folders = folders;
+            typing.look();
+        }
+    }
+
+    fn seek(&mut self, text: Option<String>) -> Option<Ask> {
+        let typing = self.typing.as_mut()?;
+        typing.sought = Some(text.unwrap_or_else(|| typing.text.to_string()));
+        typing.sought.clone().map(Ask::Find)
+    }
+
+    /// It is known where the path typed as `text` leads.
+    pub fn found(&mut self, text: &str, found: Result<Found, String>) -> Option<Ask> {
+        // Typed on or given up meanwhile.
+        self.typing.as_ref().filter(|typing| typing.sought.as_deref() == Some(text))?;
+        let Found { folder, name } = match found {
+            Ok(found) => found,
+            Err(problem) => {
+                self.notice = Some(problem);
+                return None;
+            }
+        };
+        if self.history.go(folder) {
+            return Some(self.arrive(name));
+        }
+        self.typing = None;
+        self.area = Area::List;
+        if let Some(index) = name.and_then(|name| self.position(&name)) {
+            self.choose(index, Modifiers::default());
+            self.reveal();
+        }
+        None
+    }
+
+    /// A key other than the editing ones, while the path is typed. False when it means what it always does.
+    fn typing_key(&mut self, key: u16, held: Modifiers) -> (bool, Option<Ask>) {
+        let Some(typing) = &mut self.typing else { return (false, None) };
+        let count = typing.offers.len();
+        match key {
+            _ if held.alt => return (false, None),
+            vk::F5 => return (false, None),
+            vk::ESCAPE => self.typing = None,
+            vk::ENTER => {
+                let text = typing.offer.and_then(|offer| typing.with(offer));
+                return (true, self.seek(text));
+            }
+            vk::TAB => {
+                if let Some(text) = typing.with(typing.offer.unwrap_or(0)) {
+                    typing.text.set(&(text + r"\"));
+                    return (true, typing.changed());
+                }
+            }
+            // Round, with the typed text itself between the last and the first.
+            vk::DOWN => typing.offer = Some(typing.offer.map_or(0, |offer| offer + 1)).filter(|&next| next < count),
+            vk::UP => typing.offer = typing.offer.unwrap_or(count).checked_sub(1),
+            vk::L if held.ctrl => self.type_path(),
+            _ => {}
+        }
+        (true, None)
     }
 
     /// Goes to `index`, or the last entry before it, by keyboard. Ctrl alone moves the cursor and chooses nothing.
@@ -422,8 +674,8 @@ impl State {
     }
 
     fn open(&mut self, index: usize) -> Option<Ask> {
-        // Until the folder is read, the rows are those of the one before.
-        let entry = self.entries.get(index).filter(|_| !self.reading)?;
+        // Until something of the folder is read, the rows are those of the one before.
+        let entry = self.entries.get(index).filter(|_| !self.arriving)?;
         let path = self.here().join(entry.file_name());
         if entry.folder { self.go(path) } else { Some(Ask::Open(path)) }
     }
@@ -431,7 +683,18 @@ impl State {
     /// The left button came down on `target`, for the `clicks`th time in a row.
     pub fn press(&mut self, target: &Target, clicks: u8, held: Modifiers) -> Option<Ask> {
         self.notice = None;
+        if let Target::Offer(index) = target {
+            let text = self.typing.as_ref()?.with(*index);
+            return self.seek(text);
+        }
+        self.typing = None;
         match target {
+            Target::Path => {
+                self.type_path();
+                None
+            }
+            // What it does depends on where it was pressed: see `view::grip`.
+            Target::Bar | Target::Offer(_) => None,
             Target::Row(index) => {
                 self.area = Area::List;
                 self.typed.clear();
@@ -470,7 +733,18 @@ impl State {
 
     pub fn key(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
         self.notice = None;
+        if let (true, ask) = self.typing_key(key, held) {
+            return ask;
+        }
         match (key, held.alt) {
+            (vk::D, true) => {
+                self.type_path();
+                return None;
+            }
+            (vk::L, false) if held.ctrl => {
+                self.type_path();
+                return None;
+            }
             (vk::LEFT, true) => return self.step(Step::Back),
             (vk::RIGHT, true) => return self.step(Step::Forward),
             (vk::UP, true) | (vk::BACKSPACE, false) => return self.step(Step::Up),
@@ -509,7 +783,7 @@ impl State {
                 }
             }
             Area::List => {
-                let page = self.visible.saturating_sub(1).max(1);
+                let page = ((self.room / self.row()) as usize).saturating_sub(1).max(1);
                 match (key, self.cursor) {
                     (vk::ENTER, Some(cursor)) => return self.open(cursor),
                     (vk::HOME, _) | (vk::UP | vk::DOWN | vk::PAGE_UP | vk::PAGE_DOWN, None) => self.put(0, held),
@@ -527,9 +801,12 @@ impl State {
 
     /// A character typed at `now`: goes to the next name that starts with what was typed. A space that belongs to no
     /// name chooses the entry under the cursor, or no longer.
-    pub fn type_char(&mut self, ch: char, now: Instant) {
+    pub fn type_char(&mut self, ch: char, now: Instant) -> Option<Ask> {
+        if let Some(typing) = &mut self.typing {
+            return typing.text.type_char(ch).then(|| typing.changed()).flatten();
+        }
         if ch.is_control() {
-            return;
+            return None;
         }
         if self.typed_at.is_none_or(|at| now.duration_since(at) > TYPING) {
             self.typed.clear();
@@ -538,7 +815,7 @@ impl State {
             if let (Area::List, Some(cursor)) = (self.area, self.cursor) {
                 self.toggle(cursor);
             }
-            return;
+            return None;
         }
         self.typed_at = Some(now);
         self.typed.push(ch);
@@ -554,6 +831,7 @@ impl State {
             self.choose(index, Modifiers::default());
             self.reveal();
         }
+        None
     }
 }
 
@@ -561,6 +839,7 @@ impl State {
 mod tests {
     use super::*;
 
+    const ROW: f64 = 32.0;
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
     const ALT: Modifiers = Modifiers { alt: true, ..NONE };
 
@@ -570,7 +849,7 @@ mod tests {
 
     fn state(names: &[&str]) -> State {
         let mut state = State::new(r"C:\work".into());
-        state.fit(3);
+        state.fit(3.0 * ROW as f32);
         state.listed(Ok(entries(names)));
         state
     }
@@ -651,7 +930,7 @@ mod tests {
         let drag = |s: &mut State, from: f32, held| {
             let target = if from < 5.0 { Target::Row(from as usize) } else { Target::Space };
             s.press(&target, 1, held);
-            s.hold((50.0, from), held);
+            s.hold((50.0, from.into()), held);
         };
         drag(&mut s, 1.5, NONE);
         assert!(!s.drag((52.0, 1.55)) && s.frame().is_none(), "a hand that trembles drags nothing");
@@ -681,21 +960,22 @@ mod tests {
         let mut s = state(&["b", "c", "d", "e", "f", "g"]);
         s.press(&Target::Row(1), 1, NONE);
         s.press(&Target::Row(4), 1, CTRL);
-        s.scroll(2);
+        s.scroll_by(2.25 * ROW, false);
         let to = entries(&["ff"]).remove(0);
         s.changed(vec![Change::Is(entries(&["a"]).remove(0)), Change::Renamed { from: "f".into(), to }]);
-        assert_eq!((chosen(&s).as_str(), name(&s), s.entries[s.top].name.as_str()), ("c ff", "ff", "d"));
+        assert_eq!((chosen(&s).as_str(), name(&s), s.entries[s.in_view().start].name.as_str()), ("c ff", "ff", "d"));
+        assert_eq!(s.scroll, 3.25 * ROW, "to the pixel");
         s.refresh();
         s.listed(Ok(entries(&["a", "c", "d", "ff"])));
         assert_eq!((chosen(&s).as_str(), name(&s)), ("c ff", "ff"));
         s.changed(vec![Change::Gone("ff".into())]);
         assert_eq!((chosen(&s).as_str(), name(&s)), ("c", "d"), "what took its place is not chosen by itself");
         s.changed(["a", "c", "d"].map(|name| Change::Gone(name.into())).into());
-        assert_eq!((s.cursor, s.top, s.chosen), (None, 0, Chosen::default()));
+        assert_eq!((s.cursor, s.scroll, s.chosen), (None, 0.0, Chosen::default()));
 
         let mut s = state(&["b", "c", "d", "e"]);
         s.changed(vec![Change::Is(entries(&["a"]).remove(0))]);
-        assert_eq!(s.top, 0, "at the top, what is new there shows");
+        assert_eq!(s.scroll, 0.0, "at the top, what is new there shows");
     }
 
     #[test]
@@ -735,7 +1015,7 @@ mod tests {
         s.listed(Ok(Vec::new()));
         assert_eq!(s.key(vk::BACKSPACE, NONE), Some(Ask::Read));
         s.listed(Ok(entries(&["a", "b", "c", "d", "e.txt"])));
-        assert_eq!((name(&s), s.top), ("d", 1), "and in sight");
+        assert_eq!((name(&s), s.scroll), ("d", ROW), "and in sight");
         assert_eq!(s.key(vk::LEFT, ALT), Some(Ask::Read));
         assert_eq!(s.here(), Path::new(r"C:\work\d"));
     }
@@ -795,11 +1075,119 @@ mod tests {
     #[test]
     fn scrolling_stops_at_the_ends() {
         let mut s = state(&["a", "b", "c", "d", "e"]);
-        s.scroll(-3);
-        assert_eq!(s.top, 0);
-        s.scroll(isize::MAX);
-        assert_eq!(s.top, 2);
-        s.fit(9);
-        assert_eq!(s.top, 0);
+        s.scroll_by(-3.0, false);
+        assert_eq!(s.scroll, 0.0);
+        s.scroll_by(f64::MAX, false);
+        assert_eq!((s.scroll, s.in_view()), (2.0 * ROW, 2..5));
+        s.scroll_by(-1.0, false);
+        assert_eq!(s.in_view(), 1..5, "parts of rows count");
+        s.fit(9.0 * ROW as f32);
+        assert_eq!((s.scroll, s.in_view()), (0.0, 0..5));
+    }
+
+    #[test]
+    fn a_glide_ends_where_it_goes_and_only_where_motion_is_wanted() {
+        let mut s = state(&["a", "b", "c", "d", "e", "f"]);
+        s.scroll_by(ROW, true);
+        assert!(!s.is_gliding() && s.scroll == ROW, "motion is off");
+        s.glides = true;
+        s.scroll_by(ROW, true);
+        s.glide(0.016);
+        assert!(s.is_gliding() && s.scroll > ROW && s.scroll < 2.0 * ROW);
+        s.scroll_by(ROW, true);
+        for _ in 0..60 {
+            s.glide(0.016);
+        }
+        assert_eq!((s.scroll, s.is_gliding()), (3.0 * ROW, false), "two notches go twice as far");
+        s.scroll_by(-3.0 * ROW, true);
+        s.key(vk::END, NONE);
+        assert_eq!((s.scroll, s.is_gliding()), (3.0 * ROW, false), "a key is there at once");
+    }
+
+    #[test]
+    fn a_folder_in_parts_can_be_used_before_it_is_complete() {
+        let mut s = state(&["a", "z"]);
+        s.key(vk::END, NONE);
+        s.key(vk::ENTER, NONE);
+        s.listed(Ok(Vec::new()));
+        s.key(vk::BACKSPACE, NONE);
+        assert!(s.is_arriving());
+        s.part(entries(&["b", "c", "d", "e"]));
+        assert!(s.partial && !s.is_arriving() && s.cursor.is_none());
+        s.part(entries(&["b", "c", "d", "e", "z"]));
+        assert_eq!((name(&s), chosen(&s).as_str(), s.scroll), ("z", "z", 2.0 * ROW), "found once it is there");
+        s.press(&Target::Row(1), 1, NONE);
+        s.listed(Ok(entries(&["a", "b", "c", "d", "e", "z"])));
+        assert_eq!((name(&s), chosen(&s).as_str(), s.partial), ("c", "c", false), "but the user has gone on");
+
+        s.key(vk::BACKSPACE, NONE);
+        s.part(entries(&["b", "c"]));
+        assert_eq!(s.key(vk::HOME, NONE), None);
+        assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Read), "opens at once");
+        assert_eq!(s.here(), Path::new(r"C:\b"));
+    }
+
+    fn type_text(s: &mut State, text: &str) -> Vec<Ask> {
+        text.chars().filter_map(|ch| s.type_char(ch, Instant::now())).collect()
+    }
+
+    fn offers(s: &State) -> Vec<&str> {
+        s.typing.as_ref().unwrap().offers.iter().map(String::as_str).collect()
+    }
+
+    #[test]
+    fn a_typed_path_is_completed_folder_by_folder() {
+        let mut s = state(&["a"]);
+        s.key(vk::L, CTRL);
+        assert_eq!(s.typing.as_ref().unwrap().text, r"C:\work");
+        assert_eq!(type_text(&mut s, r"C:\pro"), [Ask::Folders("".into()), Ask::Folders(r"C:\".into())]);
+        s.offered("", vec!["C:ut".into()]);
+        assert!(offers(&s).is_empty(), "too late");
+        s.offered(r"C:\", ["Data", "Program Files", "ProgramData"].map(String::from).into());
+        assert_eq!(offers(&s), ["Program Files", "ProgramData"]);
+        assert_eq!(type_text(&mut s, "gramd"), []);
+        assert_eq!(offers(&s), ["ProgramData"]);
+        assert_eq!(s.key(vk::TAB, NONE), Some(Ask::Folders(r"C:\ProgramData\".into())));
+        s.offered(r"C:\ProgramData\", vec!["x".into(), "y".into()]);
+        assert_eq!(s.typing.as_ref().unwrap().text, r"C:\ProgramData\");
+        for expected in [Some(0), Some(1), None, Some(0)] {
+            s.key(vk::DOWN, NONE);
+            assert_eq!(s.typing.as_ref().unwrap().offer, expected);
+        }
+        s.key(vk::UP, NONE);
+        s.key(vk::UP, NONE);
+        assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Find(r"C:\ProgramData\y".into())));
+        assert_eq!((s.here(), chosen(&s).as_str()), (Path::new(r"C:\work"), ""), "and the list hears no keys");
+        assert_eq!(s.press(&Target::Offer(0), 1, NONE), Some(Ask::Find(r"C:\ProgramData\x".into())));
+        s.key(vk::ESCAPE, NONE);
+        assert!(s.typing.is_none());
+    }
+
+    #[test]
+    fn a_typed_path_leads_to_its_folder_or_says_why_not() {
+        let mut s = state(&["a", "b.txt"]);
+        let found = |folder: &str, name: Option<&str>| Ok(Found { folder: folder.into(), name: name.map(Into::into) });
+        let seek = |s: &mut State, text: &str| {
+            s.key(vk::D, ALT);
+            type_text(s, text);
+            assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Find(text.into())));
+        };
+        seek(&mut s, "x");
+        assert_eq!(s.found("x", Err("nothing".into())), None);
+        assert!(s.typing.is_some() && s.notice.as_deref() == Some("nothing"));
+        seek(&mut s, "b.txt");
+        assert_eq!(s.found("x", found(r"D:\", None)), None, "an answer to an earlier one");
+        assert_eq!(s.found("b.txt", found(r"C:\work", Some("b.txt"))), None);
+        assert_eq!((name(&s), s.typing.is_none()), ("b.txt", true), "here already");
+        seek(&mut s, r"D:\f\new.txt");
+        assert_eq!(s.found(r"D:\f\new.txt", found(r"D:\f", Some("new.txt"))), Some(Ask::Read));
+        s.listed(Ok(entries(&["a", "new.txt"])));
+        assert_eq!((s.here(), name(&s)), (Path::new(r"D:\f"), "new.txt"));
+        seek(&mut s, "a");
+        s.key(vk::ESCAPE, NONE);
+        assert_eq!(s.found("a", found(r"D:\f\a", None)), None, "given up");
+        seek(&mut s, "a");
+        s.key(vk::LEFT, ALT);
+        assert_eq!((s.here(), s.typing.is_none()), (Path::new(r"C:\work"), true));
     }
 }

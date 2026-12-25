@@ -7,8 +7,12 @@ use std::path::PathBuf;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
-    FOLDERID_Videos, KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath,
+    FOLDERID_Videos, IShellItem, KF_FLAG_DONT_VERIFY, SHCreateItemFromParsingName, SHGetKnownFolderPath,
+    SIGDN_FILESYSPATH,
 };
+use windows::core::{HSTRING, PWSTR};
+
+use crate::com::Com;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Known {
@@ -32,11 +36,22 @@ pub fn folder(known: Known) -> Option<PathBuf> {
         Known::Music => FOLDERID_Music,
         Known::Videos => FOLDERID_Videos,
     };
-    let path = unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DONT_VERIFY, None) }.ok()?;
-    // SAFETY: on success it is a text ending in 0, which is ours until it is freed below.
-    let text = OsString::from_wide(unsafe { path.as_wide() });
-    unsafe { CoTaskMemFree(Some(path.0.cast_const().cast())) };
-    Some(text.into())
+    unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DONT_VERIFY, None) }.ok().map(take)
+}
+
+/// Where the folder is that Windows calls `name`, such as `shell:Startup`; None for one that is not on a drive.
+pub fn named(name: &str) -> Option<PathBuf> {
+    let _com = Com::start();
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(&HSTRING::from(name), None) }.ok()?;
+    unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.ok().map(take)
+}
+
+/// The path in a text the shell gave, which is freed.
+fn take(text: PWSTR) -> PathBuf {
+    // SAFETY: the shell's calls above give a text ending in 0, which is ours until it is freed below.
+    let path = OsString::from_wide(unsafe { text.as_wide() });
+    unsafe { CoTaskMemFree(Some(text.0.cast_const().cast())) };
+    path.into()
 }
 
 #[cfg(test)]

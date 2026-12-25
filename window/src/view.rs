@@ -1,5 +1,5 @@
 //! What the window draws and where its clicks go, in DIPs from its top left. Pure, so that `mochi-files render` and
-//! tests see what the window shows.
+//! tests see what the window shows. Rows are apart from the rest, since they are cut off at the edges of the list.
 
 use files_core::entry::{Column, Entry};
 use files_core::history::Step;
@@ -24,6 +24,9 @@ const BAR: f32 = 44.0;
 const HEAD: f32 = 30.0;
 const FOOTER: f32 = 34.0;
 const PLACE: f32 = 32.0;
+const OFFER: f32 = 32.0;
+/// How wide the folders offered for a typed path are at most.
+const OFFERS_WIDE: f32 = 520.0;
 const STEP: f32 = 32.0;
 const ICON: f32 = 18.0;
 /// Each column after the name, how wide it is, and how wide the list must be to have it.
@@ -37,6 +40,8 @@ const CLOSE_HOVER: Rgba = Rgba::rgb(196, 43, 28);
 pub struct Frame {
     pub width: f32,
     pub height: f32,
+    /// Pixels for each DIP: rows end on whole ones, or their text would tremble while they scroll.
+    pub scale: f32,
     pub maximised: bool,
     /// Whether it is the window in front.
     pub active: bool,
@@ -48,11 +53,22 @@ pub struct Frame {
 
 #[derive(Clone, Debug, Default)]
 pub struct Look {
+    /// Everything but the rows.
     pub ops: Vec<DrawOp>,
+    /// What scrolls, to be drawn over that and only inside `strip`.
+    pub rows: Vec<DrawOp>,
+    /// What lies over both.
+    pub over: Vec<DrawOp>,
     pub hits: Vec<(RectF, Target)>,
 }
 
 impl Look {
+    /// All of it in one list, for a picture. Rows that would have to be cut off are left out.
+    pub fn flat(&self, strip: RectF) -> Vec<DrawOp> {
+        let whole = |op: &&DrawOp| op.rect().y >= strip.y && op.rect().bottom() <= strip.bottom();
+        self.ops.iter().chain(self.rows.iter().filter(whole)).chain(&self.over).cloned().collect()
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Option<&Target> {
         self.hits.iter().rev().find(|(rect, _)| rect.contains(x, y)).map(|(_, target)| target)
     }
@@ -65,31 +81,60 @@ fn list(width: f32, height: f32) -> RectF {
     RectF::new(x, y, (width - x - PAD).max(0.0), (height - y - FOOTER).max(0.0))
 }
 
-/// How many whole rows of `row` DIPs a window `height` DIPs tall shows.
-pub fn rows(height: f32, row: f32) -> usize {
-    (list(0.0, height).h / row) as usize
+/// The part of the window with the rows and the scroll bar, across all of it.
+pub fn strip(width: f32, height: f32) -> RectF {
+    let list = list(width, height);
+    RectF::new(0.0, list.y, width, list.h)
+}
+
+/// Where the scroll bar is, and its thumb; None when everything is in sight.
+fn bar(state: &State, (width, height): (f32, f32)) -> Option<(RectF, RectF)> {
+    let list = list(width, height);
+    let end = state.end();
+    if end <= 0.0 || list.h <= 0.0 {
+        return None;
+    }
+    let track = RectF::new(list.right(), list.y, PAD, list.h);
+    let share = f64::from(list.h) / (end + f64::from(list.h));
+    let thumb = (list.h * share as f32).max(24.0).min(list.h);
+    let y = list.y + (list.h - thumb) * (state.scroll / end) as f32;
+    Some((track, RectF::new(track.x, y, track.w, thumb)))
+}
+
+/// How far below the top of the thumb `y` is, when it is on it; otherwise whether it is below.
+pub fn grip(state: &State, size: (f32, f32), y: f32) -> Option<Result<f32, bool>> {
+    let (_, thumb) = bar(state, size)?;
+    Some(if (thumb.y..thumb.bottom()).contains(&y) { Ok(y - thumb.y) } else { Err(y > thumb.y) })
+}
+
+/// How far the list is scrolled when the thumb, held `grip` below its top, is dragged to `y`.
+pub fn pulled(state: &State, size: (f32, f32), grip: f32, y: f32) -> Option<f64> {
+    let (track, thumb) = bar(state, size)?;
+    let way = track.h - thumb.h;
+    (way > 0.0).then(|| f64::from((y - grip - track.y) / way) * state.end())
 }
 
 /// Which spot of the list is at `x`, `y` in a window of this size, and how far above (below 0) or below the rows in
 /// sight that is. The spot itself never leaves them, so a frame grows only as far as one can see.
 pub fn spot(state: &State, (width, height): (f32, f32), x: f32, y: f32) -> (Spot, f32) {
     let list = list(width, height);
-    let row = *state.config.view.row_height.get_ref();
-    let bottom = list.y + state.visible as f32 * row;
-    let inside = y.clamp(list.y, bottom);
-    (((x - list.x).clamp(0.0, list.w), state.top as f32 + (inside - list.y) / row), y - inside)
+    let inside = y.clamp(list.y, list.bottom());
+    (((x - list.x).clamp(0.0, list.w), (state.scroll + f64::from(inside - list.y)) / state.row()), y - inside)
 }
 
 pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) -> Look {
     let bounds = RectF::new(0.0, 0.0, frame.width, frame.height);
-    let mut draw = Draw { frame, theme, measure, look: Look { ops: DrawOp::wash(bounds, 0.0, theme), hits: vec![] } };
+    let look = Look { ops: DrawOp::wash(bounds, 0.0, theme), ..Look::default() };
+    let mut draw = Draw { frame, theme, measure, look };
     if frame.width >= SIDEBAR_FROM {
         draw.sidebar(state);
     }
     let list = list(frame.width, frame.height);
-    draw.bar(state, RectF::new(list.x, CAPTION_HEIGHT, list.w, BAR));
+    let bar = RectF::new(list.x, CAPTION_HEIGHT, list.w, BAR);
+    let field = draw.bar(state, bar);
     draw.head(state, RectF::new(list.x, list.y - HEAD, list.w, HEAD));
-    draw.list(state, list);
+    draw.look.rows = draw.apart(|draw| draw.list(state, list));
+    draw.look.over = draw.apart(|draw| draw.offers(state, field));
     draw.footer(state, RectF::new(list.x, frame.height - FOOTER, list.w, FOOTER));
     draw.caption();
     draw.look
@@ -103,6 +148,13 @@ struct Draw<'a> {
 }
 
 impl Draw<'_> {
+    /// What `draw` draws, instead of among the rest.
+    fn apart(&mut self, draw: impl FnOnce(&mut Self)) -> Vec<DrawOp> {
+        let before = self.look.ops.len();
+        draw(self);
+        self.look.ops.split_off(before)
+    }
+
     fn font(&self, size: TextSize) -> Font {
         Font { family: self.theme.font.clone(), size: self.theme.text_size(size), bold: false }
     }
@@ -179,8 +231,9 @@ impl Draw<'_> {
         }
     }
 
-    /// Back, forward and up, then the path. When it is too long its first folders go, never the one shown.
-    fn bar(&mut self, state: &State, rect: RectF) {
+    /// Back, forward and up, then the path, or the field it is typed in, whose place this gives. When the path is too
+    /// long its first folders go, never the one shown.
+    fn bar(&mut self, state: &State, rect: RectF) -> RectF {
         let p = self.theme.palette;
         let mut x = rect.x;
         let steps =
@@ -200,6 +253,22 @@ impl Draw<'_> {
         x += 8.0;
         const ARROW: f32 = 16.0;
         let font = self.font(TextSize::Body);
+        let field = RectF::new(x, rect.y + 6.0, (rect.right() - x).max(0.0), rect.h - 12.0);
+        if let Some(typing) = &state.typing {
+            self.fill(field, 8.0, p.raised.with_alpha(16));
+            if self.frame.active {
+                let ring = field.inset(1.0);
+                self.look.ops.push(DrawOp::Stroke { rect: ring, radius: 8.0, colour: p.focus, width: 2.0 });
+            }
+            let inside = RectF::new(field.x + INSET, field.y, (field.w - 2.0 * INSET).max(0.0), field.h);
+            let caret = font.size * 1.4;
+            self.look.ops.extend(typing.text.draw(inside, caret, &font, p.accent, self.theme, self.measure));
+            return field;
+        }
+        // Under the crumbs that lead elsewhere: all that is left opens the path for typing.
+        if field.w > 0.0 {
+            self.look.hits.push((field, Target::Path));
+        }
         let crumbs = state.crumbs();
         let wide: Vec<f32> = crumbs.iter().map(|(name, _)| self.measure.text(name, &font).0 + 12.0).collect();
         let mut first = 0;
@@ -222,6 +291,32 @@ impl Draw<'_> {
                 self.icon(RectF::new(x, rect.y, ARROW, rect.h), glyph::CHEVRON_RIGHT, 8.0, p.text_muted);
                 x += ARROW;
             }
+        }
+        field
+    }
+
+    /// The folders a typed path may go on with, under its field.
+    fn offers(&mut self, state: &State, field: RectF) {
+        let Some(typing) = state.typing.as_ref().filter(|typing| !typing.offers.is_empty()) else { return };
+        let p = self.theme.palette;
+        const EDGE: f32 = 4.0;
+        let height = typing.offers.len() as f32 * OFFER + 2.0 * EDGE;
+        let panel = RectF::new(field.x, field.bottom() + 4.0, field.w.min(OFFERS_WIDE), height);
+        let radius = (self.theme.radius * 0.6).round() + EDGE;
+        self.fill(panel, radius, p.surface.with_alpha(255));
+        self.fill(panel, radius, p.raised.with_alpha(16));
+        self.look.ops.push(DrawOp::Stroke { rect: panel.inset(0.5), radius, colour: p.border, width: 1.0 });
+        for (i, name) in typing.offers.iter().enumerate() {
+            let y = panel.y + EDGE + i as f32 * OFFER;
+            let rect = RectF::new(panel.x + EDGE, y, panel.w - 2.0 * EDGE, OFFER);
+            let target = Target::Offer(i);
+            let pointed = self.hovers(&target);
+            self.back(rect, typing.offer == Some(i), false, pointed);
+            self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), glyph::FOLDER, 15.0, p.accent);
+            let x = rect.x + INSET + ICON + 10.0;
+            let room = RectF::new(x, rect.y, (rect.right() - INSET - x).max(0.0), rect.h);
+            self.text(room, name.clone(), TextSize::Body, p.text);
+            self.look.hits.push((rect, target));
         }
     }
 
@@ -275,16 +370,22 @@ impl Draw<'_> {
             return;
         }
         self.look.hits.push((list, Target::Space));
-        let height = *state.config.view.row_height.get_ref();
+        let height = state.row() as f32;
         let columns = Self::columns(list);
+        // Where a row begins, on a whole pixel.
+        let down = |row: f64| {
+            let y = f64::from(list.y) + row * state.row() - state.scroll;
+            (y as f32 * self.frame.scale).round() / self.frame.scale
+        };
         // A cursor on the only chosen row needs no ring, as in Pop: the tint says where the keyboard is.
         let alone = |cursor: usize| state.chosen.count == 1 && state.entries[cursor].chosen;
         let ringed = state.cursor.filter(|&cursor| {
             state.area == Area::List && state.frame().is_none() && cursor < state.entries.len() && !alone(cursor)
         });
         // Only what is in sight is ever drawn, however many entries there are.
-        for (i, entry) in state.entries.iter().enumerate().skip(state.top).take(state.visible) {
-            let rect = RectF::new(list.x, list.y + (i - state.top) as f32 * height, list.w, height);
+        let shown = state.in_view();
+        for (i, entry) in shown.clone().zip(&state.entries[shown]) {
+            let rect = RectF::new(list.x, down(i as f64), list.w, height);
             let target = Target::Row(i);
             let pointed = self.hovers(&target);
             self.back(rect, entry.chosen, ringed == Some(i), pointed);
@@ -307,21 +408,27 @@ impl Draw<'_> {
                 let colour = if name || column != Column::Name { colour } else { p.text_muted };
                 self.text(RectF::new(x, rect.y, width - 6.0, rect.h), text, size, colour);
             }
-            self.look.hits.push((rect, target));
+            // Only what is in sight of it takes clicks.
+            let (top, bottom) = (rect.y.max(list.y), rect.bottom().min(list.bottom()));
+            if bottom > top {
+                self.look.hits.push((RectF::new(rect.x, top, rect.w, bottom - top), target));
+            }
         }
         if let Some(((x1, y1), (x2, y2))) = state.frame() {
-            let down = |row: f32| list.y + ((row - state.top as f32) * height).clamp(0.0, list.h);
+            // Cut off a little outside the list, so that its line does not follow along the edge.
+            let down = |row: f64| down(row).clamp(list.y - 8.0, list.bottom() + 8.0);
             let (top, bottom) = (down(y1.min(y2)), down(y1.max(y2)));
             let rect = RectF::new(list.x + x1.min(x2), top, (x1 - x2).abs(), bottom - top);
             self.fill(rect, 4.0, p.accent.with_alpha(24));
             self.look.ops.push(DrawOp::Stroke { rect, radius: 4.0, colour: p.accent, width: 1.0 });
         }
-        if state.entries.len() > state.visible {
-            let share = state.visible as f32 / state.entries.len() as f32;
-            let thumb = (list.h * share).max(24.0);
-            let left = (state.entries.len() - state.visible) as f32;
-            let y = list.y + (list.h - thumb) * state.top as f32 / left;
-            self.fill(RectF::new(self.frame.width - 7.0, y, 3.0, thumb), 1.5, p.text_muted.with_alpha(140));
+        if let Some((track, thumb)) = bar(state, (self.frame.width, self.frame.height)) {
+            // Wider where it can be taken hold of.
+            let held = state.grip.is_some();
+            let (wide, alpha) = if held || self.hovers(&Target::Bar) { (6.0, 200) } else { (3.0, 140) };
+            let rect = RectF::new(track.right() - 4.0 - wide, thumb.y, wide, thumb.h);
+            self.fill(rect, wide / 2.0, p.text_muted.with_alpha(alpha));
+            self.look.hits.push((track, Target::Bar));
         }
     }
 
@@ -373,13 +480,19 @@ fn summary(state: &State) -> String {
         return "Reading…".into();
     }
     let count = match state.entries.len() {
+        count if state.partial => format!("{count} items so far"),
         1 => "1 item".to_string(),
         count => format!("{count} items"),
     };
     let chosen = state.chosen;
     let what = match chosen.count {
         0 => return count,
-        1 => state.entries.iter().find(|entry| entry.chosen).map_or(String::new(), |entry| entry.name.clone()),
+        1 => {
+            // Nearly always the one under the cursor; the whole list is long to go through for each frame.
+            let cursor = state.cursor.and_then(|cursor| state.entries.get(cursor)).filter(|entry| entry.chosen);
+            let only = cursor.or_else(|| state.entries.iter().find(|entry| entry.chosen));
+            only.map_or(String::new(), |entry| entry.name.clone())
+        }
         chosen => format!("{chosen} chosen"),
     };
     // The size of a folder is not known, so a sum with one in it would mislead.
@@ -456,12 +569,17 @@ pub fn samples() -> Vec<(&'static str, State)> {
     press(&mut several, 7, true);
     press(&mut several, 7, true);
     let mut framed = list.clone();
-    framed.fit(12);
+    framed.fit(384.0);
     press(&mut framed, 2, false);
     framed.hold((330.0, 2.4), Modifiers::default());
     framed.drag((60.0, 6.7));
     press(&mut list, 2, false);
-    vec![("list", list), ("several", several), ("framed", framed), ("empty", empty), ("gone", gone)]
+    let mut typing = list.clone();
+    typing.press(&Target::Path, 1, Modifiers::default());
+    r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
+    typing.offered(r"~\Pictures\", ["Kyoto", "Kyoto 2024", "Kobe, two days"].map(String::from).into());
+    typing.typing.as_mut().expect("just opened").offer = Some(1);
+    vec![("list", list), ("several", several), ("framed", framed), ("typing", typing), ("empty", empty), ("gone", gone)]
 }
 
 #[cfg(test)]
@@ -478,14 +596,15 @@ mod tests {
 
     fn frame(width: f32, height: f32) -> Frame {
         let now = LocalTime::from_epoch_seconds(1_798_200_000);
-        Frame { width, height, maximised: false, active: true, hover: None, caption: None, now }
+        Frame { width, height, scale: 1.0, maximised: false, active: true, hover: None, caption: None, now }
     }
 
     #[test]
     fn everything_that_takes_clicks_is_in_the_window_and_clear_of_its_buttons() {
         for (width, height) in [(360.0, 240.0), (560.0, 400.0), (1100.0, 700.0), (3000.0, 1600.0)] {
             for (name, mut state) in samples() {
-                state.fit(rows(height, 32.0));
+                state.fit(strip(width, height).h);
+                state.scroll_by(50.0, false);
                 for (rect, target) in look(&state, &frame(width, height), &Theme::default(), &Fixed).hits {
                     let inside = rect.x >= 0.0 && rect.right() <= width && rect.bottom() <= height && rect.w > 0.0;
                     assert!(inside && rect.y >= CAPTION_HEIGHT, "{name} at {width}: {target:?} {rect:?}");
@@ -498,17 +617,41 @@ mod tests {
     fn a_spot_is_the_row_drawn_there() {
         let (_, mut state) = samples().remove(0);
         let size = (900.0, 600.0);
-        state.fit(rows(size.1, 32.0));
-        state.scroll(5);
+        let room = strip(size.0, size.1).h;
+        state.fit(room);
+        state.scroll_by(5.25 * 32.0, false);
         for (rect, target) in look(&state, &frame(size.0, size.1), &Theme::default(), &Fixed).hits {
             let Target::Row(i) = target else { continue };
             let ((x, row), beyond) = spot(&state, size, rect.x + 7.0, rect.y + rect.h / 2.0);
-            assert_eq!((x, row, beyond), (7.0, i as f32 + 0.5, 0.0));
+            assert_eq!((x, row as usize, beyond), (7.0, i, 0.0));
         }
         let ((_, above), up) = spot(&state, size, 300.0, 0.0);
         let ((_, below), down) = spot(&state, size, 300.0, 600.0);
-        assert_eq!((above, below), (5.0, (5 + state.visible) as f32));
+        assert_eq!((above, below), (5.25, 5.25 + f64::from(room) / 32.0));
         assert!(up < 0.0 && down > 0.0);
+    }
+
+    #[test]
+    fn the_scroll_bar_follows_the_pointer_from_end_to_end() {
+        let (_, mut state) = samples().remove(0);
+        let size = (900.0, 600.0);
+        // So many that the thumb is as short as it gets.
+        state.listed(Ok((0..1_000_000).map(|i| Entry::new(format!("{i}").into(), false, 1, 0, false)).collect()));
+        state.fit(strip(size.0, size.1).h);
+        let top = strip(size.0, size.1).y;
+        assert_eq!(grip(&state, size, top + 5.0), Some(Ok(5.0)));
+        assert_eq!(grip(&state, size, top + 300.0), Some(Err(true)));
+        for (y, expected) in [(top + 5.0, 0.0), (9999.0, state.end()), (-50.0, 0.0)] {
+            state.scroll_to(pulled(&state, size, 5.0, y).unwrap());
+            assert_eq!(state.scroll, expected);
+        }
+        state.scroll_to(state.end());
+        assert_eq!(state.in_view().end, 1_000_000);
+        let look = look(&state, &frame(size.0, size.1), &Theme::default(), &Fixed);
+        let last = look.hits.iter().rfind(|(_, target)| *target == Target::Row(999_999)).unwrap().0;
+        assert_eq!((last.h, last.bottom()), (32.0, strip(size.0, size.1).bottom()), "all of the last row shows");
+        state.listed(Ok(Vec::new()));
+        assert_eq!(grip(&state, size, top), None);
     }
 
     #[test]
@@ -516,12 +659,12 @@ mod tests {
         let (_, mut state) = samples().remove(0);
         let many = (0..100_000).map(|i| Entry::new(format!("{i}").into(), false, 1, 0, false)).collect();
         state.listed(Ok(many));
-        state.fit(10);
-        state.scroll(50_000);
+        state.fit(strip(900.0, 600.0).h);
+        state.scroll_by(50_000.5 * 32.0, false);
         let look = look(&state, &frame(900.0, 600.0), &Theme::default(), &Fixed);
         let rows = look.hits.iter().filter(|(_, target)| matches!(target, Target::Row(_)));
-        assert_eq!(rows.count(), 10);
-        assert!(look.ops.len() < 200);
+        assert_eq!(rows.count(), 15);
+        assert!(look.ops.len() + look.rows.len() < 200);
     }
 
     #[test]

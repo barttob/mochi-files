@@ -23,7 +23,6 @@
   folder; only a watch further up would avoid it, and that one would hear of everything below.
 - When another program renames the folder shown itself, the window learns of it when it next comes to the front.
 - When sorted by date or size, a file that keeps growing moves through the list.
-- A frame dragged past the rows in sight scrolls by whole rows (ROADMAP, phase 1, number 6).
 
 ## Checked
 

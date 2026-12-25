@@ -1,5 +1,6 @@
 //! The window itself: turns Windows' events and the threads' news into changes of `State`, and paints. Built like
-//! Mochi Tune's (reference/tools/tune/kit.rs): a solid panel, one painted surface on it, one handler that never waits.
+//! Mochi Tune's (reference/tools/tune/kit.rs): a solid panel, painted surfaces on it, one handler that never waits.
+//! The rows have a surface of their own, which cuts them off at the list's edges and is all that scrolling paints.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -11,23 +12,23 @@ use files_services::{Desk, News};
 use mochi_core::geometry::Rect;
 use mochi_glaze::{Scheme, Theme};
 use mochi_look::LookWatch;
+use mochi_ui::{DrawOp, edit};
 use mochi_windows::composition::{Compositor, Fill, Layer, Panel};
 use mochi_windows::paint::{Painter, Surface};
 use mochi_windows::window::{self, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec};
 use mochi_windows::{composition, locale, monitors, process};
 
+use crate::frames::Frames;
 use crate::logic::{Ask, Spot, State, Target};
 use crate::view::{self, Frame, Look};
 
 /// The window's size on its first start and the least it may have, DIPs.
 const SIZE: (f32, f32) = (1080.0, 700.0);
 const LEAST: (f32, f32) = (420.0, 320.0);
-/// Rows a notch of the wheel moves.
-const NOTCH: i32 = 3;
+/// Rows a notch of the wheel moves, and what Windows calls one.
+const NOTCH: f64 = 3.0;
+const WHEEL_DELTA: i32 = 120;
 const EXIT_TIMER: usize = 1;
-/// Scrolls while a frame is dragged past the rows in sight. It runs only then.
-const ROLL_TIMER: usize = 2;
-const ROLL_MS: u32 = 30;
 const VK_CONTROL: u16 = 0x11;
 
 pub struct Options {
@@ -45,20 +46,24 @@ struct Files {
     hover: Option<Target>,
     /// Where the pointer is, while it is over the window or drags a frame.
     pointer: Option<(i32, i32)>,
-    /// `ROLL_TIMER` runs.
-    rolling: bool,
+    /// How far past the rows in sight a frame is dragged, DIPs, which scrolls them.
+    beyond: f32,
+    frames: Frames,
     caption: Option<CaptionButton>,
     active: bool,
     /// The number of the read under way.
     asked: u64,
-    /// Parts of a wheel notch not used yet: touchpads send small ones.
-    wheel: i32,
     themes: Receiver<Theme>,
     looks: LookWatch,
     desk: Desk,
     panel: Panel,
     surface: Surface,
-    /// Holds the panel and surface on the window.
+    rows: Surface,
+    /// Where `rows` is, pixels from the top.
+    rows_at: i32,
+    /// What is on the two surfaces; None when that is not known.
+    drawn: [Option<Vec<DrawOp>>; 2],
+    /// Holds the panel and surfaces on the window.
     layer: Layer,
     painter: Painter,
     /// Kept for the painter and layer, which draw through it; dropped last.
@@ -95,6 +100,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     let panel = layer.add_panel(0.0, 0.0, 1.0, 1.0, 0.0, Fill::Solid(theme.palette.surface.with_alpha(255)))?;
     let surface = painter.surface(1, 1)?;
     layer.add_surface(&surface, 0.0, 0.0)?;
+    let rows = painter.surface(1, 1)?;
     let (tx, themes) = channel();
     let waker = window.waker();
     let looks = LookWatch::start(move |theme| {
@@ -108,21 +114,25 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         look: Look::default(),
         hover: None,
         pointer: None,
-        rolling: false,
+        beyond: 0.0,
+        frames: Frames::new(waker),
         caption: None,
         active: true,
         asked: 0,
-        wheel: 0,
         themes,
         looks,
         desk: Desk::new(waker, options.settings),
         panel,
         surface,
+        rows,
+        rows_at: -1,
+        drawn: [None, None],
         layer,
         painter,
         _compositor: compositor,
         window,
     };
+    files.state.glides = files.theme.motion;
     files.ask(Some(Ask::Read));
     files.fit();
     files.paint();
@@ -155,10 +165,14 @@ impl Files {
     fn ask(&mut self, ask: Option<Ask>) {
         match ask {
             Some(Ask::Read) => {
-                let state = &self.state;
-                self.asked = self.desk.read(state.here().to_path_buf(), state.config.view.hidden, state.order);
+                let (state, hidden) = (&self.state, self.state.config.view.hidden);
+                self.asked = self.desk.read(state.here().to_path_buf(), hidden, state.order, state.is_arriving());
             }
             Some(Ask::Open(path)) => self.desk.open(path),
+            Some(Ask::Find(text)) => self.desk.find(text, self.state.here().to_path_buf()),
+            Some(Ask::Folders(text)) => {
+                self.desk.folders(text, self.state.here().to_path_buf(), self.state.config.view.hidden);
+            }
             None => {}
         }
     }
@@ -172,12 +186,22 @@ impl Files {
         for news in news {
             match news {
                 News::Folder { asked, entries } if asked == self.asked && self.desk.is_latest(asked) => {
-                    self.state.listed(entries);
+                    let old = self.state.listed(entries);
+                    self.desk.discard(old);
+                }
+                News::Part { asked, entries } if asked == self.asked && self.desk.is_latest(asked) => {
+                    let old = self.state.part(entries);
+                    self.desk.discard(old);
                 }
                 News::Changes { asked, changes } if asked == self.asked && self.desk.is_latest(asked) => {
                     self.state.changed(changes);
                 }
-                News::Folder { .. } | News::Changes { .. } => {}
+                News::Folder { .. } | News::Part { .. } | News::Changes { .. } => {}
+                News::Found { text, found } => {
+                    let ask = self.state.found(&text, found);
+                    self.ask(ask);
+                }
+                News::Folders { text, names } => self.state.offered(&text, names),
                 News::Places(places) => self.state.places = places,
                 News::Settings(Ok(config)) => {
                     let ask = self.state.set_config(config);
@@ -199,13 +223,20 @@ impl Files {
                 self.panel = panel;
             }
         }
+        self.state.glides = theme.motion;
         self.theme = theme;
     }
 
-    /// Tells the state how many rows fit now.
+    /// The window's size, DIPs.
+    fn size(&self) -> (f32, f32) {
+        let (scale, (w, h)) = (self.scale(), self.window.client_size());
+        (w as f32 / scale, h as f32 / scale)
+    }
+
+    /// Tells the state how much of the list is in sight now.
     fn fit(&mut self) {
-        let height = self.window.client_size().1 as f32 / self.scale();
-        self.state.fit(view::rows(height, *self.state.config.view.row_height.get_ref()));
+        let (width, height) = self.size();
+        self.state.fit(view::strip(width, height).h);
     }
 
     /// A failed paint leaves the last frame; the next change tries again.
@@ -217,21 +248,52 @@ impl Files {
         let scale = self.scale();
         let (w, h) = self.window.client_size();
         let (w, h) = (w.max(1) as u32, h.max(1) as u32);
+        let (width, height) = (w as f32 / scale, h as f32 / scale);
         if self.surface.size() != (w, h) {
+            self.drawn[0] = None;
             self.surface.resize(w, h)?;
             self.panel.set_rect(0.0, 0.0, w as f32, h as f32)?;
         }
+        let strip = view::strip(width, height);
+        let (top, bottom) = ((strip.y * scale).round() as i32, (strip.bottom() * scale).round() as i32);
+        if self.rows_at != top {
+            // A surface stays where it was put, so another scale takes a new one. The old one shows nothing.
+            self.rows.resize(1, 1)?;
+            self.painter.draw(&self.rows, &[], scale)?;
+            self.rows = self.painter.surface(1, 1)?;
+            self.layer.add_surface(&self.rows, 0.0, top as f32)?;
+            self.rows_at = top;
+        }
+        let strip_size = (w, (bottom - top).max(1) as u32);
+        if self.rows.size() != strip_size {
+            self.drawn[1] = None;
+            self.rows.resize(strip_size.0, strip_size.1)?;
+        }
         let frame = Frame {
-            width: w as f32 / scale,
-            height: h as f32 / scale,
+            width,
+            height,
+            scale,
             maximised: self.window.is_maximised(),
             active: self.active,
             hover: self.hover.clone(),
             caption: self.caption,
             now: locale::now(),
         };
-        self.look = view::look(&self.state, &frame, &self.theme, self.painter.measurer());
-        self.painter.draw(&self.surface, &self.look.ops, scale)
+        let mut look = view::look(&self.state, &frame, &self.theme, self.painter.measurer());
+        let mut all = std::mem::take(&mut look.ops);
+        all.extend(look.over.iter().cloned());
+        let up = -top as f32 / scale;
+        let rows = std::mem::take(&mut look.rows).into_iter().chain(std::mem::take(&mut look.over));
+        let rows = rows.map(|op| op.offset(0.0, up)).collect();
+        self.look = look;
+        for ((surface, ops), drawn) in [(&self.surface, all), (&self.rows, rows)].into_iter().zip(&mut self.drawn) {
+            if drawn.as_ref() != Some(&ops) {
+                *drawn = None;
+                self.painter.draw(surface, &ops, scale)?;
+                *drawn = Some(ops);
+            }
+        }
+        Ok(())
     }
 
     /// Looks what is under the pointer now that something was drawn elsewhere. Whether that is another thing.
@@ -244,26 +306,72 @@ impl Files {
 
     /// Where in the list the pointer is, and how far past the rows in sight, DIPs.
     fn spot(&self, (x, y): (i32, i32)) -> (Spot, f32) {
-        let (scale, (w, h)) = (self.scale(), self.window.client_size());
-        view::spot(&self.state, (w as f32 / scale, h as f32 / scale), x as f32 / scale, y as f32 / scale)
+        let scale = self.scale();
+        view::spot(&self.state, self.size(), x as f32 / scale, y as f32 / scale)
     }
 
-    /// The pointer moved, or the rows under it, while the button is down in the list. Whether to draw again.
+    /// The pointer moved, or the rows under it, while it holds the list or the scroll bar. Whether to draw again.
     fn drag(&mut self) -> bool {
         let Some(pointer) = self.pointer else { return false };
+        if let Some(grip) = self.state.grip {
+            if let Some(at) = view::pulled(&self.state, self.size(), grip, pointer.1 as f32 / self.scale()) {
+                self.state.scroll_to(at);
+            }
+            return true;
+        }
         let (at, beyond) = self.spot(pointer);
         let changed = self.state.drag(at);
-        self.roll(beyond != 0.0 && self.state.frame().is_some());
+        self.beyond = if self.state.frame().is_some() { beyond } else { 0.0 };
         changed
     }
 
-    fn roll(&mut self, on: bool) {
-        if on && !self.rolling {
-            self.window.set_timer(ROLL_TIMER, ROLL_MS);
-        } else if !on && self.rolling {
-            self.window.kill_timer(ROLL_TIMER);
+    /// The pointer lets go of what it held.
+    fn let_go(&mut self) {
+        self.state.let_go();
+        self.beyond = 0.0;
+    }
+
+    /// Moves what is in motion on for `seconds`.
+    fn advance(&mut self, seconds: f64) {
+        self.state.glide(seconds);
+        if self.beyond != 0.0 {
+            // Faster the further away: from two rows a second to a hundred.
+            let speed = f64::from(self.beyond) * 24.0;
+            self.state.scroll_by(speed.signum() * speed.abs().clamp(64.0, 3200.0) * seconds, false);
+            self.drag();
         }
-        self.rolling = on;
+    }
+
+    /// The left button came down on the scroll bar.
+    fn press_bar(&mut self, y: i32) {
+        match view::grip(&self.state, self.size(), y as f32 / self.scale()) {
+            Some(Ok(grip)) => {
+                self.state.scroll_to(self.state.scroll);
+                self.state.grip = Some(grip);
+                self.window.capture();
+            }
+            Some(Err(below)) => self.state.page(below),
+            None => {}
+        }
+    }
+
+    /// Gives an event to the path being typed first. False when it is not for that.
+    fn typing(&mut self, event: &WindowEvent) -> bool {
+        let scale = self.scale();
+        let Some(typing) = &mut self.state.typing else { return false };
+        let measure = self.painter.measurer();
+        if let Some(changed) = self.window.text_mouse(&mut typing.text, event, scale, (0.0, 0.0), measure) {
+            if changed {
+                self.paint();
+            }
+            return true;
+        }
+        let WindowEvent::Key { vk, modifiers } = *event else { return false };
+        let Some(edit) = edit::key(vk, modifiers) else { return false };
+        let ask = self.state.edit(edit, &self.window);
+        self.ask(ask);
+        self.paint();
+        true
     }
 
     fn target(&self, x: i32, y: i32) -> Option<Target> {
@@ -273,9 +381,26 @@ impl Files {
 
     /// Handles one event; false closes the window.
     fn event(&mut self, event: WindowEvent) -> bool {
+        let typed = self.state.typing.is_some();
+        let stays = self.typing(&event) || self.handle(event);
+        if typed && self.state.typing.is_none() {
+            self.window.set_text_cursor(false);
+        }
+        if !self.frames.run(self.state.is_gliding() || self.beyond != 0.0) {
+            // Without a beat it is there at once.
+            self.state.glide(f64::INFINITY);
+            self.paint();
+        }
+        stays
+    }
+
+    fn handle(&mut self, event: WindowEvent) -> bool {
         match event {
             WindowEvent::CloseRequested | WindowEvent::Timer(EXIT_TIMER) => return false,
             WindowEvent::Wake => {
+                if let Some(seconds) = self.frames.due() {
+                    self.advance(seconds);
+                }
                 self.woke();
                 self.paint();
                 if !self.point() {
@@ -295,27 +420,14 @@ impl Files {
                 self.pointer = None;
                 self.hover = None;
             }
-            WindowEvent::Timer(ROLL_TIMER) => {
-                let Some(pointer) = self.pointer.filter(|_| self.state.is_held()) else {
-                    self.roll(false);
-                    return true;
-                };
-                let beyond = self.spot(pointer).1;
-                // Faster the further away.
-                let rows = 1 + (beyond.abs() / 32.0) as isize;
-                self.state.scroll(if beyond < 0.0 { -rows } else { rows });
-                self.drag();
-            }
             WindowEvent::Click { button: MouseButton::Left, x, y } if self.state.is_held() => {
                 self.pointer = Some((x, y));
-                self.state.let_go();
-                self.roll(false);
+                self.let_go();
                 self.window.release_capture();
                 self.point();
             }
             WindowEvent::CaptureLost if self.state.is_held() => {
-                self.state.let_go();
-                self.roll(false);
+                self.let_go();
                 self.pointer = None;
                 self.hover = None;
             }
@@ -324,18 +436,21 @@ impl Files {
                 let Some(target) = self.target(x, y) else { return true };
                 let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
                 let ask = self.state.press(&target, press.clicks, held);
-                if ask.is_none() && matches!(target, Target::Row(_) | Target::Space) {
-                    self.pointer = Some((x, y));
-                    self.state.hold(self.spot((x, y)).0, held);
-                    self.window.capture();
+                self.pointer = Some((x, y));
+                match target {
+                    Target::Row(_) | Target::Space if ask.is_none() => {
+                        self.state.hold(self.spot((x, y)).0, held);
+                        self.window.capture();
+                    }
+                    Target::Bar => self.press_bar(y),
+                    _ => {}
                 }
                 self.ask(ask);
             }
             WindowEvent::Wheel { delta, x, y } => {
-                self.wheel += delta * NOTCH;
-                let rows = self.wheel / 120;
-                self.wheel %= 120;
-                self.state.scroll(-rows as isize);
+                let dips = -f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH * self.state.row();
+                // Touchpads send small steps, already smooth and right under the fingers.
+                self.state.scroll_by(dips, delta % WHEEL_DELTA == 0);
                 self.pointer = Some((x, y));
                 if self.state.is_held() {
                     self.drag();
@@ -348,10 +463,15 @@ impl Files {
                 let ask = self.state.key(vk, modifiers);
                 self.ask(ask);
             }
-            WindowEvent::Char(ch) => self.state.type_char(ch, Instant::now()),
+            WindowEvent::Char(ch) => {
+                let ask = self.state.type_char(ch, Instant::now());
+                self.ask(ask);
+            }
             WindowEvent::Activated(active) => {
                 let back = active && !self.active;
                 self.active = active;
+                // Whatever may have been lost while away is painted again.
+                self.drawn = [None, None];
                 if back {
                     // Some servers do not say when something changes.
                     let ask = self.state.refresh();

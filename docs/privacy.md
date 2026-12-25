@@ -4,7 +4,8 @@ Mochi Files has no account, no telemetry and no ads. **It goes online for nothin
 something is not listed here, Mochi Files does not do it.
 
 A folder on a server, or in a cloud drive you set up in Windows, is read through Windows when you go there. Mapped network drives are
-looked for when Mochi Files starts and when a drive comes or goes.
+looked for when Mochi Files starts and when a drive comes or goes. While you type a path, the folder you have typed so far is
+read for its names, on a server too.
 
 ## What it reads besides the folders you open
 
