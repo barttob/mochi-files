@@ -14,8 +14,14 @@ Usage:
 
 #[derive(Debug, PartialEq)]
 pub enum Role {
-    Window { folder: Option<PathBuf>, config: Option<PathBuf>, exit_after_ms: Option<u32> },
+    Window {
+        folder: Option<PathBuf>,
+        config: Option<PathBuf>,
+        exit_after_ms: Option<u32>,
+    },
     Render(Render),
+    /// Started by the window for itself (`files_services::icons`); not in `USAGE`.
+    Icons,
     Help,
 }
 
@@ -31,6 +37,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, Stri
     let mut arguments = arguments.into_iter().peekable();
     match arguments.peek().and_then(|first| first.to_str()) {
         Some("help" | "--help" | "-h") => return Ok(Role::Help),
+        Some(files_services::icons::ROLE) => return Ok(Role::Icons),
         Some("render") => {
             arguments.next();
             let mut render = Render { light: false, scale: 1.0, out: r"target\render".into() };

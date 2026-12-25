@@ -7,6 +7,9 @@ A folder on a server, or in a cloud drive you set up in Windows, is read through
 looked for when Mochi Files starts and when a drive comes or goes. While you type a path, the folder you have typed so far is
 read for its names, on a server too.
 
+A shortcut can say that its icon is on a server. Windows then asks that server for it when the shortcut comes into sight, as it does in
+Explorer.
+
 ## What it reads besides the folders you open
 
 | What | Why |

@@ -66,9 +66,14 @@ write down what you find.
 - **Other programs' extensions never run in this process.** Context menus, property sheets, thumbnails, previews and overlay
   icons are other people's code: they hang, leak and crash. Start `mochi-files.exe` again in a role for them (as the shell does with
   its helper roles), talk over a pipe, give up after a time, and end it when it hangs.
-- The shell's own icons and thumbnails come from `IShellItemImageFactory`. `SIIGBF_INCACHEONLY` first, for what is in sight, then
-  the rest in the helper. Icons by extension are asked once for each extension, except for `.exe`, `.lnk`, `.ico` and folders
-  with an icon of their own.
+- The helper is `services/src/icons.rs`: `mochi-files.exe icons-helper`, asked over its standard input and output. Thumbnails and
+  previews go the same way. It is ended after 3 s without an answer and after 10 s without a question, and with the window by a job.
+- `IShellItemImageFactory` gives icons without the shortcut's arrow. Only programs, shortcuts and folders with their own have one here;
+  `read::entry` marks them in `Entry::own_icon` from the name and attributes alone, and never one that is online only. All others
+  have the icon font's, by kind.
+- A folder has an icon of its own only when it is marked read-only or system; that is where Windows looks for a `desktop.ini`.
+- Sizes of folders (`services/src/count.rs`) are the sum of the files' lengths, not of the space on the disk. Files with several names in
+  it (hard links, as in `WinSxS`) count once for each. Links to elsewhere are left out.
 - `HICON`s and `HBITMAP`s cost handles, 10,000 for a process at most. Keep a limited number, and prefer `Picture`.
 - The clipboard and drag and drop are in `mochi_windows::dragdrop`: copy, cut and paste work with Explorer both ways. After a cut and
   paste, tell the source (`Performed DropEffect`).

@@ -127,7 +127,7 @@ pub fn apply(entries: &mut Vec<Entry>, changes: Vec<Change>, order: Order, marks
             entry_now.chosen |= entry.chosen;
             entry_now.kept |= entry.kept;
             for (mark, follows) in marks.iter().zip(&mut following) {
-                if mark.follows && mark.index == i {
+                if mark.index == i {
                     *follows = Some(new);
                 }
             }
@@ -154,8 +154,9 @@ pub fn apply(entries: &mut Vec<Entry>, changes: Vec<Change>, order: Order, marks
     for (mark, follows) in marks.iter_mut().zip(following) {
         let followed = follows.and_then(|follows| new.iter().position(|(i, _)| *i == follows));
         mark.index = match followed {
-            Some(at) => places[at] + at,
-            None => mark.index + places.partition_point(|&place| place <= mark.index),
+            // An entry that only has a new date or size goes back between the same two, and so does its place.
+            Some(at) if mark.follows || places[at] == mark.index => places[at] + at,
+            _ => mark.index + places.partition_point(|&place| place <= mark.index),
         };
     }
     let mut merged = Vec::with_capacity(entries.len() + new.len());
@@ -234,6 +235,10 @@ mod tests {
         apply(&mut entries, vec![Change::Is(sized("b", 9))], order, &mut marks);
         assert_eq!(marks.map(|mark| mark.index), [1, 3]);
         assert_eq!(entries[1].name, "c");
+        // Written to again and again, as a log is: nothing may move.
+        apply(&mut entries, vec![Change::Is(sized("c", 3)), Change::Is(sized("aa", 1))], order, &mut marks);
+        assert_eq!(marks.map(|mark| mark.index), [2, 4]);
+        assert_eq!(entries[2].name, "c");
     }
 
     #[test]

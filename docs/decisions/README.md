@@ -10,3 +10,4 @@ and hold here too unless one here says otherwise.
 | [0002](0002-window.md) | One state, drawn whole, with only the rows in sight; a thread for each read | Accepted |
 | [0003](0003-following.md) | The thread that read a folder follows it, and changes go into the list in place | Accepted |
 | [0004](0004-scrolling.md) | Rows on a surface of their own, moved by a thread that is there only while they move | Accepted |
+| [0005](0005-icons.md) | Icons from a helper process, one question at a time over its standard input and output | Accepted |

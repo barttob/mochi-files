@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "files-core",
  "files-windows",
+ "mochi-core",
  "mochi-windows",
 ]
 
@@ -32,6 +33,7 @@ version = "0.1.0"
 dependencies = [
  "files-core",
  "files-services",
+ "files-windows",
  "mochi-core",
  "mochi-glaze",
  "mochi-look",
@@ -76,6 +78,7 @@ name = "mochi-files"
 version = "0.1.0"
 dependencies = [
  "files-core",
+ "files-services",
  "files-window",
  "mochi-core",
  "mochi-glaze",

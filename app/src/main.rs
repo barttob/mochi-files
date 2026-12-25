@@ -27,6 +27,7 @@ fn main() -> ExitCode {
             files_window::run(files_window::Options { folder, settings, exit_after_ms }).map_err(|e| e.to_string())
         }
         Role::Render(options) => render::run(&options),
+        Role::Icons => files_services::icons::help().map_err(|error| error.to_string()),
         Role::Help => {
             println!("{}", args::USAGE);
             Ok(())

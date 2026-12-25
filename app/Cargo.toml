@@ -10,6 +10,7 @@ build = "build.rs"
 
 [dependencies]
 files-core.workspace = true
+files-services.workspace = true
 files-window.workspace = true
 mochi-core.workspace = true
 mochi-glaze.workspace = true

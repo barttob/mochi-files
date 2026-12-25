@@ -1,10 +1,11 @@
 //! What the window draws and where its clicks go, in DIPs from its top left. Pure, so that `mochi-files render` and
 //! tests see what the window shows. Rows are apart from the rest, since they are cut off at the edges of the list.
 
-use files_core::entry::{Column, Entry};
+use files_core::entry::{Column, Counted, Entry};
 use files_core::history::Step;
 use files_core::sizes;
-use files_services::Place;
+use files_services::{Count, Place};
+use mochi_core::events::Picture;
 use mochi_core::time::LocalTime;
 use mochi_glaze::{Rgba, TextSize, Theme};
 use mochi_ui::edit::Modifiers;
@@ -28,7 +29,8 @@ const OFFER: f32 = 32.0;
 /// How wide the folders offered for a typed path are at most.
 const OFFERS_WIDE: f32 = 520.0;
 const STEP: f32 = 32.0;
-const ICON: f32 = 18.0;
+/// How wide and high icons are.
+pub const ICON: f32 = 18.0;
 /// Each column after the name, how wide it is, and how wide the list must be to have it.
 const COLUMNS: [(Column, f32, f32); 3] =
     [(Column::Modified, 136.0, 420.0), (Column::Kind, 110.0, 620.0), (Column::Size, 84.0, 320.0)];
@@ -47,8 +49,8 @@ pub struct Frame {
     pub active: bool,
     pub hover: Option<Target>,
     pub caption: Option<CaptionButton>,
-    /// Now, for its offset from UTC.
-    pub now: LocalTime,
+    /// A time in seconds since 1970-01-01 UTC, in words.
+    pub date: fn(i64) -> String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -389,18 +391,29 @@ impl Draw<'_> {
             let target = Target::Row(i);
             let pointed = self.hovers(&target);
             self.back(rect, entry.chosen, ringed == Some(i), pointed);
-            let (icon, mut tint) = glyph_of(entry, self.theme);
-            if entry.hidden {
-                tint = tint.with_alpha(120);
+            if let Some(picture) = state.icon(entry) {
+                // On whole pixels, for which it was made.
+                let whole = |at: f32| (at * self.frame.scale).round() / self.frame.scale;
+                let place = RectF::new(whole(rect.x + INSET), whole(rect.y + (rect.h - ICON) / 2.0), ICON, ICON);
+                self.look.ops.push(DrawOp::Picture { rect: place, radius: 0.0, picture: picture.clone() });
+            } else {
+                let (icon, mut tint) = glyph_of(entry, self.theme);
+                if entry.hidden {
+                    tint = tint.with_alpha(120);
+                }
+                self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), icon, 16.0, tint);
             }
-            self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), icon, 16.0, tint);
             for &(column, x, width) in &columns {
                 let text = match column {
                     Column::Name => entry.name.clone(),
-                    Column::Modified => self.frame.now.local_of_utc(entry.modified).to_iso().replace('T', " "),
+                    Column::Modified => (self.frame.date)(entry.modified),
                     Column::Kind => entry.kind(),
-                    Column::Size if entry.folder => continue,
-                    Column::Size => sizes::words(entry.size),
+                    Column::Size => match entry.counted {
+                        Counted::No if entry.folder => continue,
+                        Counted::No | Counted::Done => sizes::words(entry.size),
+                        Counted::Going => format!("{}…", sizes::words(entry.size)),
+                        Counted::Partly => format!("{}+", sizes::words(entry.size)),
+                    },
                 };
                 let name = column == Column::Name && !entry.hidden;
                 let (size, colour) =
@@ -438,7 +451,27 @@ impl Draw<'_> {
             Some(notice) => (notice.clone(), p.warning),
             None => (summary(state), p.text_muted),
         };
-        self.text(RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h), text, TextSize::Caption, colour);
+        let mut room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
+        if state.notice.is_none() && state.chosen.uncounted > 0 {
+            // At the right, so that it stays where it is while names change; only where the words leave room for it.
+            let words = if state.chosen.count == 1 { "Count its size" } else { "Count their size" };
+            let font = self.font(TextSize::Caption);
+            let key = "Ctrl+I";
+            let (wide, key_wide) = (self.measure.text(words, &font).0, self.measure.text(key, &font).0);
+            let button = wide + key_wide + 8.0 + 2.0 * INSET;
+            if self.measure.text(&text, &font).0 + button + INSET <= room.w {
+                let place = RectF::new(room.right() + INSET - button, rect.y + 4.0, button, rect.h - 8.0);
+                let pointed = self.hovers(&Target::Count);
+                self.back(place, false, false, pointed);
+                let x = place.x + INSET;
+                self.text(RectF::new(x, place.y, wide + 2.0, place.h), words, TextSize::Caption, p.accent);
+                let after = RectF::new(x + wide + 8.0, place.y, key_wide + 2.0, place.h);
+                self.text(after, key, TextSize::Caption, p.text_muted);
+                self.look.hits.push((place, Target::Count));
+                room.w -= button;
+            }
+        }
+        self.text(room, text, TextSize::Caption, colour);
     }
 
     /// The window's own buttons, as Mochi Tune draws them (reference/tools/tune/kit.rs).
@@ -495,11 +528,16 @@ fn summary(state: &State) -> String {
         }
         chosen => format!("{chosen} chosen"),
     };
-    // The size of a folder is not known, so a sum with one in it would mislead.
-    if chosen.folders > 0 {
-        return format!("{count}   ·   {what}");
+    let size = sizes::words(chosen.bytes);
+    match chosen {
+        // A sum without some of it would mislead.
+        chosen if chosen.uncounted > 0 => format!("{count}   ·   {what}"),
+        chosen if chosen.counting > 0 => format!("{count}   ·   {what}, {size} so far…"),
+        chosen if chosen.partly > 0 => {
+            format!("{count}   ·   {what}, at least {size}: Windows does not let you look into all of it")
+        }
+        _ => format!("{count}   ·   {what}, {size}"),
     }
-    format!("{count}   ·   {what}, {}", sizes::words(chosen.bytes))
 }
 
 fn place_glyph(place: &Place) -> char {
@@ -529,6 +567,11 @@ fn glyph_of(entry: &Entry, theme: &Theme) -> (char, Rgba) {
         _ => glyph::FILE,
     };
     (glyph, theme.palette.text_muted)
+}
+
+/// Dates in the samples, the same on every PC.
+pub fn sample_date(utc: i64) -> String {
+    LocalTime::from_epoch_seconds(utc).to_iso().replace('T', " ")
 }
 
 /// Named looks for `mochi-files render` and tests.
@@ -574,12 +617,36 @@ pub fn samples() -> Vec<(&'static str, State)> {
     framed.hold((330.0, 2.4), Modifiers::default());
     framed.drag((60.0, 6.7));
     press(&mut list, 2, false);
+    let mut icons = list.clone();
+    icons.fit(384.0);
+    icons.entries[0].own_icon = true;
+    icons.icons_to_find();
+    let side = 36;
+    let ring = |x: u32, y: u32| {
+        let far = (x as f32 - 17.5).hypot(y as f32 - 17.5);
+        if (8.0..17.0).contains(&far) { [90, 170, 250, 255] } else { [0; 4] }
+    };
+    let pixels = (0..side * side).flat_map(|i| ring(i % side, i / side)).collect();
+    let (here, food) = (icons.here().to_path_buf(), icons.entries[0].clone());
+    icons.icon_found(&here, food.file_name(), food.modified, Some(Picture::new(side, pixels, None)));
+    press(&mut icons, 0, false);
+    icons.key(0x49, Modifiers { ctrl: true, ..Modifiers::default() });
+    icons.counted(&here, food.file_name(), Count { bytes: 48_211_004, missed: false }, true);
+    press(&mut icons, 1, true);
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
     typing.offered(r"~\Pictures\", ["Kyoto", "Kyoto 2024", "Kobe, two days"].map(String::from).into());
     typing.typing.as_mut().expect("just opened").offer = Some(1);
-    vec![("list", list), ("several", several), ("framed", framed), ("typing", typing), ("empty", empty), ("gone", gone)]
+    vec![
+        ("list", list),
+        ("several", several),
+        ("framed", framed),
+        ("icons", icons),
+        ("typing", typing),
+        ("empty", empty),
+        ("gone", gone),
+    ]
 }
 
 #[cfg(test)]
@@ -595,8 +662,8 @@ mod tests {
     }
 
     fn frame(width: f32, height: f32) -> Frame {
-        let now = LocalTime::from_epoch_seconds(1_798_200_000);
-        Frame { width, height, scale: 1.0, maximised: false, active: true, hover: None, caption: None, now }
+        let date = sample_date;
+        Frame { width, height, scale: 1.0, maximised: false, active: true, hover: None, caption: None, date }
     }
 
     #[test]

@@ -32,6 +32,7 @@ cargo run --release -- C:\Users
 | Ctrl+L, Alt+D, or a click beside the path | type a path. `~`, `%TEMP%` and `shell:startup` work too; Tab completes a folder's name |
 | Tab | to the places at the left, and back |
 | Letters | the next name that starts with them |
+| Ctrl+I | count how much is in the chosen folders |
 | F5 | read the folder again |
 
 Its settings are in `%APPDATA%\MochiFiles\files.toml` ([docs/config.md](docs/config.md)). Colours, corners, fonts and motion

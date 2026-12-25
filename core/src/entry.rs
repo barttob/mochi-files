@@ -13,7 +13,7 @@ pub struct Entry {
     /// `name` in lower case, kept because sorting and typing ahead compare it all the time.
     key: String,
     pub folder: bool,
-    /// Bytes; 0 for folders.
+    /// Bytes; 0 for folders until they are counted.
     pub size: u64,
     /// Seconds since 1970-01-01 UTC.
     pub modified: i64,
@@ -22,6 +22,22 @@ pub struct Entry {
     pub chosen: bool,
     /// Whether it stays chosen whatever the frame being dragged takes in.
     pub kept: bool,
+    /// Whether Windows may know an icon for it alone, as for programs and some folders.
+    pub own_icon: bool,
+    /// For a folder: whether `size` says how much is in it.
+    pub counted: Counted,
+}
+
+/// How far the size of a folder is known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Counted {
+    #[default]
+    No,
+    /// So much so far.
+    Going,
+    /// At least so much: not everything could be looked at.
+    Partly,
+    Done,
 }
 
 impl Entry {
@@ -30,7 +46,19 @@ impl Entry {
             Ok(name) => (name, None),
             Err(real) => (real.to_string_lossy().into_owned(), Some(real.into_boxed_os_str())),
         };
-        Self { key: name.to_lowercase(), name, real, folder, size, modified, hidden, chosen: false, kept: false }
+        Self {
+            key: name.to_lowercase(),
+            name,
+            real,
+            folder,
+            size,
+            modified,
+            hidden,
+            chosen: false,
+            kept: false,
+            own_icon: false,
+            counted: Counted::No,
+        }
     }
 
     /// The name Windows knows it by, which tells it from every other in its folder.
@@ -96,6 +124,8 @@ impl Order {
             Column::Name => natural(&a.key, &b.key),
             Column::Modified => a.modified.cmp(&b.modified),
             Column::Kind => a.extension().cmp(b.extension()),
+            // Folders are not sorted by theirs, which comes later and would make them jump.
+            Column::Size if a.folder || b.folder => Ordering::Equal,
             Column::Size => a.size.cmp(&b.size),
         };
         let compared = if self.descending { compared.reverse() } else { compared };

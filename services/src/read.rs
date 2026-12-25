@@ -8,9 +8,14 @@ use std::time::{Duration, Instant};
 
 use files_core::entry::Entry;
 
+const READ_ONLY: u32 = 0x1;
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
 const FOLDER: u32 = 0x10;
+/// OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: looking into one would download it.
+const ONLINE_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+/// Kinds of files that bring an icon.
+const OWN_ICON: [&str; 9] = ["exe", "lnk", "ico", "url", "scr", "msc", "cpl", "appref-ms", "website"];
 /// Entries between two looks at whether anybody still wants them.
 const LOOK_UP: usize = 512;
 /// When the first part of a folder that takes long is given.
@@ -62,7 +67,11 @@ pub(crate) fn entry(name: OsString, attributes: u32, size: u64, written: u64, hi
     }
     let folder = attributes & FOLDER != 0;
     let modified = (written / 10_000_000) as i64 - TO_1970;
-    Some(Entry::new(name, folder, if folder { 0 } else { size }, modified, is_hidden))
+    let mut entry = Entry::new(name, folder, if folder { 0 } else { size }, modified, is_hidden);
+    // Windows looks for a folder's own icon only when it has one of these marks, and so does this.
+    let own = if folder { attributes & (READ_ONLY | SYSTEM) != 0 } else { OWN_ICON.contains(&entry.extension()) };
+    entry.own_icon = own && attributes & ONLINE_ONLY == 0;
+    Some(entry)
 }
 
 /// Why a folder cannot be read, for people.
@@ -77,6 +86,16 @@ pub(crate) fn words(error: &io::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn online_only_files_are_never_looked_into_for_an_icon() {
+        let own = |name: &str, attributes| entry(name.into(), attributes, 1, 0, false).unwrap().own_icon;
+        assert!(own("setup.EXE", 0x20) && own("My Music", FOLDER | READ_ONLY));
+        assert!(!own("notes.txt", 0x20) && !own("exe", 0x20) && !own("plain", FOLDER));
+        for online in [0x1000, 0x4_0000, 0x40_0000] {
+            assert!(!own("setup.exe", 0x20 | online) && !own("My Music", FOLDER | READ_ONLY | online));
+        }
+    }
 
     #[test]
     fn reads_names_sizes_and_dates_and_stops_when_overtaken() {

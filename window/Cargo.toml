@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 files-core.workspace = true
 files-services.workspace = true
+files-windows.workspace = true
 mochi-core.workspace = true
 mochi-glaze.workspace = true
 mochi-look.workspace = true

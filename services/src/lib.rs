@@ -5,11 +5,14 @@
 //! gone can hold one up for a minute; the next folder must not wait for it. `Desk::latest` lets an overtaken read stop
 //! early and its answer be dropped.
 
+mod count;
 mod find;
 mod follow;
+pub mod icons;
 mod places;
 mod read;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,9 +23,11 @@ use files_core::config::Config;
 use files_core::entry::{Entry, Order};
 use files_windows::open;
 use files_windows::watch::Stop;
+use mochi_core::events::Picture;
 use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
+pub use count::Count;
 pub use find::Found;
 use follow::{Follow, Told};
 pub use places::Place;
@@ -56,6 +61,20 @@ pub enum News {
         text: String,
         names: Vec<String>,
     },
+    /// The icon of the file `name` in `folder`, as it was when changed at `modified`; None when it has none of its own.
+    Icon {
+        folder: PathBuf,
+        name: OsString,
+        modified: i64,
+        picture: Option<Picture>,
+    },
+    /// How much is in the folder `name` in `folder`, so far or in all.
+    Counted {
+        folder: PathBuf,
+        name: OsString,
+        count: Count,
+        done: bool,
+    },
     Places(Vec<Place>),
     /// files.toml as it is now, or what is wrong with it.
     Settings(Result<Config, String>),
@@ -71,6 +90,10 @@ pub struct Desk {
     latest: Arc<AtomicU64>,
     /// Ends the following of the last folder asked for.
     following: Option<Stop>,
+    /// The number of the last count asked for.
+    count: Arc<AtomicU64>,
+    /// To the thread that finds icons, once there were any to find.
+    icons: Option<Sender<icons::Wanted>>,
     _settings: Option<FileWatch>,
 }
 
@@ -84,7 +107,16 @@ impl Desk {
     /// Reads the places at once, and follows `settings` when there is such a file or its folder.
     pub fn new(waker: Waker, settings: Option<PathBuf>) -> Self {
         let (tx, news) = channel();
-        let mut desk = Self { waker, tx, news, latest: Arc::default(), following: None, _settings: None };
+        let mut desk = Self {
+            waker,
+            tx,
+            news,
+            latest: Arc::default(),
+            following: None,
+            count: Arc::default(),
+            icons: None,
+            _settings: None,
+        };
         desk.refresh_places();
         desk._settings = settings.and_then(|path| desk.watch(path));
         desk
@@ -143,6 +175,46 @@ impl Desk {
             let names = find::folders(&text, &here, hidden);
             tell(News::Folders { text, names });
         });
+    }
+
+    /// Asks for the icons, `side` pixels each way, of the files with these names and dates in `folder`:
+    /// `News::Icon` for each. The last ones asked for come first.
+    pub fn find_icons(&mut self, folder: PathBuf, names: Vec<(OsString, i64)>, side: u32) {
+        let orders = self.icons.take().unwrap_or_else(|| {
+            let (tx, orders) = channel();
+            self.work("files-icons", move |tell| {
+                icons::run(&orders, &|folder, name, modified, picture| {
+                    tell(News::Icon { folder, name, modified, picture });
+                });
+            });
+            tx
+        });
+        // Without the thread there are the icons by kind.
+        let _ = orders.send(icons::Wanted { folder, names: names.into(), side });
+        self.icons = Some(orders);
+    }
+
+    /// Asks how much is in each of the folders with these names in `folder`: `News::Counted`, more than once for each.
+    /// Ends the count before it.
+    pub fn count(&self, folder: PathBuf, names: Vec<OsString>) {
+        let asked = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+        let latest = self.count.clone();
+        self.work("files-count", move |tell| {
+            let overtaken = || latest.load(Ordering::Relaxed) != asked;
+            for name in names {
+                let say = |count, done| {
+                    tell(News::Counted { folder: folder.clone(), name: name.clone(), count, done });
+                };
+                let Some(count) = count::folder(&folder.join(&name), &overtaken, &|count| say(count, false)) else {
+                    return;
+                };
+                say(count, true);
+            }
+        });
+    }
+
+    pub fn stop_counting(&self) {
+        self.count.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Frees a list that is not shown any more; a long one takes too long for the window's thread.

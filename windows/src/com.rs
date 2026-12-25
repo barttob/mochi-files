@@ -3,7 +3,7 @@
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 
 /// A single-threaded apartment, which shell extensions expect, while it lives.
-pub(crate) struct Com(bool);
+pub struct Com(bool);
 
 impl Com {
     pub(crate) fn start() -> Self {

@@ -9,6 +9,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use files_services::{Desk, News};
+use files_windows::dates;
 use mochi_core::geometry::Rect;
 use mochi_glaze::{Scheme, Theme};
 use mochi_look::LookWatch;
@@ -16,7 +17,7 @@ use mochi_ui::{DrawOp, edit};
 use mochi_windows::composition::{Compositor, Fill, Layer, Panel};
 use mochi_windows::paint::{Painter, Surface};
 use mochi_windows::window::{self, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec};
-use mochi_windows::{composition, locale, monitors, process};
+use mochi_windows::{composition, monitors, process};
 
 use crate::frames::Frames;
 use crate::logic::{Ask, Spot, State, Target};
@@ -166,6 +167,9 @@ impl Files {
         match ask {
             Some(Ask::Read) => {
                 let (state, hidden) = (&self.state, self.state.config.view.hidden);
+                if state.is_arriving() {
+                    self.desk.stop_counting();
+                }
                 self.asked = self.desk.read(state.here().to_path_buf(), hidden, state.order, state.is_arriving());
             }
             Some(Ask::Open(path)) => self.desk.open(path),
@@ -173,7 +177,17 @@ impl Files {
             Some(Ask::Folders(text)) => {
                 self.desk.folders(text, self.state.here().to_path_buf(), self.state.config.view.hidden);
             }
+            Some(Ask::Count(names)) => self.desk.count(self.state.here().to_path_buf(), names),
             None => {}
+        }
+    }
+
+    /// Has the icons found that are in sight and not known yet.
+    fn find_icons(&mut self) {
+        let names = self.state.icons_to_find();
+        if !names.is_empty() {
+            let side = (view::ICON * self.scale()).round() as u32;
+            self.desk.find_icons(self.state.here().to_path_buf(), names, side);
         }
     }
 
@@ -202,6 +216,10 @@ impl Files {
                     self.ask(ask);
                 }
                 News::Folders { text, names } => self.state.offered(&text, names),
+                News::Icon { folder, name, modified, picture } => {
+                    self.state.icon_found(&folder, &name, modified, picture);
+                }
+                News::Counted { folder, name, count, done } => self.state.counted(&folder, &name, count, done),
                 News::Places(places) => self.state.places = places,
                 News::Settings(Ok(config)) => {
                     let ask = self.state.set_config(config);
@@ -277,7 +295,7 @@ impl Files {
             active: self.active,
             hover: self.hover.clone(),
             caption: self.caption,
-            now: locale::now(),
+            date: dates::words,
         };
         let mut look = view::look(&self.state, &frame, &self.theme, self.painter.measurer());
         let mut all = std::mem::take(&mut look.ops);
@@ -391,6 +409,9 @@ impl Files {
             self.state.glide(f64::INFINITY);
             self.paint();
         }
+        if stays {
+            self.find_icons();
+        }
         stays
     }
 
@@ -487,6 +508,7 @@ impl Files {
                 self.ask(Some(ask));
             }
             WindowEvent::DpiChanged { suggested, .. } => {
+                self.state.forget_icons();
                 let _ = self.window.set_rect(suggested);
                 self.fit();
             }

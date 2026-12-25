@@ -2,6 +2,9 @@
 //! mochi-windows.
 
 mod com;
+pub mod dates;
+pub mod icon;
+pub mod job;
 pub mod known;
 pub mod open;
 pub mod watch;

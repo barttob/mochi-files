@@ -18,8 +18,7 @@
 
 - Scrolling went by whole rows until [0004](0004-scrolling.md).
 - Changes were seen only when the window came to the front and on F5, until [0003](0003-following.md).
-- Files show icons by kind from the icon font, not their programs' own.
-- Dates use today's offset from UTC, so those from the other half of the year are an hour off where there is daylight saving.
+- Files showed icons by kind only until [0005](0005-icons.md).
 
 ## Checked
 

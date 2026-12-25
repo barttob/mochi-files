@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 
 use files_core::changes::{Change, Mark, apply};
 use files_core::config::Config;
-use files_core::entry::{Column, Entry, Order, starting_with};
+use files_core::entry::{Column, Counted, Entry, Order, starting_with};
 use files_core::history::{History, Step};
 use files_core::typed;
-use files_services::{Found, Place};
+use files_services::{Count, Found, Place};
+use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
 /// Letters typed closer together than this look for one name.
@@ -23,6 +24,8 @@ const DRAG: f32 = 4.0;
 const GLIDE: f64 = 0.05;
 /// The most folders offered to go on a typed path with.
 const OFFERS: usize = 6;
+/// Icons kept for the folder shown.
+const ICONS: usize = 2000;
 
 mod vk {
     pub const BACKSPACE: u16 = 0x08;
@@ -39,6 +42,7 @@ mod vk {
     pub const DOWN: u16 = 0x28;
     pub const A: u16 = 0x41;
     pub const D: u16 = 0x44;
+    pub const I: u16 = 0x49;
     pub const L: u16 = 0x4C;
     pub const F5: u16 = 0x74;
 }
@@ -70,6 +74,8 @@ pub enum Target {
     Path,
     /// By its index in `Typing::offers`.
     Offer(usize),
+    /// Counts what is in the folders that are chosen.
+    Count,
 }
 
 /// A point in the list: DIPs from its left, and rows from the first entry's top, whatever is in sight.
@@ -134,9 +140,12 @@ struct Hold {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Chosen {
     pub count: usize,
-    pub folders: usize,
-    /// Of the files.
+    /// Of the files, and of the folders as far as they are counted.
     pub bytes: u64,
+    /// Folders whose size is not known, still being counted, and known only in part.
+    pub uncounted: usize,
+    pub counting: usize,
+    pub partly: usize,
 }
 
 impl Chosen {
@@ -144,8 +153,13 @@ impl Chosen {
         let mut chosen = Self::default();
         for entry in entries.iter().filter(|entry| entry.chosen) {
             chosen.count += 1;
-            chosen.folders += usize::from(entry.folder);
             chosen.bytes += entry.size;
+            match entry.counted {
+                Counted::No => chosen.uncounted += usize::from(entry.folder),
+                Counted::Going => chosen.counting += 1,
+                Counted::Partly => chosen.partly += 1,
+                Counted::Done => {}
+            }
         }
         chosen
     }
@@ -162,6 +176,16 @@ pub enum Ask {
     Find(String),
     /// Name the folders in the one typed.
     Folders(String),
+    /// Count what is in these folders in `State::here`.
+    Count(Vec<OsString>),
+}
+
+/// The icon of a file, as it was when it was changed at `modified`; no picture while it is looked for or when it has
+/// none of its own.
+#[derive(Clone, Debug)]
+struct Icon {
+    modified: i64,
+    picture: Option<Picture>,
 }
 
 #[derive(Clone, Debug)]
@@ -192,6 +216,8 @@ pub struct State {
     pub grip: Option<f32>,
     /// The path is being typed.
     pub typing: Option<Typing>,
+    /// By the names of files in the folder shown.
+    icons: HashMap<OsString, Icon>,
     pub places: Vec<Place>,
     /// Where the keyboard is among the places.
     pub place: usize,
@@ -229,6 +255,7 @@ impl State {
             glides: false,
             grip: None,
             typing: None,
+            icons: HashMap::new(),
             places: Vec::new(),
             place: 0,
             area: Area::default(),
@@ -343,13 +370,18 @@ impl State {
         if std::mem::take(&mut self.arriving) {
             self.cursor = None;
             self.anchor = None;
+            self.icons.clear();
         } else {
-            let chosen: HashMap<&OsStr, &Entry> =
-                old.iter().filter(|e| e.chosen || e.kept).map(|entry| (entry.file_name(), entry)).collect();
-            if !chosen.is_empty() {
+            let marked = |entry: &&Entry| entry.chosen || entry.kept || entry.counted != Counted::No;
+            let marked: HashMap<&OsStr, &Entry> =
+                old.iter().filter(marked).map(|entry| (entry.file_name(), entry)).collect();
+            if !marked.is_empty() {
                 for entry in &mut self.entries {
-                    if let Some(before) = chosen.get(entry.file_name()) {
+                    if let Some(before) = marked.get(entry.file_name()) {
                         (entry.chosen, entry.kept) = (before.chosen, before.kept);
+                        if entry.folder && before.folder && entry.modified == before.modified {
+                            (entry.size, entry.counted) = (before.size, before.counted);
+                        }
                     }
                 }
             }
@@ -408,6 +440,84 @@ impl State {
 
     fn tally(&mut self) {
         self.chosen = Chosen::among(&self.entries);
+    }
+
+    /// The files in sight whose icons are to be looked for, with their dates. Each is given once.
+    pub fn icons_to_find(&mut self) -> Vec<(OsString, i64)> {
+        if self.arriving {
+            return Vec::new();
+        }
+        if self.icons.len() > ICONS {
+            self.icons.clear();
+        }
+        let mut out = Vec::new();
+        for entry in self.entries[self.in_view()].iter().filter(|entry| entry.own_icon) {
+            let known = self.icons.get_mut(entry.file_name());
+            if known.as_ref().is_some_and(|icon| icon.modified == entry.modified) {
+                continue;
+            }
+            // Of a file that has changed, the old one stays until the new one is there.
+            let picture = known.and_then(|icon| icon.picture.take());
+            self.icons.insert(entry.file_name().to_os_string(), Icon { modified: entry.modified, picture });
+            out.push((entry.file_name().to_os_string(), entry.modified));
+        }
+        out
+    }
+
+    /// An icon looked for in `folder` was found, or there is none.
+    pub fn icon_found(&mut self, folder: &Path, name: &OsStr, modified: i64, picture: Option<Picture>) {
+        if self.arriving || folder != self.here() {
+            return;
+        }
+        if let Some(icon) = self.icons.get_mut(name).filter(|icon| icon.modified == modified) {
+            icon.picture = picture;
+        }
+    }
+
+    /// Looks for all icons again: they are to have another size.
+    pub fn forget_icons(&mut self) {
+        self.icons.clear();
+    }
+
+    pub fn icon(&self, entry: &Entry) -> Option<&Picture> {
+        self.icons.get(entry.file_name()).filter(|_| entry.own_icon)?.picture.as_ref()
+    }
+
+    /// Counts the folders that are chosen and not counted yet. Those of an earlier count that did not get to its end
+    /// begin anew.
+    fn count(&mut self) -> Option<Ask> {
+        if self.arriving {
+            return None;
+        }
+        let mut names = Vec::new();
+        for entry in &mut self.entries {
+            let wanted = entry.chosen && entry.folder && entry.counted != Counted::Done;
+            if wanted {
+                names.push(entry.file_name().to_os_string());
+            }
+            if wanted || entry.counted == Counted::Going {
+                entry.size = 0;
+                entry.counted = if wanted { Counted::Going } else { Counted::No };
+            }
+        }
+        self.tally();
+        (!names.is_empty()).then_some(Ask::Count(names))
+    }
+
+    /// So much is in the folder `name` in `folder`, and more to come unless `done`.
+    pub fn counted(&mut self, folder: &Path, name: &OsStr, count: Count, done: bool) {
+        if self.arriving || folder != self.here() {
+            return;
+        }
+        // One that changed meanwhile is not `Going` any more, and what was counted may be out of date.
+        let entry = self.position(name).map(|index| &mut self.entries[index]);
+        if let Some(entry) = entry.filter(|entry| entry.counted == Counted::Going) {
+            entry.size = count.bytes;
+            if done {
+                entry.counted = if count.missed { Counted::Partly } else { Counted::Done };
+            }
+            self.tally();
+        }
     }
 
     fn choose_none(&mut self) {
@@ -695,6 +805,7 @@ impl State {
             }
             // What it does depends on where it was pressed: see `view::grip`.
             Target::Bar | Target::Offer(_) => None,
+            Target::Count => self.count(),
             Target::Row(index) => {
                 self.area = Area::List;
                 self.typed.clear();
@@ -758,6 +869,7 @@ impl State {
                 }
                 return None;
             }
+            (vk::I, _) if held.ctrl => return self.count(),
             (vk::A, _) if held.ctrl => {
                 self.area = Area::List;
                 self.entries.iter_mut().for_each(|entry| entry.chosen = true);
@@ -1125,6 +1237,66 @@ mod tests {
         assert_eq!(s.key(vk::HOME, NONE), None);
         assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Read), "opens at once");
         assert_eq!(s.here(), Path::new(r"C:\b"));
+    }
+
+    #[test]
+    fn icons_are_looked_for_once_and_only_in_sight() {
+        let mut s = State::new(r"C:\work".into());
+        s.fit(2.0 * ROW as f32);
+        let program = |name: &str, modified| {
+            let mut entry = Entry::new(name.into(), false, 0, modified, false);
+            entry.own_icon = true;
+            entry
+        };
+        let names = |s: &mut State| s.icons_to_find().into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        s.listed(Ok(["a", "b", "c", "d"].map(|name| program(name, 1)).into()));
+        assert_eq!(names(&mut s), ["a", "b"]);
+        assert!(names(&mut s).is_empty());
+        s.scroll_by(1.5 * ROW, false);
+        assert_eq!(names(&mut s), ["c", "d"], "b is asked for already");
+        let (here, picture) = (Path::new(r"C:\work"), Picture::new(1, vec![1; 4], None));
+        s.icon_found(Path::new(r"C:\other"), "b".as_ref(), 1, Some(picture.clone()));
+        assert!(s.icon(&s.entries[1]).is_none());
+        s.icon_found(here, "b".as_ref(), 1, Some(picture.clone()));
+        assert_eq!(s.icon(&s.entries[1]), Some(&picture));
+        s.changed(vec![Change::Is(program("b", 2))]);
+        assert_eq!(names(&mut s), ["b"], "it has changed");
+        assert_eq!(s.icon(&s.entries[1]), Some(&picture), "and keeps its old one until then");
+        s.icon_found(here, "b".as_ref(), 1, None);
+        assert_eq!(s.icon(&s.entries[1]), Some(&picture), "an answer from before");
+        s.icon_found(here, "b".as_ref(), 2, None);
+        assert_eq!(s.icon(&s.entries[1]), None);
+        s.go(r"C:\next".into());
+        assert!(names(&mut s).is_empty(), "these are the old folder's");
+    }
+
+    #[test]
+    fn folders_are_counted_when_asked_and_forgotten_when_they_change() {
+        let mut s = state(&["a", "b", "c", "x.txt"]);
+        let here = PathBuf::from(r"C:\work");
+        let count = |bytes| Count { bytes, missed: false };
+        s.press(&Target::Row(3), 1, NONE);
+        assert_eq!(s.key(vk::I, CTRL), None, "a file's size is known");
+        s.press(&Target::Row(0), 1, SHIFT);
+        assert_eq!(s.chosen.uncounted, 3);
+        assert_eq!(s.key(vk::I, CTRL), Some(Ask::Count(vec!["a".into(), "b".into(), "c".into()])));
+        s.counted(&here, "a".as_ref(), count(5), false);
+        assert_eq!((s.chosen.bytes, s.chosen.counting, s.chosen.uncounted), (5, 3, 0));
+        s.counted(&here, "a".as_ref(), count(7), true);
+        s.counted(&here, "b".as_ref(), Count { bytes: 1, missed: true }, true);
+        assert_eq!((s.chosen.bytes, s.chosen.counting, s.chosen.partly), (8, 1, 1));
+        s.refresh();
+        s.listed(Ok(entries(&["a", "b", "c", "x.txt"])));
+        assert_eq!((s.chosen.bytes, s.chosen.counting), (8, 1), "reading again forgets nothing");
+        s.changed(vec![Change::Is(entries(&["c"]).remove(0))]);
+        s.counted(&here, "c".as_ref(), count(100), true);
+        assert_eq!((s.chosen.bytes, s.chosen.uncounted), (8, 1), "it changed while it was counted");
+        assert_eq!(s.press(&Target::Count, 1, NONE), Some(Ask::Count(vec!["b".into(), "c".into()])));
+        s.press(&Target::Row(1), 1, NONE);
+        assert_eq!(s.key(vk::I, CTRL), Some(Ask::Count(vec!["b".into()])), "one count at a time");
+        assert_eq!(s.entries[2].counted, Counted::No);
+        s.counted(Path::new(r"C:\"), "b".as_ref(), count(100), true);
+        assert_eq!(s.chosen.bytes, 0, "another folder's");
     }
 
     fn type_text(s: &mut State, text: &str) -> Vec<Ask> {

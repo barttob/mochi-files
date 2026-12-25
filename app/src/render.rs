@@ -2,7 +2,6 @@
 //! below paint at every scale.
 
 use files_window::view::{self, Frame};
-use mochi_core::time::LocalTime;
 use mochi_glaze::Scheme;
 use mochi_windows::paint::{TextMeasurer, render_png};
 
@@ -19,8 +18,9 @@ pub fn run(options: &Render) -> Result<(), String> {
             let mut state = state.clone();
             let strip = view::strip(width, height);
             state.fit(strip.h);
-            let (scale, now) = (options.scale, LocalTime::from_epoch_seconds(1_798_200_000));
-            let frame = Frame { width, height, scale, maximised: false, active: true, hover: None, caption: None, now };
+            let (scale, date) = (options.scale, view::sample_date);
+            let frame =
+                Frame { width, height, scale, maximised: false, active: true, hover: None, caption: None, date };
             let look = view::look(&state, &frame, &theme, &measure).flat(strip);
             let path = options.out.join(format!("{name}-{size}.png"));
             let back = Some(theme.palette.surface.with_alpha(255));

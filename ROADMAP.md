@@ -47,9 +47,9 @@ reports and the privacy page are there.
     - [ ] Tried with a real touchpad
 7. [x] Large folders come in parts, the first screen at once
 8. [x] The path as text on Ctrl+L, with completion; `%VAR%`, `shell:` and `~` work
-9. [ ] Icons of programs, shortcuts and folders with their own, from a helper process
-10. [ ] The size of what is chosen, at the bottom (done for files); the sizes of folders when asked
-11. [ ] Dates in the user's own format, with daylight saving as it was on that day (now: today's offset)
+9. [x] Icons of programs, shortcuts and folders with their own, from a helper process
+10. [x] The size of what is chosen, at the bottom; the sizes of folders when asked
+11. [x] Dates in the user's own format, with daylight saving as it was on that day
 12. [ ] What a screen reader says: UI Automation for the list, the places and the path. Mochi has none yet, so this is new for the
     family; begin with a decision record
 

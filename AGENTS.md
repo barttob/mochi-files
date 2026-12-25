@@ -12,7 +12,8 @@ they are.
 
 **What works now:** a window that reads folders off the interface thread, follows their changes in place, sorts, goes back,
 forward and up, goes to typed paths, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's
-folders and drives, follows Mochi's look live, and follows `files.toml`. It changes no file. Everything else is in the ROADMAP.
+folders and drives, shows icons of programs and shortcuts, counts what is in folders, follows Mochi's look live, and follows
+`files.toml`. It changes no file. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 
@@ -49,10 +50,10 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 
 | Path | What |
 | --- | --- |
-| `app/` | `mochi-files.exe`: arguments, the `render` role, icon and manifest |
+| `app/` | `mochi-files.exe`: arguments, the `render` and `icons-helper` roles, icon and manifest |
 | `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
-| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places |
-| `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch |
+| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting |
+| `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates |
 | `window/` | `files-window`: `logic.rs` (state), `view.rs` (drawing and hits), `shell.rs` (the window), `frames.rs` (motion) |
 | `look/` | `mochi-look`: Mochi's theme, live |
 | `mochi/`, `reference/` | From Mochi Shell. **Never edit**; see `docs/mochi.md` |
