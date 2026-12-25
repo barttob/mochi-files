@@ -8,6 +8,7 @@
 mod count;
 mod find;
 mod follow;
+pub mod hand;
 pub mod icons;
 pub mod keep;
 mod places;
@@ -15,6 +16,7 @@ mod read;
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -236,6 +238,17 @@ impl Desk {
         self.work("files-open", move |tell| {
             if let Err(error) = open::file(&path) {
                 tell(News::Failed(format!("Cannot open {}: {}", path.display(), error.message())));
+            }
+        });
+    }
+
+    /// Starts this program again with `arguments`, for another window.
+    pub fn open_window(&self, arguments: Vec<OsString>) {
+        self.work("files-open", move |tell| {
+            open::let_front();
+            let started = std::env::current_exe().and_then(|exe| Command::new(exe).args(arguments).spawn());
+            if let Err(error) = started {
+                tell(News::Failed(format!("Cannot open another window: {error}")));
             }
         });
     }

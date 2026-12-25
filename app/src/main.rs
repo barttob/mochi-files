@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use args::Role;
+use files_services::hand::{self, Start};
 use files_services::keep;
 
 fn main() -> ExitCode {
@@ -21,15 +22,32 @@ fn main() -> ExitCode {
         }
     };
     let done = match role {
-        Role::Window { folder, config, exit_after_ms, alone } => {
-            let tabs = config.as_ref().map(|config| config.with_extension("tabs.txt")).or_else(tabs).filter(|_| !alone);
+        Role::Window { folder, config, exit_after_ms, new_window, alone } => {
+            let folder = folder.map(|folder| std::path::absolute(&folder).unwrap_or(folder));
+            let beside = new_window || alone;
+            let post = if beside {
+                None
+            } else {
+                match hand::begin(&hand::name(config.as_deref()), folder.as_deref()) {
+                    Start::Handed => return ExitCode::SUCCESS,
+                    Start::First(post) => Some(post),
+                    Start::Beside => None,
+                }
+            };
+            // Only the first window keeps its tabs: two would write over each other's.
+            let tabs = config.as_ref().map(|config| config.with_extension("tabs.txt")).or_else(tabs);
+            let tabs = tabs.filter(|_| post.is_some());
+            let mut again = vec!["--new-window".into()];
+            if let Some(config) = &config {
+                again.extend(["--config".into(), config.into()]);
+            }
             let settings = config.or_else(settings);
             let mut session = tabs.as_ref().map(|tabs| keep::load(tabs, settings.as_deref())).unwrap_or_default();
             if folder.is_some() || session.tabs.is_empty() {
                 let folder = folder.or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from));
-                session.show(std::path::absolute(folder.unwrap_or_else(|| r"C:\".into())).unwrap_or_default());
+                session.show(folder.unwrap_or_else(|| r"C:\".into()));
             }
-            let options = files_window::Options { session, tabs, settings, exit_after_ms };
+            let options = files_window::Options { session, tabs, post, new_window, again, settings, exit_after_ms };
             files_window::run(options).map_err(|e| e.to_string())
         }
         Role::Render(options) => render::run(&options),

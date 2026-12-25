@@ -48,6 +48,7 @@ mod vk {
     pub const D: u16 = 0x44;
     pub const I: u16 = 0x49;
     pub const L: u16 = 0x4C;
+    pub const N: u16 = 0x4E;
     pub const P: u16 = 0x50;
     pub const R: u16 = 0x52;
     pub const T: u16 = 0x54;
@@ -194,6 +195,8 @@ pub enum Ask {
     Count(Vec<OsString>),
     /// Another tab is shown: read its folder, and end what was going on for the last one.
     Turn,
+    /// Open another window on `State::here`.
+    Window,
     /// Close the window.
     Close,
 }

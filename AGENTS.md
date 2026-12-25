@@ -10,10 +10,10 @@ Read before working: this file, then `docs/design.md` for anything seen, `docs/f
 Windows' shell, `docs/mochi.md` for the shared code. `ROADMAP.md` says what comes next and `docs/decisions/` why things are as
 they are.
 
-**What works now:** a window with tabs that come back after a restart. It reads folders off the interface thread, follows their
-changes in place, sorts, goes back, forward and up, goes to typed paths, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's
-folders and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen readers what it shows, follows
-Mochi's look live, and follows `files.toml`. It changes no file. Everything else is in the ROADMAP.
+**What works now:** one window for all folders, with tabs in the title strip or the sidebar that come back after a restart. It
+reads folders off the interface thread, follows their changes in place, sorts, goes back, forward and up, goes to typed paths,
+finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders and drives, shows
+icons of programs and shortcuts, counts what is in folders, tells screen readers what it shows, follows Mochi's look live, and follows `files.toml`. It changes no file. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 
@@ -53,7 +53,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 | --- | --- |
 | `app/` | `mochi-files.exe`: arguments, the `render` and `icons-helper` roles, icon and manifest |
 | `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
-| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the file of tabs |
+| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the file of tabs, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |
 | `window/` | `files-window`: `logic.rs` (state), `view.rs` (drawing and hits), `shell.rs` (the window), `frames.rs` (motion), `aloud.rs` (the window in words) |
 | `look/` | `mochi-look`: Mochi's theme, live |

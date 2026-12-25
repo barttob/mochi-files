@@ -29,6 +29,7 @@ cargo run --release -- C:\Users
 | Enter, double click | open |
 | Ctrl+Enter, middle click | open a folder in a tab of its own |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | a new tab, close this one, bring back the last one closed |
+| Ctrl+N | another window on this folder; its tabs are not kept |
 | Ctrl+Tab, Ctrl+Shift+Tab | the next tab, the one before |
 | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down, dragging | move this tab |
 | Ctrl+Shift+P, a click on its icon | pin this tab, or no longer |

@@ -18,3 +18,4 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 | Option | Default | Values |
 | --- | --- | --- |
 | `restore` | `true` | `false` begins with one tab each time, keeps no list of tabs and deletes the last one |
+| `sidebar` | `false` | `true` shows the tabs in the sidebar, below the places. A window too narrow for a sidebar has them in the title strip |

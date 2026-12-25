@@ -19,11 +19,13 @@ pub struct Config {
 pub struct Tabs {
     /// The tabs of the last window are there again in the next.
     pub restore: bool,
+    /// They are in the sidebar, below one another, instead of in the title strip.
+    pub sidebar: bool,
 }
 
 impl Default for Tabs {
     fn default() -> Self {
-        Self { restore: true }
+        Self { restore: true, sidebar: false }
     }
 }
 
@@ -68,6 +70,7 @@ pub const TEMPLATE: &str = "\
 
 # [tabs]
 # restore = true                # open the tabs of the last window again
+# sidebar = false               # tabs below the places in the sidebar, for those who have many
 ";
 
 #[cfg(test)]
@@ -89,7 +92,8 @@ mod tests {
             .replace("# [", "[")
             .replace("# hidden", "hidden")
             .replace("# row", "row")
-            .replace("# restore", "restore");
+            .replace("# restore", "restore")
+            .replace("# sidebar", "sidebar");
         let (written, default) = (Config::parse(&on).unwrap(), Config::default());
         assert_eq!((written.view.hidden, &written.tabs), (default.view.hidden, &default.tabs));
         assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());

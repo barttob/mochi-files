@@ -32,6 +32,10 @@ const TAB_LEAST: f32 = 64.0;
 const TAB_GAP: f32 = 2.0;
 /// Tabs at least this wide have room for a button that closes them.
 const TAB_CLOSES: f32 = 96.0;
+/// Tabs in the sidebar that have room before the last places do.
+const TABS_ASIDE: usize = 3;
+/// Between the groups in the sidebar.
+const GROUP_GAP: f32 = 12.0;
 /// Left free beside the tabs to drag the window by.
 const DRAG_ROOM: f32 = 48.0;
 const OFFER: f32 = 32.0;
@@ -144,9 +148,61 @@ pub fn spot(state: &State, (width, height): (f32, f32), x: f32, y: f32) -> (Spot
     (((x - list.x).clamp(0.0, list.w), (state.scroll + f64::from(inside - list.y)) / state.row()), y - inside)
 }
 
-/// Where the tabs go in the title strip, by their index, and the button for a new one. When there are too many, those
+/// Whether the tabs are in the sidebar. A window too narrow for one has them in the title strip in any case.
+fn tabs_aside(state: &State, width: f32) -> bool {
+    state.config.tabs.sidebar && width >= SIDEBAR_FROM
+}
+
+/// Where the places go in the sidebar, as many as there is room for.
+fn place_rects(state: &State, (width, height): (f32, f32)) -> Vec<RectF> {
+    let end = if tabs_aside(state, width) {
+        height - PAD - GROUP_GAP - (state.tabs.count().min(TABS_ASIDE) + 1) as f32 * (TAB + TAB_GAP)
+    } else {
+        height
+    };
+    let mut y = CAPTION_HEIGHT + 14.0;
+    let rects = state.places.iter().enumerate().map(|(i, place)| {
+        if place.drive && i > 0 && !state.places[i - 1].drive {
+            y += GROUP_GAP;
+        }
+        let rect = RectF::new(PAD, y, SIDEBAR - 2.0 * PAD, PLACE);
+        y += PLACE;
+        rect
+    });
+    rects.take_while(|rect| rect.bottom() <= end).collect()
+}
+
+/// Where the tabs begin in the sidebar and how many there is room for; None when they are in the title strip.
+fn tabs_beside(state: &State, (width, height): (f32, f32)) -> Option<(f32, usize)> {
+    if !tabs_aside(state, width) {
+        return None;
+    }
+    let y = place_rects(state, (width, height)).last().map_or(CAPTION_HEIGHT, RectF::bottom) + GROUP_GAP;
+    // One row less, for the button after them.
+    let rows = ((height - PAD - y) / (TAB + TAB_GAP)).floor() as usize;
+    Some((y, rows.saturating_sub(1).max(1)))
+}
+
+/// How many tabs the sidebar has room for, when they are there.
+pub fn tab_room(state: &State, size: (f32, f32)) -> Option<usize> {
+    tabs_beside(state, size).map(|(_, room)| room)
+}
+
+/// Whether the wheel at `x`, `y` is for the tabs in the sidebar.
+pub fn over_tabs(state: &State, size: (f32, f32), x: f32, y: f32) -> bool {
+    x < SIDEBAR && tabs_beside(state, size).is_some_and(|(top, _)| y >= top)
+}
+
+/// Where the tabs go, by their index, and the button for a new one. In the title strip, when there are too many, those
 /// around the one shown.
-fn tab_places(tabs: &[Shown], at: usize, width: f32) -> (Vec<(usize, RectF)>, RectF) {
+fn tab_places(state: &State, size: (f32, f32)) -> (Vec<(usize, RectF)>, RectF) {
+    let (tabs, at, width) = (&state.shown_tabs(), state.tabs.at(), size.0);
+    if let Some((top, room)) = tabs_beside(state, size) {
+        let row = |i: usize| RectF::new(PAD, top + i as f32 * (TAB + TAB_GAP), SIDEBAR - 2.0 * PAD, TAB);
+        let places: Vec<_> = (state.tabs.first()..tabs.len()).take(room).zip(0..).map(|(i, n)| (i, row(n))).collect();
+        let plus = row(places.len());
+        return (places, plus);
+    }
     let left = list(width, 0.0).x;
     let room = (width - CAPTION_BUTTON * CaptionButton::ALL.len() as f32 - DRAG_ROOM - TAB - left).max(TAB_LEAST);
     let most = ((room / TAB_LEAST) as usize).clamp(1, tabs.len().max(1));
@@ -165,11 +221,18 @@ fn tab_places(tabs: &[Shown], at: usize, width: f32) -> (Vec<(usize, RectF)>, Re
     (places, RectF::new(x, CAPTION_HEIGHT - TAB, TAB, TAB))
 }
 
-/// The index of the tab at `x`, or of the nearest.
-pub fn tab_at(state: &State, width: f32, x: f32) -> usize {
-    let (places, _) = tab_places(&state.shown_tabs(), state.tabs.at(), width);
-    let found = places.iter().find(|(_, rect)| x < rect.right()).or(places.last());
-    found.map_or(0, |(i, _)| *i)
+/// The index of the tab at `x`, `y`, or of the nearest. Beyond the ends of those in the sidebar it is the next one out
+/// of sight.
+pub fn tab_at(state: &State, size: (f32, f32), x: f32, y: f32) -> usize {
+    let (places, _) = tab_places(state, size);
+    let (Some((first, top)), Some((last, _))) = (places.first(), places.last()) else { return 0 };
+    if !tabs_aside(state, size.0) {
+        return places.iter().find(|(_, rect)| x < rect.right()).map_or(*last, |(i, _)| *i);
+    }
+    if y < top.y {
+        return first.saturating_sub(1);
+    }
+    places.iter().find(|(_, rect)| y < rect.bottom()).map_or((last + 1).min(state.tabs.count() - 1), |(i, _)| *i)
 }
 
 pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) -> Look {
@@ -254,7 +317,16 @@ impl Draw<'_> {
     fn tabs(&mut self, state: &State) {
         let p = self.theme.palette;
         let tabs = state.shown_tabs();
-        let (places, plus) = tab_places(&tabs, state.tabs.at(), self.frame.width);
+        let size = (self.frame.width, self.frame.height);
+        let (places, plus) = tab_places(state, size);
+        let beside = tabs_beside(state, size);
+        if let Some((top, _)) = beside.filter(|_| places.len() < tabs.len()) {
+            // Where in all of them those in sight are.
+            let (high, all) = (plus.y - TAB_GAP - top, tabs.len() as f32);
+            let y = top + high * state.tabs.first() as f32 / all;
+            let thumb = RectF::new(SIDEBAR - 7.0, y, 3.0, high * places.len() as f32 / all);
+            self.fill(thumb, 1.5, p.text_muted.with_alpha(110));
+        }
         const EDGE: f32 = 8.0;
         const MARK: f32 = 16.0;
         for (i, rect) in places {
@@ -303,7 +375,14 @@ impl Draw<'_> {
         }
         let pointed = self.hovers(&Target::NewTab);
         self.back(plus, false, false, pointed);
-        self.icon(plus, glyph::ADD, 11.0, p.text_muted);
+        if beside.is_some() {
+            self.icon(RectF::new(plus.x + EDGE, plus.y, MARK, plus.h), glyph::ADD, 11.0, p.text_muted);
+            let x = plus.x + EDGE + MARK + 6.0;
+            let room = RectF::new(x, plus.y, plus.right() - EDGE - x, plus.h);
+            self.text(room, "New tab", TextSize::Caption, p.text_muted);
+        } else {
+            self.icon(plus, glyph::ADD, 11.0, p.text_muted);
+        }
         self.look.hits.push((plus, Target::NewTab));
     }
 
@@ -320,16 +399,9 @@ impl Draw<'_> {
         let font = Font::heading(self.theme, TextSize::Subtitle);
         self.look.ops.push(DrawOp::Text { rect: title, text: "Files".into(), font, colour: p.text, centre: false });
 
-        let mut y = CAPTION_HEIGHT + 14.0;
         let here = state.at_place();
-        for (i, place) in state.places.iter().enumerate() {
-            if place.drive && i > 0 && !state.places[i - 1].drive {
-                y += 12.0;
-            }
-            let rect = RectF::new(PAD, y, SIDEBAR - 2.0 * PAD, PLACE);
-            if rect.bottom() > self.frame.height {
-                break;
-            }
+        let rects = place_rects(state, (self.frame.width, self.frame.height));
+        for (i, (place, rect)) in state.places.iter().zip(rects).enumerate() {
             let target = Target::Place(i);
             let (chosen, pointed) = (here == Some(i), self.hovers(&target));
             self.back(rect, chosen, state.area == Area::Places && state.place == i, pointed);
@@ -339,7 +411,6 @@ impl Draw<'_> {
             let room = RectF::new(x, rect.y, rect.right() - INSET - x, rect.h);
             self.text(room, place.name.clone(), TextSize::Body, p.text);
             self.look.hits.push((rect, target));
-            y += PLACE;
         }
     }
 
@@ -751,6 +822,11 @@ pub fn samples() -> Vec<(&'static str, State)> {
     tabs.turn_to(1);
     tabs.pin_tab();
     tabs.turn_to(1);
+    let mut aside = tabs.clone();
+    aside.config.tabs.sidebar = true;
+    for i in 1..=12 {
+        aside.open_tab(format!(r"D:\work\project {i}").into(), false);
+    }
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -762,6 +838,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("framed", framed),
         ("icons", icons),
         ("tabs", tabs),
+        ("tabs-aside", aside),
         ("typing", typing),
         ("empty", empty),
         ("gone", gone),
@@ -808,16 +885,38 @@ mod tests {
         }
         for (width, at) in [(420.0, 0), (420.0, 40), (1100.0, 0), (1100.0, 17), (1100.0, 40)] {
             state.turn_to(at);
-            let (places, plus) = tab_places(&state.shown_tabs(), at, width);
+            let size = (width, 600.0);
+            let (places, plus) = tab_places(&state, size);
             let (_, rect) = places.iter().find(|(i, _)| *i == at).unwrap();
             assert!(
                 rect.w >= TAB_LEAST - TAB_GAP - 0.1 && plus.right() <= width - 3.0 * CAPTION_BUTTON - DRAG_ROOM + 0.1
             );
             for (i, rect) in &places {
-                assert_eq!(tab_at(&state, width, rect.x + 1.0), *i);
+                assert_eq!(tab_at(&state, size, rect.x + 1.0, 0.0), *i);
             }
-            assert_eq!(tab_at(&state, width, 9999.0), places.last().unwrap().0);
+            assert_eq!(tab_at(&state, size, 9999.0, 0.0), places.last().unwrap().0);
         }
+    }
+
+    #[test]
+    fn tabs_in_the_sidebar_leave_the_title_strip_and_can_be_dragged_out_of_sight() {
+        let (_, mut state) = samples().into_iter().find(|(name, _)| *name == "tabs-aside").unwrap();
+        for size in [(560.0, 320.0), (1100.0, 700.0), (1100.0, 1600.0)] {
+            state.turn_to(8);
+            state.tabs.fit(tab_room(&state, size).unwrap());
+            let look = look(&state, &frame(size.0, size.1), &Theme::default(), &Fixed);
+            assert!(look.hits.iter().all(|(rect, _)| rect.y >= CAPTION_HEIGHT), "all of the strip drags the window");
+            let (places, _) = tab_places(&state, size);
+            assert!(places.len() >= TABS_ASIDE && places.iter().any(|(i, _)| *i == 8), "{size:?}");
+            for (i, rect) in &places {
+                assert_eq!(tab_at(&state, size, 0.0, rect.y + 1.0), *i);
+                assert!(over_tabs(&state, size, 20.0, rect.y + 1.0));
+            }
+            let (first, last) = (places[0].0, places.last().unwrap().0);
+            assert_eq!(tab_at(&state, size, 0.0, 0.0), first.saturating_sub(1));
+            assert_eq!(tab_at(&state, size, 0.0, 9999.0), (last + 1).min(15));
+        }
+        assert_eq!(tab_room(&state, (420.0, 700.0)), None, "no sidebar, so in the strip");
     }
 
     #[test]

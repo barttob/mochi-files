@@ -64,10 +64,11 @@ reports and the privacy page are there.
 ## Phase 2: tabs, panes and views
 
 - [x] Tabs in the title strip: open, close, move, pin, name; Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+Shift+T
-    - [ ] The keys tried in the window by hand (so far in tests only)
-- [ ] Tabs in the sidebar instead, for those who have many
+    - [ ] The keys tried in the window by hand (so far in tests, and Ctrl+T, Ctrl+W, Ctrl+Tab by a script)
+- [x] Tabs in the sidebar instead, for those who have many
 - [ ] Two folders side by side; the one in use is clear; F6 or Tab goes to the other
-- [ ] One window for folders opened from elsewhere, through a pipe of its own; a new window when asked
+- [x] One window for folders opened from elsewhere, through a pipe of its own; a new window when asked
+    - [ ] It comes to the front when started by hand, and with a window that runs as administrator
 - [x] Tabs come back after a restart. This is the first thing stored: `docs/privacy.md` in the same change
 - [ ] Views: details, grid, columns. Each folder remembers its own
 - [ ] Columns of the list: which, in what order, how wide

@@ -38,6 +38,11 @@ pub struct Tabs {
     pub held: bool,
     /// Entries nobody will see again.
     spent: Vec<Entry>,
+    /// In the sidebar: how many there is room for, and how many are above those in sight.
+    room: usize,
+    above: f64,
+    /// The tab shown, its place, the room and the count when it was last brought into sight.
+    seen: (u64, usize, usize, usize),
 }
 
 /// A tab as it is drawn.
@@ -60,6 +65,27 @@ impl Tabs {
 
     pub fn count(&self) -> usize {
         self.list.len()
+    }
+
+    /// The index of the first one in sight in the sidebar.
+    pub fn first(&self) -> usize {
+        self.above.round() as usize
+    }
+
+    /// The sidebar has room for so many. Brings the tab shown into sight when it is another, or elsewhere, than before.
+    pub fn fit(&mut self, room: usize) {
+        self.room = room.max(1);
+        let seen = (self.list[self.at].id, self.at, self.room, self.count());
+        if seen != self.seen {
+            self.seen = seen;
+            self.above = self.above.min(self.at as f64).max((self.at + 1).saturating_sub(self.room) as f64);
+        }
+        self.scroll(0.0);
+    }
+
+    /// Scrolls those in the sidebar by this many.
+    pub fn scroll(&mut self, by: f64) {
+        self.above = (self.above + by).clamp(0.0, self.count().saturating_sub(self.room) as f64);
     }
 
     fn pinned(&self) -> usize {
@@ -156,6 +182,17 @@ impl State {
         self.tabs.add(at, None, false, state);
         self.tabs.beside += 1;
         if show { self.turn_to(at) } else { None }
+    }
+
+    /// Shows a folder that came from elsewhere: in the tab that has it, or in a new one.
+    pub fn show_folder(&mut self, folder: PathBuf) -> Option<Ask> {
+        self.notice = None;
+        self.end_naming();
+        let has = |tab: &Tab| tab.state.as_deref().unwrap_or(self).here() == folder;
+        match self.tabs.list.iter().position(has) {
+            Some(index) => self.turn_to(index),
+            None => self.open_tab(folder, true),
+        }
     }
 
     /// Closes the tab at `index`; the window with the last one.
@@ -300,6 +337,7 @@ impl State {
         let ask = match (key, held.shift) {
             (vk::TAB, false) => self.turn_to((at + 1) % count),
             (vk::TAB, true) => self.turn_to((at + count - 1) % count),
+            (vk::N, false) => Some(Ask::Window),
             (vk::T, false) => self.new_tab(),
             (vk::T, true) => self.reopen_tab(),
             (vk::W, false) => self.close_tab(at),
@@ -456,6 +494,43 @@ mod tests {
         assert_eq!(tabs(&s), "[X]", "a click elsewhere takes it");
         rename(&mut s, " ", vk::ENTER);
         assert_eq!(tabs(&s), "[other]");
+    }
+
+    #[test]
+    fn a_folder_from_elsewhere_goes_to_the_tab_that_has_it() {
+        let mut s = state();
+        s.press_middle(&Target::Row(0));
+        s.key(vk::R, BOTH);
+        s.type_char('X', std::time::Instant::now());
+        assert_eq!(s.show_folder(r"C:\work".into()), None);
+        assert_eq!(tabs(&s), "[X] a", "what was typed is not lost");
+        assert_eq!(s.show_folder(r"C:\work\a".into()), Some(Ask::Turn));
+        assert_eq!(tabs(&s), "X [a]");
+        assert_eq!(s.show_folder(r"D:\new".into()), Some(Ask::Turn));
+        assert_eq!(tabs(&s), "X a [new]");
+    }
+
+    #[test]
+    fn many_tabs_scroll_in_the_sidebar_and_the_one_shown_comes_into_sight() {
+        let mut s = state();
+        for i in 0..19 {
+            s.open_tab(format!(r"C:\{i}").into(), false);
+        }
+        s.tabs.fit(5);
+        s.tabs.scroll(99.0);
+        s.tabs.fit(5);
+        assert_eq!(s.tabs.first(), 15, "scrolled away from the one shown it stays there");
+        s.turn_to(17);
+        s.tabs.fit(5);
+        assert_eq!(s.tabs.first(), 15, "one in sight moves nothing");
+        s.turn_to(3);
+        s.tabs.fit(5);
+        assert_eq!(s.tabs.first(), 3);
+        s.move_tab(10);
+        s.tabs.fit(5);
+        assert_eq!(s.tabs.first(), 6);
+        s.tabs.fit(50);
+        assert_eq!(s.tabs.first(), 0);
     }
 
     #[test]

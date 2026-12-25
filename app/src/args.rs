@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "\
 Usage:
-  mochi-files [folder]                     open a folder beside the tabs of last time (your user folder without either)
+  mochi-files [folder]                     open a folder in the window that is open, or beside the tabs of last time
+      --new-window                         in a window of its own, whose tabs are not kept
       --config <file>                      settings other than %APPDATA%\\MochiFiles\\files.toml, with tabs of their own
       --alone                              without the tabs of last time, and without keeping these
       --exit-after-ms <n>                  close again, for measuring
@@ -19,6 +20,7 @@ pub enum Role {
         folder: Option<PathBuf>,
         config: Option<PathBuf>,
         exit_after_ms: Option<u32>,
+        new_window: bool,
         alone: bool,
     },
     Render(Render),
@@ -61,12 +63,14 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, Stri
         }
         _ => {}
     }
-    let (mut folder, mut config, mut exit_after_ms, mut alone) = (None, None, None, false);
+    let (mut folder, mut config, mut exit_after_ms) = (None, None, None);
+    let (mut new_window, mut alone) = (false, false);
     while let Some(argument) = arguments.next() {
         let shown = argument.to_string_lossy().into_owned();
         let mut value = || arguments.next().ok_or(format!("{shown} needs a value"));
         match shown.as_str() {
             "--config" => config = Some(value()?.into()),
+            "--new-window" => new_window = true,
             "--alone" => alone = true,
             "--exit-after-ms" => {
                 let ms = value()?.to_string_lossy().parse();
@@ -77,7 +81,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, Stri
             _ => folder = Some(argument.into()),
         }
     }
-    Ok(Role::Window { folder, config, exit_after_ms, alone })
+    Ok(Role::Window { folder, config, exit_after_ms, new_window, alone })
 }
 
 #[cfg(test)]
@@ -92,10 +96,10 @@ mod tests {
     fn reads_folders_and_options() {
         let window = |folder: &str, ms| {
             let folder = Some(folder.into());
-            Role::Window { folder, config: None, exit_after_ms: ms, alone: ms.is_some() }
+            Role::Window { folder, config: None, exit_after_ms: ms, new_window: ms.is_none(), alone: ms.is_some() }
         };
         assert_eq!(read(r"D:\x --exit-after-ms 5 --alone"), Ok(window(r"D:\x", Some(5))));
-        assert_eq!(read(r"D:\x"), Ok(window(r"D:\x", None)));
+        assert_eq!(read(r"--new-window D:\x"), Ok(window(r"D:\x", None)));
         assert!(matches!(read(""), Ok(Role::Window { folder: None, .. })));
         assert!(matches!(read("render --scale 150 --light"), Ok(Role::Render(Render { light: true, scale: 1.5, .. }))));
         for wrong in ["a b", "--nope", "--config", "render --scale 5", "render x", "--exit-after-ms x"] {

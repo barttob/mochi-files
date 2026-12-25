@@ -90,6 +90,7 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | Corners | `theme.radius` (16) for panels, 0.8 of it for rows in small panels, 0.6 in large windows |
 | Lines | 1, in `border` |
 | Tabs in the title strip | 28 high, 200 wide at most, 120 pinned, corners 8; the one shown with `raised` at 28 |
+| Tabs in the sidebar | the same, one below another, 2 apart and 12 below the places |
 | Icons of programs in rows | 18, on whole pixels |
 | Scroll bar | 3 wide, 6 under the pointer, in a strip of 12; at least 24 high |
 

@@ -3,12 +3,14 @@
 //! The rows have a surface of their own, which cuts them off at the list's edges and is all that scrolling paints.
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use files_core::session::Session;
+use files_services::hand::Post;
 use files_services::keep::Keep;
 use files_services::{Desk, News};
 use files_windows::dates;
@@ -36,6 +38,8 @@ const LEAST: (f32, f32) = (420.0, 320.0);
 /// Rows a notch of the wheel moves, and what Windows calls one.
 const NOTCH: f64 = 3.0;
 const WHEEL_DELTA: i32 = 120;
+/// How far a window opened beside another is from the middle of the screen, DIPs, so that both can be seen.
+const BESIDE: f32 = 32.0;
 const EXIT_TIMER: usize = 1;
 const VK_CONTROL: u16 = 0x11;
 
@@ -44,6 +48,12 @@ pub struct Options {
     pub session: Session,
     /// Where the tabs are kept for the next time, if at all.
     pub tabs: Option<PathBuf>,
+    /// Folders opened from elsewhere come here, when this is the window for them.
+    pub post: Option<Post>,
+    /// Opened beside another.
+    pub new_window: bool,
+    /// The arguments that open another window, before its folder.
+    pub again: Vec<OsString>,
     /// files.toml, or None to run with the defaults.
     pub settings: Option<PathBuf>,
     /// Closes the window by itself, for measuring.
@@ -67,6 +77,9 @@ struct Files {
     /// The last tab was closed.
     closing: bool,
     keep: Option<Keep>,
+    /// Dropped after `keep`: whoever is the first window next reads what that has written.
+    post: Option<Post>,
+    again: Vec<OsString>,
     /// Where the title strip has tabs.
     strip: Strip,
     /// Answers screen readers.
@@ -99,7 +112,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     let painter = Painter::new(&compositor)?;
     let slot: Rc<RefCell<Option<Files>>> = Rc::default();
     let handler = slot.clone();
-    let spec = WindowSpec { title: "Mochi Files", kind: WindowKind::App, rect: centred() };
+    let spec = WindowSpec { title: "Mochi Files", kind: WindowKind::App, rect: centred(options.new_window) };
     let window = Window::create(&spec, move |window, event| {
         let Ok(mut slot) = handler.try_borrow_mut() else {
             // Busy further up this thread's stack: try again from the queue.
@@ -159,6 +172,8 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         asked: 0,
         closing: false,
         keep: options.tabs.map(Keep::start),
+        post: options.post,
+        again: options.again,
         strip: Strip::start(window.id().raw()),
         reader,
         aloud: Aloud::default(),
@@ -183,6 +198,9 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     if let Some(ms) = options.exit_after_ms {
         window.set_timer(EXIT_TIMER, ms);
     }
+    if let Some(post) = &files.post {
+        post.serve(waker, window.id());
+    }
     *slot.borrow_mut() = Some(files);
     window.activate();
     composition::wait_for_frame()?;
@@ -192,13 +210,16 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     Ok(())
 }
 
-/// In the middle of the screen under the pointer, no larger than its work area.
-fn centred() -> Rect {
+/// In the middle of the screen under the pointer, or a little off it for a window beside another. No larger than the
+/// screen's work area.
+fn centred(beside: bool) -> Rect {
     let Some(screen) = monitors::at_cursor() else { return Rect::new(100, 100, SIZE.0 as i32, SIZE.1 as i32) };
     let (work, scale) = (screen.work, screen.scale());
     let w = ((SIZE.0 * scale).round() as i32).min(work.width);
     let h = ((SIZE.1 * scale).round() as i32).min(work.height);
-    Rect::new(work.x + (work.width - w) / 2, work.y + (work.height - h) / 2, w, h)
+    let off = if beside { (BESIDE * scale).round() as i32 } else { 0 };
+    let middle = |room: i32, size: i32| ((room - size) / 2 + off).min(room - size);
+    Rect::new(work.x + middle(work.width, w), work.y + middle(work.height, h), w, h)
 }
 
 impl Files {
@@ -221,6 +242,11 @@ impl Files {
                 self.desk.folders(text, self.state.here().to_path_buf(), self.state.config.view.hidden);
             }
             Some(Ask::Count(names)) => self.desk.count(self.state.here().to_path_buf(), names),
+            Some(Ask::Window) => {
+                let mut arguments = self.again.clone();
+                arguments.push(self.state.here().into());
+                self.desk.open_window(arguments);
+            }
             Some(Ask::Close) => self.closing = true,
             None => {}
         }
@@ -246,6 +272,11 @@ impl Files {
         let wishes: Vec<(u64, Act)> = self.wishes.try_iter().collect();
         for (id, act) in wishes {
             let ask = self.aloud.act(&mut self.state, id, act);
+            self.ask(ask);
+        }
+        let handed: Vec<PathBuf> = self.post.iter().flat_map(Post::handed).flatten().collect();
+        for folder in handed {
+            let ask = self.state.show_folder(folder);
             self.ask(ask);
         }
         if let Some(theme) = self.themes.try_iter().last() {
@@ -333,6 +364,9 @@ impl Files {
     }
 
     fn try_paint(&mut self) -> mochi_windows::Result<()> {
+        if let Some(room) = view::tab_room(&self.state, self.size()) {
+            self.state.tabs.fit(room);
+        }
         let scale = self.scale();
         let (w, h) = self.window.client_size();
         let (w, h) = (w.max(1) as u32, h.max(1) as u32);
@@ -396,7 +430,8 @@ impl Files {
     fn drag(&mut self) -> bool {
         let Some(pointer) = self.pointer else { return false };
         if self.state.tabs.held {
-            let to = view::tab_at(&self.state, self.size().0, pointer.0 as f32 / self.scale());
+            let (x, y) = (pointer.0 as f32 / self.scale(), pointer.1 as f32 / self.scale());
+            let to = view::tab_at(&self.state, self.size(), x, y);
             let before = self.state.tabs.at();
             self.state.move_tab(to);
             return self.state.tabs.at() != before;
@@ -556,6 +591,14 @@ impl Files {
                 let Some(target) = self.target(x, y) else { return true };
                 let ask = self.state.press_middle(&target);
                 self.ask(ask);
+            }
+            WindowEvent::Wheel { delta, x, y }
+                if view::over_tabs(&self.state, self.size(), x as f32 / self.scale(), y as f32 / self.scale()) =>
+            {
+                self.state.tabs.scroll(-f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH);
+                self.pointer = Some((x, y));
+                self.paint();
+                self.point();
             }
             WindowEvent::Wheel { delta, x, y } => {
                 let dips = -f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH * self.state.row();
