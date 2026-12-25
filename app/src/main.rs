@@ -41,6 +41,8 @@ fn main() -> ExitCode {
             };
             let tabs = file("tabs.txt").filter(|_| post.is_some());
             let views_file = file("views.txt").filter(|_| !alone);
+            // The user's own, so every window may change them.
+            let favourites_file = file("favourites.txt").filter(|_| !alone);
             let mut again = vec!["--new-window".into()];
             if let Some(config) = &config {
                 again.extend(["--config".into(), config.into()]);
@@ -53,11 +55,14 @@ fn main() -> ExitCode {
             }
             let views = views_file.as_ref().map(|views| keep::load_views(views, settings.as_deref()));
             let (views, views_file) = (views.unwrap_or_default(), views_file.filter(|_| post.is_some()));
+            let favourites = favourites_file.as_deref().map(keep::load_favourites).unwrap_or_default();
             let options = files_window::Options {
                 session,
                 tabs,
                 views,
                 views_file,
+                favourites,
+                favourites_file,
                 post,
                 new_window,
                 again,
@@ -82,7 +87,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Where the tabs and views are kept.
+/// Where the tabs, views and favourites are kept.
 fn kept(name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("MochiFiles").join(name))
 }

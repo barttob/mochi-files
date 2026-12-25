@@ -7,10 +7,11 @@ use std::rc::Rc;
 
 use files_core::columns::Columns;
 use files_core::entry::{Column, Counted, Entry};
+use files_core::favourites::{Favourite, Favourites};
 use files_core::history::Step;
 use files_core::sizes;
 use files_core::views::Kind;
-use files_services::{Count, Place};
+use files_services::{Count, Group, Place};
 use mochi_core::events::Picture;
 use mochi_core::time::LocalTime;
 use mochi_glaze::{Rgba, TextSize, Theme};
@@ -18,7 +19,7 @@ use mochi_ui::edit::Modifiers;
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Area, Shown, Spot, State, Target};
+use crate::logic::{Area, Menu, Shown, Spot, State, Target};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -35,6 +36,8 @@ const FOOTER: f32 = 34.0;
 const PANE_LEAST: f32 = 260.0;
 const PANE_GAP: f32 = 2.0 * PAD + 1.0;
 const PLACE: f32 = 32.0;
+/// Where the places begin.
+const PLACES_FROM: f32 = CAPTION_HEIGHT + 14.0;
 /// How high a tab is, how wide at most (pinned and not) and at least, and the gap to the next.
 const TAB: f32 = 28.0;
 const TAB_WIDE: [f32; 2] = [120.0, 200.0];
@@ -63,6 +66,9 @@ const NAME_GAP: f32 = 12.0;
 /// How wide the panel is in which columns are chosen, and how high its last line, which says what keys do.
 const PICKER: f32 = 270.0;
 const PICKER_HINT: f32 = 26.0;
+/// How wide the menu of a favourite is, and at most what follows the pointer when it carries a folder.
+const MENU: f32 = 240.0;
+const CARRIED: f32 = 220.0;
 /// Windows' own colour for a Close button under the pointer.
 const CLOSE_HOVER: Rgba = Rgba::rgb(196, 43, 28);
 
@@ -254,23 +260,85 @@ fn tabs_aside(state: &State, width: f32) -> bool {
     state.config.tabs.sidebar && width >= SIDEBAR_FROM
 }
 
-/// Where the places go in the sidebar, as many as there is room for.
-fn place_rects(state: &State, (width, height): (f32, f32)) -> Vec<RectF> {
+/// Where all the places would go in the sidebar if none were scrolled out of sight, and where their room ends.
+fn place_rects(state: &State, (width, height): (f32, f32)) -> (Vec<RectF>, f32) {
     let end = if tabs_aside(state, width) {
         height - PAD - GROUP_GAP - (state.tabs.count().min(TABS_ASIDE) + 1) as f32 * (TAB + TAB_GAP)
     } else {
         height
     };
-    let mut y = CAPTION_HEIGHT + 14.0;
+    let mut y = PLACES_FROM;
     let rects = state.places.iter().enumerate().map(|(i, place)| {
-        if place.drive && i > 0 && !state.places[i - 1].drive {
+        if i > 0 && place.group != state.places[i - 1].group {
             y += GROUP_GAP;
         }
         let rect = RectF::new(PAD, y, SIDEBAR - 2.0 * PAD, PLACE);
         y += PLACE;
         rect
     });
-    rects.take_while(|rect| rect.bottom() <= end).collect()
+    (rects.collect(), end)
+}
+
+/// Where those in sight go, with their indices.
+fn places_seen(state: &State, size: (f32, f32)) -> Vec<(usize, RectF)> {
+    let (rects, end) = place_rects(state, size);
+    let first = state.above.round() as usize;
+    let up = rects.get(first).map_or(0.0, |rect| rect.y - PLACES_FROM);
+    let moved = rects.into_iter().enumerate().skip(first).map(|(i, rect)| (i, rect.offset(0.0, -up)));
+    moved.take_while(|(_, rect)| rect.bottom() <= end).collect()
+}
+
+/// How many places are above those in sight in a window of this size: as far as they were scrolled, but no further than
+/// it takes to see the last, and so that the one with the keyboard is in sight when it is to be.
+pub fn places_above(state: &State, size: (f32, f32)) -> f64 {
+    let (rects, end) = place_rects(state, size);
+    let room = end - PLACES_FROM;
+    // The first one that may be at the top for the one at `last` to be in sight.
+    let least = |last: usize| rects.iter().take(last).take_while(|rect| rects[last].bottom() - rect.y > room).count();
+    let Some(last) = rects.len().checked_sub(1) else { return 0.0 };
+    let above = state.above.clamp(0.0, least(last) as f64);
+    if state.bring_place && state.place <= last {
+        return above.clamp(least(state.place) as f64, state.place as f64);
+    }
+    above
+}
+
+/// Whether the wheel at `x`, `y` is for the places, because not all are in sight.
+pub fn over_places(state: &State, size: (f32, f32), x: f32, y: f32) -> bool {
+    let (rects, end) = place_rects(state, size);
+    let over = size.0 >= SIDEBAR_FROM && x < SIDEBAR && (CAPTION_HEIGHT..end).contains(&y);
+    over && rects.last().is_some_and(|last| last.bottom() > end)
+}
+
+/// Before which favourite a folder let go of at `x`, `y` would go; None when that is not among the places.
+pub fn place_slot(state: &State, size: (f32, f32), x: f32, y: f32) -> Option<usize> {
+    let (_, end) = place_rects(state, size);
+    if size.0 < SIDEBAR_FROM || !(0.0..SIDEBAR).contains(&x) || !(CAPTION_HEIGHT..end).contains(&y) {
+        return None;
+    }
+    let first = state.places.iter().take_while(|place| place.group == Group::Own).count();
+    let count = state.places.iter().filter(|place| place.group == Group::Favourite).count();
+    let seen = places_seen(state, size);
+    let below = seen.iter().find(|(_, rect)| y < rect.y + rect.h / 2.0).map_or(usize::MAX, |(i, _)| *i);
+    Some(below.clamp(first, first + count) - first)
+}
+
+/// Whether `x`, `y` is on the icon or the name of `entry`, in whose row or tile it is.
+pub fn on_name(look: &Look, entry: &Entry, kind: Kind, theme: &Theme, measure: &dyn Measure, x: f32, y: f32) -> bool {
+    let Some((rect, _)) = look.hits.iter().rev().find(|(rect, _)| rect.contains(x, y)) else { return false };
+    match kind {
+        // Between tiles there is room left for a frame to begin.
+        Kind::Grid => (rect.x + 16.0..rect.right() - 16.0).contains(&x),
+        Kind::Details => {
+            let font = Font { family: theme.font.clone(), size: theme.text_size(TextSize::Body), bold: false };
+            let end = rect.x + NAME_FROM + measure.text(&entry.name, &font).0;
+            // A long name ends with its column.
+            let column = look.hits.iter().find(|(head, target)| {
+                *target.inner() == Target::Column(Column::Name) && (rect.x..rect.right()).contains(&head.x)
+            });
+            (rect.x + INSET..column.map_or(end, |(head, _)| end.min(head.right()))).contains(&x)
+        }
+    }
 }
 
 /// Where the tabs begin in the sidebar and how many there is room for; None when they are in the title strip.
@@ -278,7 +346,8 @@ fn tabs_beside(state: &State, (width, height): (f32, f32)) -> Option<(f32, usize
     if !tabs_aside(state, width) {
         return None;
     }
-    let y = place_rects(state, (width, height)).last().map_or(CAPTION_HEIGHT, RectF::bottom) + GROUP_GAP;
+    let (places, end) = place_rects(state, (width, height));
+    let y = places.last().map_or(CAPTION_HEIGHT, RectF::bottom).min(end) + GROUP_GAP;
     // One row less, for the button after them.
     let rows = ((height - PAD - y) / (TAB + TAB_GAP)).floor() as usize;
     Some((y, rows.saturating_sub(1).max(1)))
@@ -362,6 +431,8 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
     draw.look.over = draw.apart(|draw| {
         draw.offers(state, pane.path);
         draw.picker(state, pane.columns);
+        draw.menu(state);
+        draw.carried(state);
     });
     draw.caption();
     let wide = if frame.width >= SIDEBAR_FROM { SIDEBAR } else { 0.0 };
@@ -534,8 +605,17 @@ impl Draw<'_> {
         self.look.ops.push(DrawOp::Text { rect: title, text: "Files".into(), font, colour: p.text, centre: false });
 
         let here = state.at_place();
-        let rects = place_rects(state, (self.frame.width, self.frame.height));
-        for (i, (place, rect)) in state.places.iter().zip(rects).enumerate() {
+        let size = (self.frame.width, self.frame.height);
+        let seen = places_seen(state, size);
+        if over_places(state, size, 0.0, CAPTION_HEIGHT) {
+            let (high, all) = (place_rects(state, size).1 - PLACES_FROM, state.places.len() as f32);
+            let y = PLACES_FROM + high * state.above.round() as f32 / all;
+            let thumb = RectF::new(SIDEBAR - 7.0, y, 3.0, high * seen.len() as f32 / all);
+            self.fill(thumb, 1.5, p.text_muted.with_alpha(110));
+        }
+        self.slot(state, &seen);
+        for (i, rect) in seen {
+            let place = &state.places[i];
             let target = Target::Place(i);
             let (chosen, pointed) = (here == Some(i), self.hovers(&target));
             self.back(rect, chosen, state.area == Area::Places && state.place == i, pointed);
@@ -543,9 +623,67 @@ impl Draw<'_> {
             self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), place_glyph(place), 15.0, colour);
             let x = rect.x + INSET + ICON + 10.0;
             let room = RectF::new(x, rect.y, rect.right() - INSET - x, rect.h);
-            self.text(room, place.name.clone(), TextSize::Body, p.text);
+            if let Some(name) = state.naming_at(i) {
+                let font = self.font(TextSize::Body);
+                let caret = font.size * 1.4;
+                self.look.ops.extend(name.draw(room, caret, &font, p.accent, self.theme, self.measure));
+            } else {
+                self.text(room, place.name.clone(), TextSize::Body, p.text);
+            }
             self.look.hits.push((rect, target));
         }
+    }
+
+    /// The line where a folder that is carried would go among the places in sight.
+    fn slot(&mut self, state: &State, seen: &[(usize, RectF)]) {
+        let Some(slot) = state.carry.as_ref().filter(|carry| carry.moved).and_then(|carry| carry.slot) else { return };
+        let place = slot + state.places.iter().take_while(|place| place.group == Group::Own).count();
+        let y = match (seen.iter().find(|(i, _)| *i == place), seen.iter().rfind(|(i, _)| *i < place)) {
+            // Under the last one of its group rather than in the gap to the next.
+            (_, Some((_, above))) => above.bottom(),
+            (Some((_, below)), None) => below.y,
+            (None, None) => PLACES_FROM,
+        };
+        self.fill(RectF::new(PAD, y - 1.0, SIDEBAR - 2.0 * PAD, 2.0), 1.0, self.theme.palette.accent);
+    }
+
+    /// What can be done with a favourite, under it.
+    fn menu(&mut self, state: &State) {
+        let Some((menu, index)) = state.menu.as_ref().zip(state.menu_at()) else { return };
+        let p = self.theme.palette;
+        let size = (self.frame.width, self.frame.height);
+        let place = places_seen(state, size).into_iter().find(|(i, _)| *i == index).filter(|_| size.0 >= SIDEBAR_FROM);
+        let under = place.map_or(CAPTION_HEIGHT, |(_, rect)| rect.bottom());
+        let height = Menu::LINES.len() as f32 * OFFER + 2.0 * PANEL_EDGE;
+        let y = (under + 2.0).min(self.frame.height - height - PANEL_EDGE);
+        let panel = RectF::new(PAD, y, MENU, height);
+        self.panel(panel);
+        self.look.hits.push((panel, Target::Menu));
+        let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, OFFER);
+        for (i, (words, key)) in Menu::LINES.into_iter().enumerate() {
+            let target = Target::Line(i);
+            let pointed = self.hovers(&target);
+            self.back(rect, false, menu.line == i, pointed);
+            let wide = self.measure.text(key, &self.font(TextSize::Caption)).0 + 2.0;
+            let after = RectF::new(rect.right() - INSET - wide, rect.y, wide, rect.h);
+            self.text(after, key, TextSize::Caption, p.text_muted);
+            let room = RectF::new(rect.x + INSET, rect.y, after.x - rect.x - 2.0 * INSET, rect.h);
+            self.text(room, words, TextSize::Body, p.text);
+            self.look.hits.push((rect, target));
+            rect.y += OFFER;
+        }
+    }
+
+    /// The folder that is carried, beside the pointer.
+    fn carried(&mut self, state: &State) {
+        let Some(carry) = state.carry.as_ref().filter(|carry| carry.moved) else { return };
+        let p = self.theme.palette;
+        let wide = NAME_FROM + self.measure.text(&carry.name, &self.font(TextSize::Body)).0 + 2.0 + INSET;
+        let rect = RectF::new(carry.at.0 + 12.0, carry.at.1 + 8.0, wide.min(CARRIED), PLACE);
+        self.panel(rect);
+        self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), glyph::FOLDER, 15.0, p.accent);
+        let room = RectF::new(rect.x + NAME_FROM, rect.y, rect.w - NAME_FROM - INSET, rect.h);
+        self.text(room, carry.name.clone(), TextSize::Body, p.text);
     }
 
     /// Back, forward and up, then the path, or the field it is typed in, whose place this gives. When the path is too
@@ -1016,7 +1154,8 @@ pub fn summary(state: &State) -> String {
 
 fn place_glyph(place: &Place) -> char {
     match place.name.as_str() {
-        _ if place.drive => glyph::DRIVE,
+        _ if place.group == Group::Drive => glyph::DRIVE,
+        _ if place.group == Group::Favourite => glyph::FOLDER,
         "Home" => glyph::HOME,
         "Desktop" => glyph::SCREEN,
         "Downloads" => glyph::DOWNLOAD,
@@ -1052,11 +1191,11 @@ pub fn sample_date(utc: i64) -> String {
 pub fn samples() -> Vec<(&'static str, State)> {
     let mut list = State::new(r"C:\Users\mochi\Pictures\Kyoto".into());
     let folders = [("", "Home"), (r"\Desktop", "Desktop"), (r"\Documents", "Documents"), (r"\Downloads", "Downloads")];
-    let place = |path: String, name: &str, drive| Place { name: name.into(), path: path.into(), drive };
-    list.places = folders.map(|(path, name)| place(format!(r"C:\Users\mochi{path}"), name, false)).into();
-    list.places.push(place(r"C:\Users\mochi\Pictures\Kyoto".into(), "Pictures", false));
-    list.places.push(place(r"C:\".into(), "Windows (C:)", true));
-    list.places.push(place(r"D:\".into(), "Work (D:)", true));
+    let place = |path: String, name: &str, group| Place { name: name.into(), path: path.into(), group };
+    list.places = folders.map(|(path, name)| place(format!(r"C:\Users\mochi{path}"), name, Group::Own)).into();
+    list.places.push(place(r"C:\Users\mochi\Pictures\Kyoto".into(), "Pictures", Group::Own));
+    list.places.push(place(r"C:\".into(), "Windows (C:)", Group::Drive));
+    list.places.push(place(r"D:\".into(), "Work (D:)", Group::Drive));
     let day = 86_400i64;
     let file = |name: &str, size, days| Entry::new(name.into(), false, size, 1_798_200_000 - days * day, false);
     let press = |state: &mut State, row, ctrl| {
@@ -1137,6 +1276,18 @@ pub fn samples() -> Vec<(&'static str, State)> {
     for (key, with) in keys {
         columns.key(key, Modifiers { ctrl: with, shift: key == 0x48, alt: false });
     }
+    let mut menu = list.clone();
+    let favourite = |name: &str, path: &str| Favourite { name: name.into(), path: path.into() };
+    menu.set_favourites(Favourites(vec![
+        favourite("Mochi", r"D:\work\mochi"),
+        favourite("Invoices of last year and before", r"D:\work\invoices"),
+        favourite("Films", r"\\nas\films"),
+    ]));
+    let mut carried = menu.clone();
+    menu.press_right(Some(&Target::Place(5)));
+    carried.press(&Target::Row(1), 1, Modifiers::default());
+    carried.hold_folder(1, (300.0, 150.0));
+    carried.drag_carry((90.0, 262.0), Some(2));
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -1152,6 +1303,8 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("two", two),
         ("grid", grid),
         ("columns", columns),
+        ("menu", menu),
+        ("carried", carried),
         ("typing", typing),
         ("empty", empty),
         ("gone", gone),
@@ -1288,6 +1441,46 @@ mod tests {
         state.drag_head(0.0, &places(&state));
         assert_eq!(order(&state), seen[2]);
         assert_eq!(state.clicked_head(), None, "so it does not sort");
+    }
+
+    #[test]
+    fn a_folder_goes_among_the_favourites_where_the_line_is() {
+        let (_, mut state) = samples().into_iter().find(|(name, _)| *name == "menu").unwrap();
+        let size = (1100.0, 700.0);
+        let slot = |state: &State, y: f32| place_slot(state, size, 100.0, y);
+        let seen = places_seen(&state, size);
+        // The favourites are at 5 to 7.
+        for (i, (_, rect)) in seen.iter().enumerate() {
+            let before = i.clamp(5, 8) - 5;
+            assert_eq!(slot(&state, rect.y + 2.0), Some(before));
+            assert_eq!(slot(&state, rect.bottom() - 2.0), Some((i + 1).clamp(5, 8) - 5));
+        }
+        assert_eq!(slot(&state, 690.0), Some(3));
+        assert_eq!((slot(&state, 5.0), place_slot(&state, size, SIDEBAR, 200.0)), (None, None));
+        assert_eq!(place_slot(&state, (500.0, 700.0), 100.0, 200.0), None, "no sidebar");
+        state.set_favourites(Favourites::default());
+        assert_eq!((slot(&state, 60.0), slot(&state, 690.0)), (Some(0), Some(0)));
+    }
+
+    #[test]
+    fn all_places_can_be_reached_in_a_low_window() {
+        let (_, mut state) = samples().into_iter().find(|(name, _)| *name == "menu").unwrap();
+        for (aside, size) in [(false, (900.0, 320.0)), (true, (900.0, 400.0)), (false, (900.0, 700.0))] {
+            state.config.tabs.sidebar = aside;
+            let last = state.places.len() - 1;
+            for place in (0..=last).chain((0..=last).rev()) {
+                (state.place, state.bring_place) = (place, true);
+                state.above = places_above(&state, size);
+                assert!(places_seen(&state, size).iter().any(|(i, _)| *i == place), "{place} at {size:?}");
+            }
+            state.bring_place = false;
+            state.above = 99.0;
+            state.above = places_above(&state, size);
+            let seen = places_seen(&state, size);
+            assert_eq!(seen.last().unwrap().0, last);
+            assert_eq!(over_places(&state, size, 20.0, 100.0), seen.len() <= last);
+            assert_eq!(state.above == 0.0, seen.len() > last);
+        }
     }
 
     #[test]

@@ -94,6 +94,7 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | Two folders side by side | the same width each, at least 260, with a line of 1 between them; the one in use has the line under its columns in `accent` |
 | Tabs in the sidebar | the same, one below another, 2 apart and 12 below the places |
 | Columns of a list | 64 to 600 wide, the name at least 160; the line at an edge shows only under the pointer, 2 wide in `accent` when it can be dragged |
+| Something carried by the pointer | a panel of one line, at most 220 wide, 12 right of the pointer and 8 below; where it would go is a line of 2 in `accent` |
 | Panel over a list | lines of 32, 4 inside its edge, 4 below what opened it; solid, with a line of 1 in `border` |
 | Icons of programs in rows | 18, on whole pixels |
 | Scroll bar | 3 wide, 6 under the pointer, in a strip of 12; at least 24 high |

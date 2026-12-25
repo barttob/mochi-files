@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
+use files_core::favourites::Favourites;
 use files_core::session::Session;
 use files_core::views::Views;
 use files_services::hand::Post;
@@ -52,6 +53,9 @@ pub struct Options {
     /// How folders are shown, and where that is kept, if at all.
     pub views: Views,
     pub views_file: Option<PathBuf>,
+    /// The folders the user keeps in the sidebar, and where that is kept, if at all.
+    pub favourites: Favourites,
+    pub favourites_file: Option<PathBuf>,
     /// Folders opened from elsewhere come here, when this is the window for them.
     pub post: Option<Post>,
     /// Opened beside another.
@@ -81,6 +85,10 @@ struct Files {
     closing: bool,
     keep: Option<Keep<Session>>,
     keep_views: Option<Keep<Views>>,
+    keep_favourites: Option<Keep<Favourites>>,
+    favourites_file: Option<PathBuf>,
+    /// The favourites when their file was last asked for.
+    favourites_then: Favourites,
     /// Dropped after `keep`: whoever is the first window next reads what that has written.
     post: Option<Post>,
     again: Vec<OsString>,
@@ -177,6 +185,12 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         closing: false,
         keep: options.tabs.map(|file| Keep::start(file, Session::write)),
         keep_views: options.views_file.map(|file| Keep::start(file, Views::write)),
+        keep_favourites: options.favourites_file.clone().map(|file| {
+            let known = options.favourites.clone();
+            Keep::shared(file, Favourites::write, Some(known).filter(|known| !known.0.is_empty()))
+        }),
+        favourites_file: options.favourites_file,
+        favourites_then: Favourites::default(),
         post: options.post,
         again: options.again,
         strip: Strip::start(window.id().raw()),
@@ -197,6 +211,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         window,
     };
     files.state.set_glides(files.theme.motion);
+    files.state.set_favourites(options.favourites);
     files.ask(Some(Ask::Turn));
     files.fit();
     files.paint();
@@ -342,7 +357,15 @@ impl Files {
                     self.state.icon_found(&folder, &name, modified, picture);
                 }
                 News::Counted { folder, name, count, done } => self.state.counted(&folder, &name, count, done),
-                News::Places(places) => self.state.places = places,
+                News::Places(places) => self.state.set_places(places),
+                // Something changed here meanwhile is newer than what the file had.
+                News::Favourites(favourites) if self.state.favourites() == self.favourites_then => {
+                    if let Some(keep) = &mut self.keep_favourites {
+                        keep.knows(Some(favourites.clone()).filter(|known| !known.0.is_empty()));
+                    }
+                    self.state.set_favourites(favourites);
+                }
+                News::Favourites(_) => {}
                 News::Settings(Ok(config)) => {
                     let ask = self.state.set_config(config);
                     self.ask(ask);
@@ -405,6 +428,8 @@ impl Files {
         if let Some(room) = view::tab_room(&self.state, self.size()) {
             self.state.tabs.fit(room);
         }
+        self.state.above = view::places_above(&self.state, self.size());
+        self.state.bring_place = false;
         self.state.widen(view::list_width(&self.state, self.size()));
         let scale = self.scale();
         let (w, h) = self.window.client_size();
@@ -474,6 +499,11 @@ impl Files {
             let before = self.state.tabs.at();
             self.state.move_tab(to);
             return self.state.tabs.at() != before;
+        }
+        if self.state.carry.is_some() {
+            let at = (pointer.0 as f32 / self.scale(), pointer.1 as f32 / self.scale());
+            let slot = view::place_slot(&self.state, self.size(), at.0, at.1);
+            return self.state.drag_carry(at, slot);
         }
         if self.state.holds_head() {
             let places = view::column_places(&self.state, self.size());
@@ -545,10 +575,20 @@ impl Files {
         self.look.hit(x as f32 / scale, y as f32 / scale).cloned()
     }
 
+    /// Whether the pointer at `x`, `y` is on the name or the icon of the row at `index`, which was pressed there.
+    fn on_name(&self, index: usize, (x, y): (f32, f32)) -> bool {
+        let Some(entry) = self.state.entries.get(index) else { return false };
+        view::on_name(&self.look, entry, self.state.kind(), &self.theme, self.painter.measurer(), x, y)
+    }
+
     /// Handles one event; false closes the window.
     fn event(&mut self, event: WindowEvent) -> bool {
-        let typed = self.state.field().is_some();
+        let (typed, held) = (self.state.field().is_some(), self.state.is_held());
         let stays = (self.typing(&event) || self.handle(event)) && !self.closing;
+        if held && !self.state.is_held() && matches!(event, WindowEvent::Key { .. }) {
+            // Escape gave up what was held, with the button still down.
+            self.window.release_capture();
+        }
         if typed && self.state.field().is_none() {
             self.window.set_text_cursor(false);
         }
@@ -570,6 +610,9 @@ impl Files {
             if let Some(keep) = &mut self.keep_views {
                 let views = self.state.views();
                 keep.set((config.view.remember && !views.is_empty()).then_some(views));
+            }
+            if let Some(keep) = &mut self.keep_favourites {
+                keep.set(Some(self.state.favourites()).filter(|all| !all.0.is_empty()).as_ref());
             }
         }
         if stays {
@@ -611,12 +654,13 @@ impl Files {
             }
             WindowEvent::Click { button: MouseButton::Left, x, y } if self.state.is_held() => {
                 self.pointer = Some((x, y));
-                // A heading that was not dragged sorts.
-                let clicked = self.state.clicked_head();
+                // A heading that was not dragged sorts, and a favourite opens.
+                let clicked = self.state.clicked_head().map(Target::Column);
+                let clicked = self.state.drop_carry().map(Target::Place).or(clicked);
                 self.let_go();
                 self.window.release_capture();
-                if let Some(column) = clicked {
-                    let ask = self.state.press(&Target::Column(column), 1, Modifiers::default());
+                if let Some(target) = clicked {
+                    let ask = self.state.press(&target, 1, Modifiers::default());
                     self.ask(ask);
                 }
                 self.paint();
@@ -630,7 +674,8 @@ impl Files {
             WindowEvent::Caption(button) => self.caption = button,
             WindowEvent::MouseDown { button: MouseButton::Left, x, y, press } => {
                 let Some(target) = self.target(x, y) else { return true };
-                if self.state.hold_head(&target, x as f32 / self.scale(), press.clicks) {
+                let at = (x as f32 / self.scale(), y as f32 / self.scale());
+                if self.state.hold_head(&target, at.0, press.clicks) || self.state.hold_place(&target, at) {
                     self.pointer = Some((x, y));
                     // What is held shows that itself, and nothing else is pointed at meanwhile.
                     self.hover = None;
@@ -645,6 +690,15 @@ impl Files {
                 self.pointer = Some((x, y));
                 // One in the other folder is in the one in use by now.
                 match target.inner() {
+                    // By its name a folder is taken to the sidebar; beside it a frame begins.
+                    Target::Row(index)
+                        if ask.is_none()
+                            && !(held.ctrl || held.shift)
+                            && self.on_name(*index, at)
+                            && self.state.hold_folder(*index, at) =>
+                    {
+                        self.window.capture();
+                    }
                     Target::Row(_) | Target::Space if ask.is_none() => {
                         self.state.hold(self.spot((x, y)).0, held);
                         self.window.capture();
@@ -671,6 +725,14 @@ impl Files {
                 if view::over_tabs(&self.state, self.size(), x as f32 / self.scale(), y as f32 / self.scale()) =>
             {
                 self.state.tabs.scroll(-f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH);
+                self.pointer = Some((x, y));
+                self.paint();
+                self.point();
+            }
+            WindowEvent::Wheel { delta, x, y }
+                if view::over_places(&self.state, self.size(), x as f32 / self.scale(), y as f32 / self.scale()) =>
+            {
+                self.state.above -= f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH;
                 self.pointer = Some((x, y));
                 self.paint();
                 self.point();
@@ -713,6 +775,10 @@ impl Files {
                     let ask = self.state.refresh_all();
                     self.ask(Some(ask));
                     self.looks.refresh();
+                    if let Some(file) = &self.favourites_file {
+                        self.favourites_then = self.state.favourites();
+                        self.desk.refresh_favourites(file.clone());
+                    }
                 }
             }
             WindowEvent::SettingChanged => self.looks.refresh(),

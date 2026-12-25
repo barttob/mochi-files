@@ -5,6 +5,7 @@ pub mod changes;
 pub mod columns;
 pub mod config;
 pub mod entry;
+pub mod favourites;
 pub mod history;
 pub mod session;
 pub mod sizes;

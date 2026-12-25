@@ -24,6 +24,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use files_core::changes::Change;
 use files_core::config::Config;
 use files_core::entry::{Entry, Order};
+use files_core::favourites::Favourites;
 use files_windows::open;
 use files_windows::watch::Stop;
 use mochi_core::events::Picture;
@@ -33,7 +34,7 @@ use mochi_windows::window::Waker;
 pub use count::Count;
 pub use find::Found;
 use follow::{Follow, Told};
-pub use places::Place;
+pub use places::{Group, Place};
 
 /// What the threads tell the window.
 #[derive(Debug)]
@@ -79,6 +80,8 @@ pub enum News {
         done: bool,
     },
     Places(Vec<Place>),
+    /// The favourites as their file has them, which another window may have changed.
+    Favourites(Favourites),
     /// files.toml as it is now, or what is wrong with it.
     Settings(Result<Config, String>),
     /// Something the user started did not work.
@@ -248,6 +251,15 @@ impl Desk {
     /// Looks again at the user's folders and the drives.
     pub fn refresh_places(&self) {
         self.work("files-places", |tell| tell(News::Places(places::all())));
+    }
+
+    /// Reads the favourites again: `News::Favourites`, unless `file` cannot be read just now.
+    pub fn refresh_favourites(&self, file: PathBuf) {
+        self.work("files-places", move |tell| {
+            if let Some(favourites) = keep::favourites(&file) {
+                tell(News::Favourites(favourites));
+            }
+        });
     }
 
     /// Opens a file with its program, as a double click in Explorer does.

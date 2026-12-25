@@ -10,7 +10,17 @@ use mochi_windows::system;
 pub struct Place {
     pub name: String,
     pub path: PathBuf,
-    pub drive: bool,
+    pub group: Group,
+}
+
+/// What kind of place it is; those of one kind are together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Group {
+    /// One of the folders Windows makes for each user.
+    Own,
+    /// One the user put there.
+    Favourite,
+    Drive,
 }
 
 const FOLDERS: [(&str, Known); 7] = [
@@ -27,13 +37,13 @@ const FOLDERS: [(&str, Known); 7] = [
 pub(crate) fn all() -> Vec<Place> {
     let folder = |(name, known): (&str, Known)| {
         let path = known::folder(known).filter(|path| path.is_dir())?;
-        Some(Place { name: name.into(), path, drive: false })
+        Some(Place { name: name.into(), path, group: Group::Own })
     };
     let mut out: Vec<Place> = FOLDERS.into_iter().filter_map(folder).collect();
     for letter in 'A'..='Z' {
         let path = PathBuf::from(format!(r"{letter}:\"));
         if path.is_dir() {
-            out.push(Place { name: system::drive_name(letter), path, drive: true });
+            out.push(Place { name: system::drive_name(letter), path, group: Group::Drive });
         }
     }
     out

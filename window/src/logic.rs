@@ -3,6 +3,7 @@
 
 mod heads;
 mod panes;
+mod places;
 mod tabs;
 
 use std::collections::HashMap;
@@ -21,6 +22,7 @@ use files_services::{Count, Found, Place};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
+pub use places::{Carry, Menu};
 pub use tabs::{Shown, Tabs};
 
 /// Letters typed closer together than this look for one name.
@@ -50,6 +52,7 @@ mod vk {
     pub const UP: u16 = 0x26;
     pub const RIGHT: u16 = 0x27;
     pub const DOWN: u16 = 0x28;
+    pub const DELETE: u16 = 0x2E;
     pub const TWO: u16 = 0x32;
     pub const SIX: u16 = 0x36;
     pub const A: u16 = 0x41;
@@ -63,6 +66,9 @@ mod vk {
     pub const S: u16 = 0x53;
     pub const T: u16 = 0x54;
     pub const W: u16 = 0x57;
+    /// The key beside the right Ctrl that opens menus.
+    pub const MENU: u16 = 0x5D;
+    pub const F2: u16 = 0x71;
     pub const F5: u16 = 0x74;
     pub const F6: u16 = 0x75;
 }
@@ -87,6 +93,9 @@ pub enum Target {
     /// The panel in which columns are chosen, and a line in it by its index: the columns, then the usual ones.
     Picker,
     Pick(usize),
+    /// The menu of a favourite, and a line in it by its index.
+    Menu,
+    Line(usize),
     /// By its index in `State::places`.
     Place(usize),
     /// By its index in `State::entries`.
@@ -290,9 +299,19 @@ pub struct State {
     head: Option<heads::Head>,
     /// By the names of files in the folder shown.
     icons: HashMap<OsString, Icon>,
+    /// The user's own folders, the favourites and the drives.
     pub places: Vec<Place>,
     /// Where the keyboard is among the places.
     pub place: usize,
+    /// How many places are above those in sight, and whether the one with the keyboard is to come into sight.
+    pub above: f64,
+    pub bring_place: bool,
+    /// The name of the favourite with this folder is being typed.
+    naming_place: Option<(PathBuf, Editor)>,
+    /// The menu of a favourite.
+    pub menu: Option<Menu>,
+    /// The pointer holds a folder.
+    pub carry: Option<Carry>,
     pub area: Area,
     pub config: Config,
     /// The folder being read is another one than that of `entries`.
@@ -340,6 +359,11 @@ impl State {
             icons: HashMap::new(),
             places: Vec::new(),
             place: 0,
+            above: 0.0,
+            bring_place: false,
+            naming_place: None,
+            menu: None,
+            carry: None,
             area: Area::default(),
             config: Config::default(),
             arriving: true,
@@ -413,6 +437,7 @@ impl State {
         self.partial = false;
         self.typing = None;
         self.picking = None;
+        self.menu = None;
         self.grip = None;
         self.wanted = wanted;
         self.bring = true;
@@ -673,9 +698,9 @@ impl State {
         self.hold = Some(Hold { from: at, to: at, add: held.ctrl || held.shift, framing: false });
     }
 
-    /// Whether the pointer drags a frame, the scroll bar, a tab or a column.
+    /// Whether the pointer drags a frame, the scroll bar, a tab, a column or a folder.
     pub fn is_held(&self) -> bool {
-        self.hold.is_some() || self.grip.is_some() || self.tabs.held || self.head.is_some()
+        self.hold.is_some() || self.grip.is_some() || self.tabs.held || self.head.is_some() || self.carry.is_some()
     }
 
     /// The pointer moved to `at` with the button down. False when that changes nothing.
@@ -726,6 +751,7 @@ impl State {
         self.hold = None;
         self.grip = None;
         self.head = None;
+        self.carry = None;
         self.tabs.held = false;
     }
 
@@ -894,9 +920,17 @@ impl State {
         }
     }
 
-    /// The field that takes what is typed, if there is one: the name of the tab or the path.
+    /// The field that takes what is typed, if there is one: the name of a tab or a favourite, or the path.
     pub fn field(&mut self) -> Option<&mut Editor> {
-        self.tabs.naming.as_mut().or(self.typing.as_mut().map(|typing| &mut typing.text))
+        if self.tabs.naming.is_none() && self.naming_place.is_none() {
+            return self.typing.as_mut().map(|typing| &mut typing.text);
+        }
+        self.name_field()
+    }
+
+    /// The same, but only for a name.
+    fn name_field(&mut self) -> Option<&mut Editor> {
+        self.tabs.naming.as_mut().or(self.naming_place.as_mut().map(|(_, name)| name))
     }
 
     fn type_path(&mut self) {
@@ -907,7 +941,7 @@ impl State {
     /// An editing key, while there is a `field`.
     pub fn edit(&mut self, edit: edit::Edit, clipboard: &dyn Clipboard) -> Option<Ask> {
         self.notice = None;
-        if let Some(name) = &mut self.tabs.naming {
+        if let Some(name) = self.name_field() {
             name.apply(edit, clipboard);
             return None;
         }
@@ -1016,7 +1050,7 @@ impl State {
 
     /// Puts `text` in place of what is in the `field`.
     pub fn type_over(&mut self, text: &str) -> Option<Ask> {
-        if let Some(name) = &mut self.tabs.naming {
+        if let Some(name) = self.name_field() {
             name.set(text);
             return None;
         }
@@ -1045,10 +1079,15 @@ impl State {
             self.pick(line);
             return None;
         }
-        if *target == Target::Picker {
+        if let Target::Line(line) = *target {
+            self.choose_line(line);
+            return None;
+        }
+        if matches!(target, Target::Picker | Target::Menu) {
             return None;
         }
         self.picking = None;
+        self.menu = None;
         if let Target::Offer(index) = target {
             let text = self.typing.as_ref()?.with(*index);
             return self.seek(text);
@@ -1061,7 +1100,8 @@ impl State {
             }
             // What these do depends on where they were pressed: see `view::grip` and `hold_head`.
             Target::Bar | Target::Edge(_) => None,
-            Target::Offer(_) | Target::There(_) | Target::Picker | Target::Pick(_) => None,
+            Target::Offer(_) | Target::There(_) => None,
+            Target::Picker | Target::Pick(_) | Target::Menu | Target::Line(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
             Target::Row(index) => {
@@ -1115,7 +1155,7 @@ impl State {
         if let (true, ask) = self.typing_key(key, held) {
             return ask;
         }
-        if self.picking_key(key, held) {
+        if self.picking_key(key, held) || self.menu_key(key, held) {
             return None;
         }
         match (key, held.alt) {
@@ -1136,6 +1176,7 @@ impl State {
                 return None;
             }
             (_, true) => return None,
+            (vk::ESCAPE, _) if self.carry.take().is_some() => return None,
             (vk::ESCAPE, _) => {
                 if self.frame().is_some() {
                     self.cancel_frame()
@@ -1147,6 +1188,10 @@ impl State {
             // As in Explorer.
             (vk::TWO | vk::SIX, _) if held.ctrl && held.shift => {
                 self.set_kind(if key == vk::TWO { Kind::Grid } else { Kind::Details });
+                return None;
+            }
+            (vk::D, _) if held.ctrl && held.shift => {
+                self.add_chosen();
                 return None;
             }
             (vk::H, _) if held.ctrl && held.shift => {
@@ -1165,6 +1210,10 @@ impl State {
         match self.area {
             _ if key == vk::TAB => self.next_area(held.shift),
             Area::Places => {
+                if self.favourite_key(key, held) {
+                    return None;
+                }
+                self.bring_place = true;
                 let last = self.places.len().saturating_sub(1);
                 match key {
                     vk::UP => self.place = self.place.saturating_sub(1),
@@ -1199,7 +1248,7 @@ impl State {
     /// A character typed at `now`: goes to the next name that starts with what was typed. A space that belongs to no
     /// name chooses the entry under the cursor, or no longer.
     pub fn type_char(&mut self, ch: char, now: Instant) -> Option<Ask> {
-        if let Some(name) = &mut self.tabs.naming {
+        if let Some(name) = self.name_field() {
             name.type_char(ch);
             return None;
         }
@@ -1209,6 +1258,12 @@ impl State {
         if let Some(line) = self.picking {
             if ch == ' ' {
                 self.pick(line);
+            }
+            return None;
+        }
+        if let Some(menu) = &self.menu {
+            if ch == ' ' {
+                self.choose_line(menu.line);
             }
             return None;
         }

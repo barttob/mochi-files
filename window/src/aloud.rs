@@ -10,10 +10,11 @@ use files_core::entry::{Column, Counted, Entry};
 use files_core::history::Step;
 use files_core::sizes;
 use files_core::views::Kind;
+use files_services::Group;
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
-use crate::logic::{Area, Ask, State, Target};
+use crate::logic::{Area, Ask, Menu, State, Target};
 use crate::view::{self, Frame, Look, Pane};
 
 /// What a node stands for, by name rather than by place, since places change until a reader's wish arrives.
@@ -27,7 +28,12 @@ enum Subject {
     CloseTab,
     NewTab,
     Places,
-    Place(PathBuf),
+    /// A drive may be among the favourites too.
+    Place(Group, PathBuf),
+    PlaceName,
+    /// The menu of a favourite, and a line in it.
+    Menu,
+    Line(usize),
     Bar,
     Step(Step),
     Crumb(PathBuf),
@@ -273,7 +279,8 @@ impl Aloud {
         let places = draft.add(window, Role::List, Subject::Places, "Places");
         draft.nodes[places].rect = draft.pixels(look.parts.places);
         for (i, place) in state.places.iter().enumerate() {
-            let node = draft.add(places, Role::Item, Subject::Place(place.path.clone()), &place.name);
+            let node = draft.add(places, Role::Item, Subject::Place(place.group, place.path.clone()), &place.name);
+            draft.nodes[node].help = if place.group == Group::Favourite { "Favourite".into() } else { String::new() };
             draft.nodes[node].rect = draft.hit(&Target::Place(i));
             draft.nodes[node].acts = true;
             draft.nodes[node].focusable = true;
@@ -282,6 +289,13 @@ impl Aloud {
             if focus.is_none() && state.area == Area::Places && state.place == i {
                 focus = Some(node);
             }
+        }
+        if let Some((i, name)) = (0..state.places.len()).find_map(|i| Some((i, state.naming_at(i)?))) {
+            let node = draft.add(window, Role::Field, Subject::PlaceName, "Name of the favourite");
+            draft.nodes[node].rect = draft.hit(&Target::Place(i));
+            draft.nodes[node].focusable = true;
+            draft.nodes[node].text = Some(name.to_string());
+            focus = Some(node);
         }
 
         let mut used = [None; 3];
@@ -307,8 +321,27 @@ impl Aloud {
             }
         }
 
+        // Last, since it lies over the rest.
+        let mut line = None;
+        draft.side = None;
+        draft.there = false;
+        if let Some((menu, index)) = state.menu.as_ref().zip(state.menu_at()) {
+            let list = draft.add(window, Role::List, Subject::Menu, state.places[index].name.clone());
+            draft.nodes[list].rect = draft.hit(&Target::Menu);
+            for (i, (words, _)) in Menu::LINES.into_iter().enumerate() {
+                let node = draft.add(list, Role::Item, Subject::Line(i), words);
+                draft.nodes[node].rect = draft.hit(&Target::Line(i));
+                draft.nodes[node].acts = true;
+                draft.nodes[node].focusable = true;
+                draft.nodes[node].place = Some((i + 1, Menu::LINES.len()));
+                if menu.line == i {
+                    line = Some(node);
+                }
+            }
+        }
+
         let [list, typed, row] = used;
-        let focus = typed.or(focus).or(row).or(list).map_or(0, |node| draft.nodes[node].id);
+        let focus = line.or(typed).or(focus).or(row).or(list).map_or(0, |node| draft.nodes[node].id);
         self.subjects = draft.subjects;
         let remark = remark(state);
         let new = remark != self.remark;
@@ -359,8 +392,18 @@ impl Aloud {
                 }
                 return None;
             }
-            Subject::Place(path) => {
-                let index = state.places.iter().position(|place| place.path == *path)?;
+            Subject::Line(line) => {
+                if act == Act::Do && state.menu.is_some() {
+                    return state.press(&Target::Line(*line), 1, Default::default());
+                }
+                return None;
+            }
+            Subject::PlaceName => match act {
+                Act::Type(text) => return state.type_over(&text),
+                _ => return None,
+            },
+            Subject::Place(group, path) => {
+                let index = state.places.iter().position(|place| place.group == *group && place.path == *path)?;
                 if act == Act::Focus {
                     (state.area, state.place) = (Area::Places, index);
                     return None;
@@ -421,6 +464,7 @@ impl Aloud {
             | Subject::Offers
             | Subject::Columns
             | Subject::Picker
+            | Subject::Menu
             | Subject::Footer => {
                 return None;
             }
@@ -601,6 +645,24 @@ mod tests {
         state.key(0x1B, Default::default());
         aloud.act(&mut state, node(&scene, "Choose columns").id, Act::Do);
         assert_eq!(state.picking, Some(0));
+    }
+
+    #[test]
+    fn a_favourite_is_named_and_removed_from_its_menu() {
+        let mut state = sample("menu");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!((focused(&scene), node(&scene, "Films").help.as_str()), ("Rename in the sidebar", "Favourite"));
+        aloud.act(&mut state, scene.focus.unwrap(), Act::Do);
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Name of the favourite");
+        aloud.act(&mut state, scene.focus.unwrap(), Act::Type("Mine".into()));
+        state.key(0x0D, Default::default());
+        assert_eq!(state.favourites().0[0].name, "Mine");
+        state.press_right(Some(&Target::Place(5)));
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        aloud.act(&mut state, node(&scene, "Remove from the sidebar").id, Act::Do);
+        assert_eq!(state.favourites().0.len(), 2);
     }
 
     #[test]

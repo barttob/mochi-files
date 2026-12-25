@@ -74,7 +74,8 @@ reports and the privacy page are there.
 - [ ] A view in columns, a folder beside the one that holds it
 - [x] Columns of the list: which, in what order, how wide
     - [ ] Dragged with a real mouse, with the pointer's shape over an edge seen
-- [ ] Favourites in the sidebar: drag a folder there, move, name, remove
+- [x] Favourites in the sidebar: drag a folder there, move, name, remove
+    - [ ] Dragged with a real mouse
 - [ ] The window remembers its place on each set of screens
 
 **Done when** two projects can be worked on in one window for a day without opening Explorer.

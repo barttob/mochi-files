@@ -37,6 +37,7 @@ impl State {
         self.places = std::mem::take(&mut last.places);
         self.views = std::mem::take(&mut last.views);
         self.place = last.place;
+        self.above = last.above;
         self.wide = last.wide;
         self.set_glides(last.glides);
     }
@@ -51,6 +52,7 @@ impl State {
         let Some(next) = self.other.take() else { return false };
         self.typing = None;
         self.picking = None;
+        self.menu = None;
         self.notice = None;
         self.let_go();
         let mut last = std::mem::replace(self, *next);
@@ -123,6 +125,7 @@ impl State {
         if to == panes {
             self.area = Area::Places;
             self.place = self.at_place().unwrap_or(self.place).min(self.places.len() - 1);
+            self.bring_place = true;
             return;
         }
         self.area = Area::List;
@@ -150,7 +153,7 @@ mod tests {
 
     use super::*;
     use crate::logic::{Target, vk};
-    use files_services::{Count, Place};
+    use files_services::{Count, Group, Place};
     use mochi_ui::edit::Modifiers;
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
@@ -164,7 +167,7 @@ mod tests {
     /// `C:\work` on the left and `C:\work\b` on the right, in use.
     fn two() -> State {
         let mut state = State::new(r"C:\work".into());
-        state.places = vec![Place { name: "Home".into(), path: r"C:\me".into(), drive: false }];
+        state.places = vec![Place { name: "Home".into(), path: r"C:\me".into(), group: Group::Own }];
         state.fit(96.0);
         state.listed(entries(&["a", "b", "c.txt"]));
         state.press(&Target::Row(0), 1, NONE);

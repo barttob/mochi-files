@@ -1,5 +1,5 @@
-//! The files that bring the tabs back and each folder's view. Written on a thread, a moment after the last change and
-//! whole or not at all.
+//! The files that bring the tabs, each folder's view and the favourites back. Written on a thread, a moment after the
+//! last change and whole or not at all.
 
 use std::fs;
 use std::io::{self, Write};
@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use files_core::config::Config;
+use files_core::favourites::Favourites;
 use files_core::session::Session;
 use files_core::views::Views;
 
@@ -25,6 +26,19 @@ pub fn load(file: &Path, settings: Option<&Path>) -> Session {
 /// The same for how folders are shown.
 pub fn load_views(file: &Path, settings: Option<&Path>) -> Views {
     load_if(file, settings, |config| config.view.remember, Views::read)
+}
+
+/// The favourites in `file`, for before there is a window. They are the user's own, so no setting forgets them.
+pub fn load_favourites(file: &Path) -> Favourites {
+    load_if(file, None, |_| true, Favourites::read)
+}
+
+/// The same later on; None when the file cannot be read or understood, which changes nothing about it.
+pub(crate) fn favourites(file: &Path) -> Option<Favourites> {
+    match fs::read_to_string(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Favourites::default()),
+        text => Favourites::read(&text.ok()?),
+    }
 }
 
 fn load_if<T: Default>(
@@ -48,7 +62,7 @@ fn load_if<T: Default>(
     })
 }
 
-/// Keeps a file as the window has its tabs or views. Dropping it writes what is still to be written.
+/// Keeps a file as the window has its tabs, views or favourites. Dropping it writes what is still to be written.
 pub struct Keep<T> {
     tell: Option<Sender<Option<String>>>,
     thread: Option<JoinHandle<()>>,
@@ -58,10 +72,26 @@ pub struct Keep<T> {
 
 impl<T: Clone + PartialEq> Keep<T> {
     pub fn start(file: PathBuf, write: fn(&T) -> String) -> Self {
+        Self::after(SETTLE, file, write)
+    }
+
+    /// For a file that more than one window keeps, and that holds `known` already: each change is written at once.
+    pub fn shared(file: PathBuf, write: fn(&T) -> String, known: Option<T>) -> Self {
+        let mut keep = Self::after(Duration::ZERO, file, write);
+        keep.knows(known);
+        keep
+    }
+
+    fn after(settle: Duration, file: PathBuf, write: fn(&T) -> String) -> Self {
         let (tell, sessions) = channel();
-        let work = move || run(&file, &sessions);
+        let work = move || run(&file, &sessions, settle);
         let thread = std::thread::Builder::new().name("files-keep".into()).spawn(work).ok();
         Self { tell: Some(tell), thread, write, last: None }
+    }
+
+    /// Another window has written `known`.
+    pub fn knows(&mut self, known: Option<T>) {
+        self.last = Some(known);
     }
 
     /// They are these now; None when they are not to be kept.
@@ -85,9 +115,9 @@ impl<T> Drop for Keep<T> {
     }
 }
 
-fn run(file: &Path, sessions: &Receiver<Option<String>>) {
+fn run(file: &Path, sessions: &Receiver<Option<String>>, settle: Duration) {
     while let Ok(mut session) = sessions.recv() {
-        while let Ok(newer) = sessions.recv_timeout(SETTLE) {
+        while let Ok(newer) = sessions.recv_timeout(settle) {
             session = newer;
         }
         // Not kept for want of room or rights: the window works all the same.
@@ -134,6 +164,26 @@ mod tests {
         keep.set(None);
         drop(keep);
         assert!(!file.exists());
+
+        let shared = at.join("favourites.txt");
+        let some = |path: &str| Favourites(vec![files_core::favourites::Favourite::new(path.into())]);
+        let mut keep = Keep::shared(shared.clone(), Favourites::write, None);
+        keep.set(None);
+        keep.set(Some(&some(r"C:\")));
+        let (start, long) = (std::time::Instant::now(), Duration::from_secs(5));
+        while !shared.exists() && start.elapsed() < long {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(start.elapsed() < SETTLE, "for the other windows at once");
+        // One of them writes something else, which this window then has too and does not write over.
+        fs::write(&shared, some(r"D:\").write()).unwrap();
+        let now = favourites(&shared).unwrap();
+        keep.knows(Some(now.clone()));
+        keep.set(Some(&now));
+        drop(keep);
+        assert_eq!(load_favourites(&shared), some(r"D:\"));
+        fs::write(&shared, "half").unwrap();
+        assert!(favourites(&shared).is_none() && shared.exists());
 
         fs::write(&file, "something else").unwrap();
         assert_eq!(load(&file, None), Session::default());

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use files_core::entry::{Entry, Order};
 use files_core::session::{self, Beside, Session};
 use files_core::views::{View, Views};
+use files_services::Group;
 use mochi_ui::edit::{Editor, Modifiers};
 
 use super::{Ask, State, Target, vk};
@@ -199,6 +200,7 @@ impl State {
         // What is under way ends here.
         self.typing = None;
         self.picking = None;
+        self.menu = None;
         self.notice = None;
         self.let_go();
         self.each(|state| {
@@ -218,6 +220,7 @@ impl State {
         let from = std::mem::replace(&mut self.tabs.at, to);
         self.tabs.list[from].state = Some(Box::new(last));
         self.tabs.naming = None;
+        self.naming_place = None;
         self.tabs.beside = 0;
         self.each(|state| state.reading = true);
         Some(Ask::Turn)
@@ -311,6 +314,7 @@ impl State {
 
     /// Takes the name that was typed; without one the tab is called like its folder again.
     pub(super) fn end_naming(&mut self) {
+        self.end_naming_place();
         let Some(name) = self.tabs.naming.take() else { return };
         let name = name.trim();
         let own = !name.is_empty() && name != self.tab_title();
@@ -340,7 +344,8 @@ impl State {
     }
 
     fn new_tab(&mut self) -> Option<Ask> {
-        let folder = self.places.first().map_or_else(|| self.here().to_path_buf(), |home| home.path.clone());
+        let home = self.places.iter().find(|place| place.group == Group::Own);
+        let folder = home.map_or_else(|| self.here().to_path_buf(), |home| home.path.clone());
         self.open_tab(folder, true)
     }
 
@@ -366,10 +371,10 @@ impl State {
 
     /// A key that is for the tabs, whatever else goes on. False when it is not.
     pub(super) fn tabs_key(&mut self, key: u16, held: Modifiers) -> (bool, Option<Ask>) {
-        if self.tabs.naming.is_some() {
+        if self.name_field().is_some() {
             match key {
                 vk::ENTER => self.end_naming(),
-                vk::ESCAPE => self.tabs.naming = None,
+                vk::ESCAPE => (self.tabs.naming, self.naming_place) = (None, None),
                 _ if held.ctrl || held.alt => {
                     self.end_naming();
                     return self.tabs_key(key, held);
@@ -420,7 +425,7 @@ mod tests {
     use crate::logic::Area;
     use files_core::entry::Column;
     use files_core::views::Kind;
-    use files_services::Place;
+    use files_services::{Group, Place};
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
     const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
@@ -432,7 +437,7 @@ mod tests {
 
     fn state() -> State {
         let mut state = State::new(r"C:\work".into());
-        state.places = vec![Place { name: "Home".into(), path: r"C:\me".into(), drive: false }];
+        state.places = vec![Place { name: "Home".into(), path: r"C:\me".into(), group: Group::Own }];
         state.fit(96.0);
         state.listed(Ok(entries(&["a", "b", "c", "d", "e.txt"])));
         state

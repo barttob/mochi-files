@@ -17,3 +17,4 @@ and hold here too unless one here says otherwise.
 | [0009](0009-two-folders.md) | Of two folders side by side, the one in use is the state itself | Accepted |
 | [0010](0010-views.md) | A grid is rows with several entries in each; what differs from the usual view is remembered | Accepted |
 | [0011](0011-columns.md) | The columns are the same in every folder, and the name has what they leave | Accepted |
+| [0012](0012-favourites.md) | Favourites are places like the others, in a file that every window writes | Accepted |

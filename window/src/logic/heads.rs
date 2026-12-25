@@ -38,6 +38,7 @@ impl State {
         self.end_naming();
         self.typing = None;
         self.picking = None;
+        self.menu = None;
         if matches!(target, Target::There(_)) && !self.switch() {
             return true;
         }
@@ -103,18 +104,24 @@ impl State {
         self.views.columns.widen(column, to, view::column_room(self.width));
     }
 
-    /// The right button came down on `target`: on a heading it shows which columns there are.
+    /// The right button came down on `target`: on a heading it shows which columns there are, on a favourite what can
+    /// be done with it.
     pub fn press_right(&mut self, target: Option<&Target>) {
         self.notice = None;
         let Some(target) = target else { return };
+        self.end_naming();
         match target.inner() {
-            Target::Pick(_) | Target::Picker => {}
+            Target::Pick(_) | Target::Picker | Target::Line(_) | Target::Menu => {}
+            Target::Place(index) => {
+                (self.typing, self.picking, self.menu) = (None, None, None);
+                self.open_menu(*index);
+            }
             Target::Column(column) | Target::Edge(column) => {
                 if !matches!(target, Target::There(_)) || self.switch() {
                     self.pick_columns(Some(*column));
                 }
             }
-            _ => self.picking = None,
+            _ => (self.picking, self.menu) = (None, None),
         }
     }
 
@@ -122,6 +129,7 @@ impl State {
     pub fn pick_columns(&mut self, column: Option<Column>) {
         self.end_naming();
         self.typing = None;
+        self.menu = None;
         self.let_go();
         let line = self.views.columns.all().iter().position(|shape| Some(shape.column) == column);
         self.picking = Some(line.unwrap_or(0));

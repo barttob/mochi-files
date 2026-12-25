@@ -25,7 +25,10 @@ cargo run --release -- C:\Users
 | Shift with those, or with a click | choose everything from there to here |
 | Ctrl with those, then Space; or Ctrl with a click | choose one more, or one less |
 | Ctrl+A, Escape | choose everything, nothing |
-| Dragging in the list | choose what the frame touches; with Ctrl, as well as what is chosen |
+| Dragging in the list | choose what the frame touches; with Ctrl, as well as what is chosen. Begin beside a folder's name, not on it |
+| Dragging a folder by its name to the sidebar, Ctrl+Shift+D | keep it there as a favourite; the keys take the chosen folders, or the one shown |
+| On a favourite: dragging, or Ctrl+Up, Ctrl+Down | move it |
+| On a favourite: a right click, or F2, Delete | rename it in the sidebar, remove it from there. The folder itself stays as it is |
 | Enter, double click | open |
 | Ctrl+Enter, middle click | open a folder in a tab of its own |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | a new tab, close this one, bring back the last one closed |
