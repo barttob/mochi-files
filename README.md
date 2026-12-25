@@ -22,6 +22,10 @@ cargo run --release -- C:\Users
 | Key | What it does |
 | --- | --- |
 | Up, Down, Page Up, Page Down, Home, End | move through the list |
+| Shift with those, or with a click | choose everything from there to here |
+| Ctrl with those, then Space; or Ctrl with a click | choose one more, or one less |
+| Ctrl+A, Escape | choose everything, nothing |
+| Dragging in the list | choose what the frame touches; with Ctrl, as well as what is chosen |
 | Enter, double click | open |
 | Backspace, Alt+Up | the folder above |
 | Alt+Left, Alt+Right | back, forward |

@@ -17,8 +17,7 @@
 ## Limits
 
 - Scrolling goes by whole rows.
-- Changes are seen when the window comes to the front, on F5, and when something here is done. Why the shell's folder watch does
-  not fit is in `docs/files.md`.
+- Changes were seen only when the window came to the front and on F5, until [0003](0003-following.md).
 - Files show icons by kind from the icon font, not their programs' own.
 - Dates use today's offset from UTC, so those from the other half of the year are an hour off where there is daylight saving.
 

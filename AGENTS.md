@@ -10,9 +10,9 @@ Read before working: this file, then `docs/design.md` for anything seen, `docs/f
 Windows' shell, `docs/mochi.md` for the shared code. `ROADMAP.md` says what comes next and `docs/decisions/` why things are as
 they are.
 
-**What works now:** a window that reads folders off the interface thread, sorts, goes back, forward and up, finds names by
-typing, opens files, lists the user's folders and drives, follows Mochi's look live, and follows `files.toml`. It changes no
-file. Everything else is in the ROADMAP.
+**What works now:** a window that reads folders off the interface thread, follows their changes in place, sorts, goes back,
+forward and up, finds names by typing, chooses several, opens files, lists the user's folders and drives, follows Mochi's look
+live, and follows `files.toml`. It changes no file. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 
@@ -42,13 +42,15 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 - **Every read has a number.** An answer that is not the latest is dropped. A server that hangs holds up its own thread only.
 - **Rows shown are the old folder's until the new one is read**, so nothing flashes; `State::reading` keeps them from being
   opened.
-- **The cursor belongs to a name, not a place.** After a refresh it is on the same file, or on what took its place.
+- **The cursor belongs to a name, not a place.** After a refresh or a change it is on the same file, or on what took its place.
+  What is chosen goes with its files too, and nothing is ever chosen in place of one that is gone.
 
 | Path | What |
 | --- | --- |
 | `app/` | `mochi-files.exe`: arguments, the `render` role, icon and manifest |
-| `core/` | `files-core`: entries and their order, history, sizes, `files.toml`. No Windows, no I/O |
-| `services/` | `files-services`: `Desk` (work off the interface thread), reading, places |
+| `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
+| `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places |
+| `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch |
 | `window/` | `files-window`: `logic.rs` (state), `view.rs` (drawing and hits), `shell.rs` (the window) |
 | `look/` | `mochi-look`: Mochi's theme, live |
 | `mochi/`, `reference/` | From Mochi Shell. **Never edit**; see `docs/mochi.md` |
@@ -75,7 +77,7 @@ cargo run -- D:\some\folder --config test.toml       # without touching the real
 cargo run -- render --scale 150 [--light]            # the looks as PNGs in target\render: look at them after a visual change
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p files-core -p files-services -p files-window -p mochi-files -p mochi-look
+cargo test -p files-core -p files-services -p files-window -p files-windows -p mochi-files -p mochi-look
 scripts/measure.ps1 [-Record]                        # memory, processor, size and start against the budgets
 scripts/sync-mochi.ps1 -From <checkout of Mochi>     # the shared code
 ```
@@ -98,7 +100,7 @@ The shell's, unchanged (`reference/mochi-guidelines.md` has them at length):
 
 - Every file opens with a one-sentence `//!` doc that says what it is for. rustfmt with `rustfmt.toml`; clippy without a
   warning. Rust 1.88 or newer, edition 2024, MSVC, Cargo only.
-- `unsafe` is forbidden in every crate but the Windows one, and WinRT calls count as Windows calls. See
+- `unsafe` is forbidden in every crate but the two Windows ones, and WinRT calls count as Windows calls. See
   `docs/mochi.md` for where a new Windows call goes.
 - **Pure where it decides, thin where it acts.** What to show and what a key means are plain functions and structs with
   tests. Windows, threads and files are at the edge.

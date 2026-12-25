@@ -1,9 +1,11 @@
 //! What Mochi Files does off the interface thread. Nothing here touches the window: work is asked for, done on a
 //! thread of its own, and its news is sent to the window's thread, which is then woken.
 //!
-//! Every read gets a thread of its own. A server that is gone can hold one up for a minute; the next folder must not
-//! wait for it. `Desk::latest` lets an overtaken read stop early and its answer be dropped.
+//! Every read gets a thread of its own, which then follows the folder's changes until the next read. A server that is
+//! gone can hold one up for a minute; the next folder must not wait for it. `Desk::latest` lets an overtaken read stop
+//! early and its answer be dropped.
 
+mod follow;
 mod places;
 mod read;
 
@@ -12,21 +14,30 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
+use files_core::changes::Change;
 use files_core::config::Config;
-use files_core::entry::{Entry, Order, sort};
+use files_core::entry::{Entry, Order};
+use files_windows::open;
+use files_windows::watch::Stop;
 use mochi_windows::filewatch::FileWatch;
-use mochi_windows::shell;
 use mochi_windows::window::Waker;
 
+use follow::{Follow, Told};
 pub use places::Place;
 
 /// What the threads tell the window.
 #[derive(Debug)]
 pub enum News {
-    /// The folder asked for as number `asked`: what it holds, in order, or why it cannot be read.
+    /// The folder asked for as number `asked`: what it holds, in order, or why it cannot be read. Comes again when
+    /// so much changed that Windows cannot say what.
     Folder {
         asked: u64,
         entries: Result<Vec<Entry>, String>,
+    },
+    /// What changed in that folder since.
+    Changes {
+        asked: u64,
+        changes: Vec<Change>,
     },
     Places(Vec<Place>),
     /// files.toml as it is now, or what is wrong with it.
@@ -41,14 +52,22 @@ pub struct Desk {
     tx: Sender<News>,
     news: Receiver<News>,
     latest: Arc<AtomicU64>,
+    /// Ends the following of the last folder asked for.
+    following: Option<Stop>,
     _settings: Option<FileWatch>,
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.stop_following();
+    }
 }
 
 impl Desk {
     /// Reads the places at once, and follows `settings` when there is such a file or its folder.
     pub fn new(waker: Waker, settings: Option<PathBuf>) -> Self {
         let (tx, news) = channel();
-        let mut desk = Self { waker, tx, news, latest: Arc::default(), _settings: None };
+        let mut desk = Self { waker, tx, news, latest: Arc::default(), following: None, _settings: None };
         desk.refresh_places();
         desk._settings = settings.and_then(|path| desk.watch(path));
         desk
@@ -64,23 +83,31 @@ impl Desk {
         self.latest.load(Ordering::Relaxed) == asked
     }
 
-    /// Asks for what `folder` holds. The answer is `News::Folder` with the number returned.
-    pub fn read(&self, folder: PathBuf, hidden: bool, order: Order) -> u64 {
+    /// Asks for what `folder` holds, and for its changes from then on. The answers have the number returned.
+    pub fn read(&mut self, folder: PathBuf, hidden: bool, order: Order) -> u64 {
         let asked = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
         let latest = self.latest.clone();
-        self.work("files-read", move |tell| {
+        self.stop_following();
+        // Without one the folder is read all the same.
+        self.following = Stop::new().ok();
+        let follow = Follow { folder, hidden, order, stop: self.following.clone() };
+        self.work("files-folder", move |tell| {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
-            let read = read::folder(&folder, hidden, &overtaken);
-            if overtaken() {
-                return;
-            }
-            let entries = read.map(|mut entries| {
-                sort(&mut entries, order);
-                entries
+            follow.run(&overtaken, &|told| {
+                tell(match told {
+                    Told::All(entries) => News::Folder { asked, entries },
+                    Told::Changes(changes) => News::Changes { asked, changes },
+                });
             });
-            tell(News::Folder { asked, entries: entries.map_err(|error| read::words(&error)) });
         });
         asked
+    }
+
+    /// Does not wait for the thread, which a server may be holding up.
+    fn stop_following(&mut self) {
+        if let Some(stop) = self.following.take() {
+            stop.set();
+        }
     }
 
     /// Looks again at the user's folders and the drives.
@@ -91,9 +118,8 @@ impl Desk {
     /// Opens a file with its program, as a double click in Explorer does.
     pub fn open(&self, path: PathBuf) {
         self.work("files-open", move |tell| {
-            let path = path.display().to_string();
-            if let Err(error) = shell::open(&path) {
-                tell(News::Failed(format!("Cannot open {path}: {}", error.message())));
+            if let Err(error) = open::file(&path) {
+                tell(News::Failed(format!("Cannot open {}: {}", path.display(), error.message())));
             }
         });
     }

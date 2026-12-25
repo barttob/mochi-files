@@ -9,3 +9,5 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | Date | Commit | Run | Memory | Processor | Size | Start |
 | --- | --- | --- | --- | --- | --- | --- |
 | 2026-12-25 | the foundation | `C:\Windows` | 16.7 MB | 0.000 % | 1.18 MB | 180 ms (209 at most in three runs) |
+| 2026-12-25 | following and choosing | `C:\Windows` | 17.0 MB | 0.010 % | 1.21 MB | 182 ms |
+| 2026-12-25 | following and choosing | 100,000 files | 30.8 MB | not measured | 1.21 MB | not measured alone |

@@ -7,10 +7,11 @@ use files_core::sizes;
 use files_services::Place;
 use mochi_core::time::LocalTime;
 use mochi_glaze::{Rgba, TextSize, Theme};
+use mochi_ui::edit::Modifiers;
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Area, State, Target};
+use crate::logic::{Area, Spot, State, Target};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -67,6 +68,16 @@ fn list(width: f32, height: f32) -> RectF {
 /// How many whole rows of `row` DIPs a window `height` DIPs tall shows.
 pub fn rows(height: f32, row: f32) -> usize {
     (list(0.0, height).h / row) as usize
+}
+
+/// Which spot of the list is at `x`, `y` in a window of this size, and how far above (below 0) or below the rows in
+/// sight that is. The spot itself never leaves them, so a frame grows only as far as one can see.
+pub fn spot(state: &State, (width, height): (f32, f32), x: f32, y: f32) -> (Spot, f32) {
+    let list = list(width, height);
+    let row = *state.config.view.row_height.get_ref();
+    let bottom = list.y + state.visible as f32 * row;
+    let inside = y.clamp(list.y, bottom);
+    (((x - list.x).clamp(0.0, list.w), state.top as f32 + (inside - list.y) / row), y - inside)
 }
 
 pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) -> Look {
@@ -263,16 +274,20 @@ impl Draw<'_> {
             });
             return;
         }
+        self.look.hits.push((list, Target::Space));
         let height = *state.config.view.row_height.get_ref();
         let columns = Self::columns(list);
+        // A cursor on the only chosen row needs no ring, as in Pop: the tint says where the keyboard is.
+        let alone = |cursor: usize| state.chosen.count == 1 && state.entries[cursor].chosen;
+        let ringed = state.cursor.filter(|&cursor| {
+            state.area == Area::List && state.frame().is_none() && cursor < state.entries.len() && !alone(cursor)
+        });
         // Only what is in sight is ever drawn, however many entries there are.
         for (i, entry) in state.entries.iter().enumerate().skip(state.top).take(state.visible) {
             let rect = RectF::new(list.x, list.y + (i - state.top) as f32 * height, list.w, height);
             let target = Target::Row(i);
-            let chosen = state.cursor == Some(i);
             let pointed = self.hovers(&target);
-            // No ring, as in Pop: the tint says where the keyboard is unless a place has the ring.
-            self.back(rect, chosen, false, pointed);
+            self.back(rect, entry.chosen, ringed == Some(i), pointed);
             let (icon, mut tint) = glyph_of(entry, self.theme);
             if entry.hidden {
                 tint = tint.with_alpha(120);
@@ -293,6 +308,13 @@ impl Draw<'_> {
                 self.text(RectF::new(x, rect.y, width - 6.0, rect.h), text, size, colour);
             }
             self.look.hits.push((rect, target));
+        }
+        if let Some(((x1, y1), (x2, y2))) = state.frame() {
+            let down = |row: f32| list.y + ((row - state.top as f32) * height).clamp(0.0, list.h);
+            let (top, bottom) = (down(y1.min(y2)), down(y1.max(y2)));
+            let rect = RectF::new(list.x + x1.min(x2), top, (x1 - x2).abs(), bottom - top);
+            self.fill(rect, 4.0, p.accent.with_alpha(24));
+            self.look.ops.push(DrawOp::Stroke { rect, radius: 4.0, colour: p.accent, width: 1.0 });
         }
         if state.entries.len() > state.visible {
             let share = state.visible as f32 / state.entries.len() as f32;
@@ -354,11 +376,17 @@ fn summary(state: &State) -> String {
         1 => "1 item".to_string(),
         count => format!("{count} items"),
     };
-    match state.cursor.and_then(|i| state.entries.get(i)) {
-        Some(entry) if !entry.folder => format!("{count}   ·   {}, {}", entry.name, sizes::words(entry.size)),
-        Some(entry) => format!("{count}   ·   {}", entry.name),
-        None => count,
+    let chosen = state.chosen;
+    let what = match chosen.count {
+        0 => return count,
+        1 => state.entries.iter().find(|entry| entry.chosen).map_or(String::new(), |entry| entry.name.clone()),
+        chosen => format!("{chosen} chosen"),
+    };
+    // The size of a folder is not known, so a sum with one in it would mislead.
+    if chosen.folders > 0 {
+        return format!("{count}   ·   {what}");
     }
+    format!("{count}   ·   {what}, {}", sizes::words(chosen.bytes))
 }
 
 fn place_glyph(place: &Place) -> char {
@@ -401,6 +429,9 @@ pub fn samples() -> Vec<(&'static str, State)> {
     list.places.push(place(r"D:\".into(), "Work (D:)", true));
     let day = 86_400i64;
     let file = |name: &str, size, days| Entry::new(name.into(), false, size, 1_798_200_000 - days * day, false);
+    let press = |state: &mut State, row, ctrl| {
+        state.press(&Target::Row(row), 1, Modifiers { ctrl, ..Modifiers::default() });
+    };
     let mut entries = vec![
         Entry::new("Temples and gardens".into(), true, 0, 1_798_190_000, false),
         Entry::new("Food".into(), true, 0, 1_797_900_000, false),
@@ -418,8 +449,19 @@ pub fn samples() -> Vec<(&'static str, State)> {
     gone.listed(Err("This folder is gone".into()));
     gone.notice = Some(r"Cannot open C:\Users\mochi\old.txt: The system cannot find the file specified.".into());
     list.listed(Ok(entries));
-    list.cursor = Some(2);
-    vec![("list", list), ("empty", empty), ("gone", gone)]
+    let mut several = list.clone();
+    press(&mut several, 3, false);
+    press(&mut several, 4, true);
+    press(&mut several, 6, true);
+    press(&mut several, 7, true);
+    press(&mut several, 7, true);
+    let mut framed = list.clone();
+    framed.fit(12);
+    press(&mut framed, 2, false);
+    framed.hold((330.0, 2.4), Modifiers::default());
+    framed.drag((60.0, 6.7));
+    press(&mut list, 2, false);
+    vec![("list", list), ("several", several), ("framed", framed), ("empty", empty), ("gone", gone)]
 }
 
 #[cfg(test)]
@@ -453,9 +495,26 @@ mod tests {
     }
 
     #[test]
+    fn a_spot_is_the_row_drawn_there() {
+        let (_, mut state) = samples().remove(0);
+        let size = (900.0, 600.0);
+        state.fit(rows(size.1, 32.0));
+        state.scroll(5);
+        for (rect, target) in look(&state, &frame(size.0, size.1), &Theme::default(), &Fixed).hits {
+            let Target::Row(i) = target else { continue };
+            let ((x, row), beyond) = spot(&state, size, rect.x + 7.0, rect.y + rect.h / 2.0);
+            assert_eq!((x, row, beyond), (7.0, i as f32 + 0.5, 0.0));
+        }
+        let ((_, above), up) = spot(&state, size, 300.0, 0.0);
+        let ((_, below), down) = spot(&state, size, 300.0, 600.0);
+        assert_eq!((above, below), (5.0, (5 + state.visible) as f32));
+        assert!(up < 0.0 && down > 0.0);
+    }
+
+    #[test]
     fn only_rows_in_sight_are_drawn() {
         let (_, mut state) = samples().remove(0);
-        let many = (0..100_000).map(|i| Entry::new(format!("{i}"), false, 1, 0, false)).collect();
+        let many = (0..100_000).map(|i| Entry::new(format!("{i}").into(), false, 1, 0, false)).collect();
         state.listed(Ok(many));
         state.fit(10);
         state.scroll(50_000);

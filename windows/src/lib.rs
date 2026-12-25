@@ -1,0 +1,8 @@
+//! The Windows system calls only Mochi Files makes, wrapped in safe functions. What Mochi Shell makes too is in
+//! mochi-windows.
+
+pub mod known;
+pub mod open;
+pub mod watch;
+
+pub use windows::core::{Error, Result};

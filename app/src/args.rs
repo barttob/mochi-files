@@ -1,5 +1,6 @@
 //! The command line.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "\
@@ -25,19 +26,22 @@ pub struct Render {
     pub out: PathBuf,
 }
 
-pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Role, String> {
+/// Folders may have names that are not valid Unicode; options never do.
+pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, String> {
     let mut arguments = arguments.into_iter().peekable();
-    match arguments.peek().map(String::as_str) {
+    match arguments.peek().and_then(|first| first.to_str()) {
         Some("help" | "--help" | "-h") => return Ok(Role::Help),
         Some("render") => {
             arguments.next();
             let mut render = Render { light: false, scale: 1.0, out: r"target\render".into() };
             while let Some(argument) = arguments.next() {
+                let argument = argument.to_string_lossy();
                 let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
-                match argument.as_str() {
+                match &*argument {
                     "--light" => render.light = true,
                     "--scale" => {
-                        let percent = value()?.parse::<u16>().ok().filter(|p| (50..=400).contains(p));
+                        let percent = value()?.to_string_lossy().parse::<u16>().ok();
+                        let percent = percent.filter(|p| (50..=400).contains(p));
                         render.scale = f32::from(percent.ok_or("--scale must be from 50 to 400")?) / 100.0;
                     }
                     "--out" => render.out = value()?.into(),
@@ -50,13 +54,17 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Role, String
     }
     let (mut folder, mut config, mut exit_after_ms) = (None, None, None);
     while let Some(argument) = arguments.next() {
-        let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
-        match argument.as_str() {
+        let shown = argument.to_string_lossy().into_owned();
+        let mut value = || arguments.next().ok_or(format!("{shown} needs a value"));
+        match shown.as_str() {
             "--config" => config = Some(value()?.into()),
-            "--exit-after-ms" => exit_after_ms = Some(value()?.parse().map_err(|_| "--exit-after-ms needs a number")?),
+            "--exit-after-ms" => {
+                let ms = value()?.to_string_lossy().parse();
+                exit_after_ms = Some(ms.map_err(|_| "--exit-after-ms needs a number")?);
+            }
             option if option.starts_with("--") => return Err(format!("there is no option {option}")),
             _ if folder.is_some() => return Err("one folder at a time".into()),
-            path => folder = Some(path.into()),
+            _ => folder = Some(argument.into()),
         }
     }
     Ok(Role::Window { folder, config, exit_after_ms })
@@ -67,7 +75,7 @@ mod tests {
     use super::*;
 
     fn read(line: &str) -> Result<Role, String> {
-        parse(line.split_whitespace().map(str::to_string))
+        parse(line.split_whitespace().map(OsString::from))
     }
 
     #[test]

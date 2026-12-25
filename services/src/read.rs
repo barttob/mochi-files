@@ -1,5 +1,6 @@
 //! Reading a folder.
 
+use std::ffi::OsString;
 use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::Path;
@@ -8,14 +9,14 @@ use files_core::entry::Entry;
 
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
+const FOLDER: u32 = 0x10;
 /// Entries between two looks at whether anybody still wants them.
 const LOOK_UP: usize = 512;
 /// From 1601-01-01, where Windows counts from, to 1970-01-01, in seconds.
 const TO_1970: i64 = 11_644_473_600;
 
 /// What `folder` holds, in no order; whatever was read so far once `overtaken`. Windows gives sizes, dates and
-/// attributes along with the names, so no file is opened and online-only files stay online. Files marked as the
-/// system's are left out like Explorer does by default.
+/// attributes along with the names, so no file is opened and online-only files stay online.
 pub(crate) fn folder(folder: &Path, hidden: bool, overtaken: &dyn Fn() -> bool) -> io::Result<Vec<Entry>> {
     let mut out = Vec::new();
     for (i, found) in std::fs::read_dir(folder)?.enumerate() {
@@ -25,18 +26,21 @@ pub(crate) fn folder(folder: &Path, hidden: bool, overtaken: &dyn Fn() -> bool) 
         let found = found?;
         // Deleted a moment ago, perhaps: the rest of the folder still counts.
         let Ok(data) = found.metadata() else { continue };
-        let attributes = data.file_attributes();
-        let is_hidden = attributes & HIDDEN != 0;
-        if (is_hidden && !hidden) || attributes & (HIDDEN | SYSTEM) == HIDDEN | SYSTEM {
-            continue;
-        }
-        let modified = (data.last_write_time() / 10_000_000) as i64 - TO_1970;
-        // A name that is not valid Unicode is shown with a stand-in and cannot be opened yet (ROADMAP, phase 1).
-        let name = found.file_name().to_string_lossy().into_owned();
-        let is_folder = attributes & 0x10 != 0;
-        out.push(Entry::new(name, is_folder, if is_folder { 0 } else { data.file_size() }, modified, is_hidden));
+        out.extend(entry(found.file_name(), data.file_attributes(), data.file_size(), data.last_write_time(), hidden));
     }
     Ok(out)
+}
+
+/// The entry for a file as Windows describes it, or None when it must not show: hidden ones unless `hidden`, and
+/// those marked as the system's too in any case, like Explorer does by default.
+pub(crate) fn entry(name: OsString, attributes: u32, size: u64, written: u64, hidden: bool) -> Option<Entry> {
+    let is_hidden = attributes & HIDDEN != 0;
+    if (is_hidden && !hidden) || attributes & (HIDDEN | SYSTEM) == HIDDEN | SYSTEM {
+        return None;
+    }
+    let folder = attributes & FOLDER != 0;
+    let modified = (written / 10_000_000) as i64 - TO_1970;
+    Some(Entry::new(name, folder, if folder { 0 } else { size }, modified, is_hidden))
 }
 
 /// Why a folder cannot be read, for people.

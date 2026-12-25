@@ -12,7 +12,7 @@ use args::Role;
 
 fn main() -> ExitCode {
     mochi_windows::system::attach_parent_console();
-    let role = match args::parse(std::env::args().skip(1)) {
+    let role = match args::parse(std::env::args_os().skip(1)) {
         Ok(role) => role,
         Err(error) => {
             eprintln!("mochi-files: {error}\n\n{}", args::USAGE);

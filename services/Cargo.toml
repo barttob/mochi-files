@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 files-core.workspace = true
+files-windows.workspace = true
 mochi-windows.workspace = true
 
 [lints]

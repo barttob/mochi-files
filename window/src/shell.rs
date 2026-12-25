@@ -13,10 +13,10 @@ use mochi_glaze::{Scheme, Theme};
 use mochi_look::LookWatch;
 use mochi_windows::composition::{Compositor, Fill, Layer, Panel};
 use mochi_windows::paint::{Painter, Surface};
-use mochi_windows::window::{self, CaptionButton, MouseButton, Window, WindowEvent, WindowKind, WindowSpec};
+use mochi_windows::window::{self, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec};
 use mochi_windows::{composition, locale, monitors, process};
 
-use crate::logic::{Ask, State, Target};
+use crate::logic::{Ask, Spot, State, Target};
 use crate::view::{self, Frame, Look};
 
 /// The window's size on its first start and the least it may have, DIPs.
@@ -25,6 +25,10 @@ const LEAST: (f32, f32) = (420.0, 320.0);
 /// Rows a notch of the wheel moves.
 const NOTCH: i32 = 3;
 const EXIT_TIMER: usize = 1;
+/// Scrolls while a frame is dragged past the rows in sight. It runs only then.
+const ROLL_TIMER: usize = 2;
+const ROLL_MS: u32 = 30;
+const VK_CONTROL: u16 = 0x11;
 
 pub struct Options {
     pub folder: PathBuf,
@@ -39,6 +43,10 @@ struct Files {
     theme: Theme,
     look: Look,
     hover: Option<Target>,
+    /// Where the pointer is, while it is over the window or drags a frame.
+    pointer: Option<(i32, i32)>,
+    /// `ROLL_TIMER` runs.
+    rolling: bool,
     caption: Option<CaptionButton>,
     active: bool,
     /// The number of the read under way.
@@ -99,6 +107,8 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         theme,
         look: Look::default(),
         hover: None,
+        pointer: None,
+        rolling: false,
         caption: None,
         active: true,
         asked: 0,
@@ -164,7 +174,10 @@ impl Files {
                 News::Folder { asked, entries } if asked == self.asked && self.desk.is_latest(asked) => {
                     self.state.listed(entries);
                 }
-                News::Folder { .. } => {}
+                News::Changes { asked, changes } if asked == self.asked && self.desk.is_latest(asked) => {
+                    self.state.changed(changes);
+                }
+                News::Folder { .. } | News::Changes { .. } => {}
                 News::Places(places) => self.state.places = places,
                 News::Settings(Ok(config)) => {
                     let ask = self.state.set_config(config);
@@ -221,6 +234,38 @@ impl Files {
         self.painter.draw(&self.surface, &self.look.ops, scale)
     }
 
+    /// Looks what is under the pointer now that something was drawn elsewhere. Whether that is another thing.
+    fn point(&mut self) -> bool {
+        let hover = self.pointer.filter(|_| !self.state.is_held()).and_then(|(x, y)| self.target(x, y));
+        let other = hover != self.hover;
+        self.hover = hover;
+        other
+    }
+
+    /// Where in the list the pointer is, and how far past the rows in sight, DIPs.
+    fn spot(&self, (x, y): (i32, i32)) -> (Spot, f32) {
+        let (scale, (w, h)) = (self.scale(), self.window.client_size());
+        view::spot(&self.state, (w as f32 / scale, h as f32 / scale), x as f32 / scale, y as f32 / scale)
+    }
+
+    /// The pointer moved, or the rows under it, while the button is down in the list. Whether to draw again.
+    fn drag(&mut self) -> bool {
+        let Some(pointer) = self.pointer else { return false };
+        let (at, beyond) = self.spot(pointer);
+        let changed = self.state.drag(at);
+        self.roll(beyond != 0.0 && self.state.frame().is_some());
+        changed
+    }
+
+    fn roll(&mut self, on: bool) {
+        if on && !self.rolling {
+            self.window.set_timer(ROLL_TIMER, ROLL_MS);
+        } else if !on && self.rolling {
+            self.window.kill_timer(ROLL_TIMER);
+        }
+        self.rolling = on;
+    }
+
     fn target(&self, x: i32, y: i32) -> Option<Target> {
         let scale = self.scale();
         self.look.hit(x as f32 / scale, y as f32 / scale).cloned()
@@ -230,19 +275,60 @@ impl Files {
     fn event(&mut self, event: WindowEvent) -> bool {
         match event {
             WindowEvent::CloseRequested | WindowEvent::Timer(EXIT_TIMER) => return false,
-            WindowEvent::Wake => self.woke(),
-            WindowEvent::MouseMove { x, y } => {
-                let hover = self.target(x, y);
-                if hover == self.hover {
+            WindowEvent::Wake => {
+                self.woke();
+                self.paint();
+                if !self.point() {
                     return true;
                 }
-                self.hover = hover;
             }
-            WindowEvent::MouseLeave => self.hover = None,
+            WindowEvent::MouseMove { x, y } => {
+                self.pointer = Some((x, y));
+                let changed = if self.state.is_held() { self.drag() } else { self.point() };
+                if !changed {
+                    return true;
+                }
+            }
+            // While a frame is dragged the window still hears of the pointer.
+            WindowEvent::MouseLeave if self.state.is_held() => return true,
+            WindowEvent::MouseLeave => {
+                self.pointer = None;
+                self.hover = None;
+            }
+            WindowEvent::Timer(ROLL_TIMER) => {
+                let Some(pointer) = self.pointer.filter(|_| self.state.is_held()) else {
+                    self.roll(false);
+                    return true;
+                };
+                let beyond = self.spot(pointer).1;
+                // Faster the further away.
+                let rows = 1 + (beyond.abs() / 32.0) as isize;
+                self.state.scroll(if beyond < 0.0 { -rows } else { rows });
+                self.drag();
+            }
+            WindowEvent::Click { button: MouseButton::Left, x, y } if self.state.is_held() => {
+                self.pointer = Some((x, y));
+                self.state.let_go();
+                self.roll(false);
+                self.window.release_capture();
+                self.point();
+            }
+            WindowEvent::CaptureLost if self.state.is_held() => {
+                self.state.let_go();
+                self.roll(false);
+                self.pointer = None;
+                self.hover = None;
+            }
             WindowEvent::Caption(button) => self.caption = button,
             WindowEvent::MouseDown { button: MouseButton::Left, x, y, press } => {
                 let Some(target) = self.target(x, y) else { return true };
-                let ask = self.state.press(&target, press.clicks);
+                let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
+                let ask = self.state.press(&target, press.clicks, held);
+                if ask.is_none() && matches!(target, Target::Row(_) | Target::Space) {
+                    self.pointer = Some((x, y));
+                    self.state.hold(self.spot((x, y)).0, held);
+                    self.window.capture();
+                }
                 self.ask(ask);
             }
             WindowEvent::Wheel { delta, x, y } => {
@@ -250,9 +336,13 @@ impl Files {
                 let rows = self.wheel / 120;
                 self.wheel %= 120;
                 self.state.scroll(-rows as isize);
-                self.paint();
-                // Another row may be under the pointer now.
-                self.hover = self.target(x, y);
+                self.pointer = Some((x, y));
+                if self.state.is_held() {
+                    self.drag();
+                } else {
+                    self.paint();
+                    self.point();
+                }
             }
             WindowEvent::Key { vk, modifiers } => {
                 let ask = self.state.key(vk, modifiers);
@@ -263,14 +353,19 @@ impl Files {
                 let back = active && !self.active;
                 self.active = active;
                 if back {
-                    // Until the folder is watched (ROADMAP, phase 1), coming back is when it may have changed.
+                    // Some servers do not say when something changes.
                     let ask = self.state.refresh();
                     self.ask(Some(ask));
                     self.looks.refresh();
                 }
             }
             WindowEvent::SettingChanged => self.looks.refresh(),
-            WindowEvent::Drives { .. } => self.desk.refresh_places(),
+            WindowEvent::Drives { .. } => {
+                self.desk.refresh_places();
+                // The folder shown may have been on it.
+                let ask = self.state.refresh();
+                self.ask(Some(ask));
+            }
             WindowEvent::DpiChanged { suggested, .. } => {
                 let _ = self.window.set_rect(suggested);
                 self.fit();

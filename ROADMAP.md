@@ -36,23 +36,25 @@ reports and the privacy page are there.
 **Goal:** the best place to look at a folder, before it can change one.
 
 ### In this order
-1. [ ] `files-windows`, the crate for this project's own Windows calls, with known folders as its first
-2. [ ] `Entry` keeps the real name (`OsString`); names that are not valid Unicode open too
-3. [ ] A watch for the folder shown only, that speaks even while the folder keeps changing (`docs/files.md`)
-4. [ ] Changes go into the list in place; the cursor, what is chosen and the scroll stay
-5. [ ] Choosing several: Ctrl, Shift, Ctrl+A, dragging a frame, Space. By name, as the cursor is
+1. [x] `files-windows`, the crate for this project's own Windows calls, with known folders as its first
+2. [x] `Entry` keeps the real name (`OsString`); names that are not valid Unicode open too
+3. [x] A watch for the folder shown only, that speaks even while the folder keeps changing (`docs/files.md`)
+    - [ ] Tried with a USB stick that is ejected, and with a folder on a server
+4. [x] Changes go into the list in place; the cursor, what is chosen and the scroll stay
+5. [x] Choosing several: Ctrl, Shift, Ctrl+A, dragging a frame, Space. By name, as the cursor is
+    - [ ] Ctrl and Shift tried in the window by hand (so far in tests only)
 6. [ ] Smooth scrolling by pixels, and a scroll bar to drag
 7. [ ] Large folders come in parts, the first screen at once
 8. [ ] The path as text on Ctrl+L, with completion; `%VAR%`, `shell:` and `~` work
 9. [ ] Icons of programs, shortcuts and folders with their own, from a helper process
-10. [ ] The size of what is chosen, at the bottom; the sizes of folders when asked
+10. [ ] The size of what is chosen, at the bottom (done for files); the sizes of folders when asked
 11. [ ] Dates in the user's own format, with daylight saving as it was on that day (now: today's offset)
 12. [ ] What a screen reader says: UI Automation for the list, the places and the path. Mochi has none yet, so this is new for the
     family; begin with a decision record
 
 ### Done when
 - [ ] 100,000 files are listed within the budget, and a million can be scrolled without a dropped frame
-- [ ] A folder in which another program renames 1,000 files a second can be used
+- [x] A folder in which another program renames 1,000 files a second can be used
 - [ ] An unplugged server spoils nothing but its own folder
 - [ ] You use it for a week to find things
 

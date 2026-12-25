@@ -1,11 +1,15 @@
 //! What a folder holds, and the orders it can be shown in.
 
 use std::cmp::Ordering;
+use std::ffi::{OsStr, OsString};
 
 /// A file or folder in a listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
+    /// For showing. Not always the real one: see `file_name`.
     pub name: String,
+    /// The real name, kept only when it is not valid Unicode and `name` has stand-ins.
+    real: Option<Box<OsStr>>,
     /// `name` in lower case, kept because sorting and typing ahead compare it all the time.
     key: String,
     pub folder: bool,
@@ -14,11 +18,24 @@ pub struct Entry {
     /// Seconds since 1970-01-01 UTC.
     pub modified: i64,
     pub hidden: bool,
+    /// Whether the user has chosen it. Kept here so that it goes where the entry goes.
+    pub chosen: bool,
+    /// Whether it stays chosen whatever the frame being dragged takes in.
+    pub kept: bool,
 }
 
 impl Entry {
-    pub fn new(name: String, folder: bool, size: u64, modified: i64, hidden: bool) -> Self {
-        Self { key: name.to_lowercase(), name, folder, size, modified, hidden }
+    pub fn new(name: OsString, folder: bool, size: u64, modified: i64, hidden: bool) -> Self {
+        let (name, real) = match name.into_string() {
+            Ok(name) => (name, None),
+            Err(real) => (real.to_string_lossy().into_owned(), Some(real.into_boxed_os_str())),
+        };
+        Self { key: name.to_lowercase(), name, real, folder, size, modified, hidden, chosen: false, kept: false }
+    }
+
+    /// The name Windows knows it by, which tells it from every other in its folder.
+    pub fn file_name(&self) -> &OsStr {
+        self.real.as_deref().unwrap_or(OsStr::new(&self.name))
     }
 
     /// The extension in lower case, without its dot; empty for folders and names without one.
@@ -72,21 +89,23 @@ impl Order {
     pub fn clicked(self, column: Column) -> Self {
         Self { column, descending: self.column == column && !self.descending }
     }
+
+    /// Folders before files, each by the column, and by name what is equal in it. No two names are equal.
+    pub(crate) fn compare(self, a: &Entry, b: &Entry) -> Ordering {
+        let compared = match self.column {
+            Column::Name => natural(&a.key, &b.key),
+            Column::Modified => a.modified.cmp(&b.modified),
+            Column::Kind => a.extension().cmp(b.extension()),
+            Column::Size => a.size.cmp(&b.size),
+        };
+        let compared = if self.descending { compared.reverse() } else { compared };
+        let by_name = || natural(&a.key, &b.key).then_with(|| a.file_name().cmp(b.file_name()));
+        b.folder.cmp(&a.folder).then(compared).then_with(by_name)
+    }
 }
 
-/// Sorts folders before files, each by `order`, and by name what is equal in it.
 pub fn sort(entries: &mut [Entry], order: Order) {
-    let by_column = |a: &Entry, b: &Entry| match order.column {
-        Column::Name => natural(&a.key, &b.key),
-        Column::Modified => a.modified.cmp(&b.modified),
-        Column::Kind => a.extension().cmp(b.extension()),
-        Column::Size => a.size.cmp(&b.size),
-    };
-    entries.sort_unstable_by(|a, b| {
-        let compared = by_column(a, b);
-        let compared = if order.descending { compared.reverse() } else { compared };
-        b.folder.cmp(&a.folder).then(compared).then_with(|| natural(&a.key, &b.key)).then_with(|| a.name.cmp(&b.name))
-    });
+    entries.sort_unstable_by(|a, b| order.compare(a, b));
 }
 
 /// Compares names as people count: `track 2` before `track 10`.

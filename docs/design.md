@@ -53,6 +53,7 @@ as a tag's, use `palette.on_surface(colour)`.
 | Chosen, a tile or preview | `accent` at 40, with a 2 DIP ring in `focus` |
 | The keyboard is here | a 2 DIP ring in `focus`, 1 DIP inside. A list whose chosen row shows it already needs none |
 | Cannot be used | the same place, its text at alpha 90; never removed, so nothing jumps |
+| A frame dragged to choose | `accent` at 24, with a 1 DIP line in the accent, corners 4 |
 | Dragged over a target | the target as chosen; what is dragged follows the pointer, lifted (`mochi_ui::preview::item`) |
 
 ### Light

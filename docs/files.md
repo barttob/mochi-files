@@ -9,14 +9,14 @@ write down what you find.
 - **Try every feature with these names**: one with 255 characters; a path longer than 260; `zażółć 🍡.txt`; names that differ only in
   case; a name ending in a dot or space (made through `\\?\`); `con.txt`; one with half a surrogate pair, which is not valid
   Unicode; a name in Hebrew or Arabic.
-- `read::folder` shows names with `to_string_lossy`. An invalid one can be seen and not opened. Before anything writes, `Entry`
-  has to keep the real `OsString` beside the shown name.
+- `Entry::name` is for showing and has stand-ins where a name is not valid Unicode; two files may look the same. For paths and for
+  telling files apart, use `Entry::file_name`.
 - A link in a folder may point to a folder above it. Never follow links and junctions when walking down; delete the link,
   not what it points to.
 - Compare paths without case for "is it the same", but keep the case for showing. Whether a folder tells case apart can be set for each
   folder.
-- `Shell Folders` in the registry, used for the sidebar, is an old way that Windows keeps up. `SHGetKnownFolderPath` is the documented one:
-  move to it with the first call in `files-windows`.
+- The user's own folders come from `files_windows::known`, never from the registry or `%USERPROFILE%` with a name after it: they
+  may be in OneDrive or on another drive.
 
 ## Reading folders
 
@@ -32,12 +32,15 @@ write down what you find.
 
 - **Do not use `mochi_windows::filewatch::FileWatch::folder` for the folder shown.** It watches every folder below too, and only
   speaks once nothing has changed for 150 ms: on `C:\` it would never stop listening, and might never speak.
-- Write one in `files-windows`: `ReadDirectoryChangesExW` for this folder only, giving what changed, collected for about 100 ms and
-  sent at the latest after 500 ms however busy it is. When its buffer overflows, read the folder again.
-- Change the list in place (add, remove, rename) and keep it sorted. The cursor and what is chosen stay on their files.
-- A watch keeps a USB stick from being ejected. Let go on `DBT_DEVICEQUERYREMOVE`; it needs `RegisterDeviceNotification` on the
-  folder's handle.
-- Some servers send no changes. Read again when the window comes to the front, as now.
+- `files_windows::watch` is for that: this folder only, what changed with sizes and dates, collected for 100 ms and sent at the
+  latest after 500 ms however busy it is. `Event::Unknown` means that the folder has to be read again: too much changed at once, the
+  file system tells no details, or a name may be the short one (`PROGRA~1`) of a file.
+- `files_core::changes::apply` changes the list in place and keeps it sorted. The cursor and what is chosen stay on their files, also
+  when a program saves by writing a new file and giving it the old one's name.
+- A watch keeps a USB stick from being ejected. `Watch::follow_ejecting` lets go when Windows asks (**check** with a real stick).
+- **While a folder is watched, Windows refuses to rename the folders above it** ("access denied"; tried on NTFS). The folder itself can
+  be renamed or deleted. Before this program renames a folder (phase 3), it has to let go of what it watches below.
+- Some servers send no changes. The folder is read again when the window comes to the front.
 
 ## Copying, moving, deleting
 
