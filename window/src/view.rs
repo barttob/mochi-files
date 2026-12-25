@@ -24,6 +24,10 @@ const INSET: f32 = 10.0;
 const BAR: f32 = 44.0;
 const HEAD: f32 = 30.0;
 const FOOTER: f32 = 34.0;
+/// How wide each of two folders side by side is at least, and what is between them: the scroll bar of the left one, a
+/// line and as much again.
+const PANE_LEAST: f32 = 260.0;
+const PANE_GAP: f32 = 2.0 * PAD + 1.0;
 const PLACE: f32 = 32.0;
 /// How high a tab is, how wide at most (pinned and not) and at least, and the gap to the next.
 const TAB: f32 = 28.0;
@@ -70,6 +74,13 @@ pub struct Frame {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Parts {
     pub places: RectF,
+    /// The folder in use, and the one beside it.
+    pub pane: Pane,
+    pub other: Option<Pane>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pane {
     pub path: RectF,
     pub columns: RectF,
     pub list: RectF,
@@ -100,22 +111,44 @@ impl Look {
     }
 }
 
-/// Where the rows go in a window of this size.
-fn list(width: f32, height: f32) -> RectF {
+/// Where the rows go in a window of this size, of one folder or of two.
+fn lists(width: f32, height: f32) -> RectF {
     let x = if width >= SIDEBAR_FROM { SIDEBAR } else { 0.0 } + PAD;
     let y = CAPTION_HEIGHT + BAR + HEAD;
     RectF::new(x, y, (width - x - PAD).max(0.0), (height - y - FOOTER).max(0.0))
 }
 
+/// Whether two folders have room side by side.
+pub fn room_for_two(width: f32) -> bool {
+    lists(width, 0.0).w >= 2.0 * PANE_LEAST + PANE_GAP
+}
+
+/// Where the rows go of the folder in use, and of the other when both have room.
+fn panes(state: &State, (width, height): (f32, f32)) -> (RectF, Option<RectF>) {
+    let all = lists(width, height);
+    if state.other().is_none() || !room_for_two(width) {
+        return (all, None);
+    }
+    let wide = ((all.w - PANE_GAP) / 2.0).floor();
+    let left = RectF::new(all.x, all.y, wide, all.h);
+    let right = RectF::new(all.right() - wide, all.y, wide, all.h);
+    if state.is_right() { (right, Some(left)) } else { (left, Some(right)) }
+}
+
+/// Whether the wheel at `x`, `y` is for the folder that is not in use.
+pub fn over_other(state: &State, size: (f32, f32), x: f32, y: f32) -> bool {
+    let over = |list: RectF| (list.x - PAD..list.right() + PAD).contains(&x) && y >= CAPTION_HEIGHT;
+    panes(state, size).1.is_some_and(over)
+}
+
 /// The part of the window with the rows and the scroll bar, across all of it.
 pub fn strip(width: f32, height: f32) -> RectF {
-    let list = list(width, height);
+    let list = lists(width, height);
     RectF::new(0.0, list.y, width, list.h)
 }
 
-/// Where the scroll bar is, and its thumb; None when everything is in sight.
-fn bar(state: &State, (width, height): (f32, f32)) -> Option<(RectF, RectF)> {
-    let list = list(width, height);
+/// Where the scroll bar beside `list` is, and its thumb; None when everything is in sight.
+fn bar(state: &State, list: RectF) -> Option<(RectF, RectF)> {
     let end = state.end();
     if end <= 0.0 || list.h <= 0.0 {
         return None;
@@ -129,21 +162,21 @@ fn bar(state: &State, (width, height): (f32, f32)) -> Option<(RectF, RectF)> {
 
 /// How far below the top of the thumb `y` is, when it is on it; otherwise whether it is below.
 pub fn grip(state: &State, size: (f32, f32), y: f32) -> Option<Result<f32, bool>> {
-    let (_, thumb) = bar(state, size)?;
+    let (_, thumb) = bar(state, panes(state, size).0)?;
     Some(if (thumb.y..thumb.bottom()).contains(&y) { Ok(y - thumb.y) } else { Err(y > thumb.y) })
 }
 
 /// How far the list is scrolled when the thumb, held `grip` below its top, is dragged to `y`.
 pub fn pulled(state: &State, size: (f32, f32), grip: f32, y: f32) -> Option<f64> {
-    let (track, thumb) = bar(state, size)?;
+    let (track, thumb) = bar(state, panes(state, size).0)?;
     let way = track.h - thumb.h;
     (way > 0.0).then(|| f64::from((y - grip - track.y) / way) * state.end())
 }
 
-/// Which spot of the list is at `x`, `y` in a window of this size, and how far above (below 0) or below the rows in
-/// sight that is. The spot itself never leaves them, so a frame grows only as far as one can see.
-pub fn spot(state: &State, (width, height): (f32, f32), x: f32, y: f32) -> (Spot, f32) {
-    let list = list(width, height);
+/// Which spot of the list in use is at `x`, `y` in a window of this size, and how far above (below 0) or below the
+/// rows in sight that is. The spot itself never leaves them, so a frame grows only as far as one can see.
+pub fn spot(state: &State, size: (f32, f32), x: f32, y: f32) -> (Spot, f32) {
+    let (list, _) = panes(state, size);
     let inside = y.clamp(list.y, list.bottom());
     (((x - list.x).clamp(0.0, list.w), (state.scroll + f64::from(inside - list.y)) / state.row()), y - inside)
 }
@@ -203,7 +236,7 @@ fn tab_places(state: &State, size: (f32, f32)) -> (Vec<(usize, RectF)>, RectF) {
         let plus = row(places.len());
         return (places, plus);
     }
-    let left = list(width, 0.0).x;
+    let left = lists(width, 0.0).x;
     let room = (width - CAPTION_BUTTON * CaptionButton::ALL.len() as f32 - DRAG_ROOM - TAB - left).max(TAB_LEAST);
     let most = ((room / TAB_LEAST) as usize).clamp(1, tabs.len().max(1));
     let first = (at + 1).saturating_sub(most);
@@ -238,24 +271,30 @@ pub fn tab_at(state: &State, size: (f32, f32), x: f32, y: f32) -> usize {
 pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) -> Look {
     let bounds = RectF::new(0.0, 0.0, frame.width, frame.height);
     let look = Look { ops: DrawOp::wash(bounds, 0.0, theme), ..Look::default() };
-    let mut draw = Draw { frame, theme, measure, look };
+    let (list, other) = panes(state, (frame.width, frame.height));
+    let mut draw = Draw { frame, theme, measure, look, two: other.is_some(), there: false };
     if frame.width >= SIDEBAR_FROM {
         draw.sidebar(state);
     }
-    let list = list(frame.width, frame.height);
     draw.tabs(state);
-    let bar = RectF::new(list.x, CAPTION_HEIGHT, list.w, BAR);
-    let field = draw.bar(state, bar);
-    let columns = RectF::new(list.x, list.y - HEAD, list.w, HEAD);
-    draw.head(state, columns);
-    draw.look.rows = draw.apart(|draw| draw.list(state, list));
-    draw.look.over = draw.apart(|draw| draw.offers(state, field));
-    let footer = RectF::new(list.x, frame.height - FOOTER, list.w, FOOTER);
-    draw.footer(state, footer);
+    let other = other.zip(state.other()).map(|(list, other)| {
+        let line = if state.is_right() { list.right() } else { list.x - 2.0 * PAD - 1.0 } + PAD;
+        draw.fill(RectF::new(line, CAPTION_HEIGHT, 1.0, frame.height - CAPTION_HEIGHT), 0.0, theme.palette.border);
+        draw.there = true;
+        let before = draw.look.hits.len();
+        let pane = draw.pane(other, list);
+        for (_, target) in &mut draw.look.hits[before..] {
+            *target = Target::There(Box::new(target.clone()));
+        }
+        draw.there = false;
+        pane
+    });
+    let pane = draw.pane(state, list);
+    draw.look.over = draw.apart(|draw| draw.offers(state, pane.path));
     draw.caption();
     let wide = if frame.width >= SIDEBAR_FROM { SIDEBAR } else { 0.0 };
     let places = RectF::new(0.0, CAPTION_HEIGHT, wide, frame.height - CAPTION_HEIGHT);
-    draw.look.parts = Parts { places, path: field, columns, list, footer };
+    draw.look.parts = Parts { places, pane, other };
     draw.look
 }
 
@@ -264,9 +303,25 @@ struct Draw<'a> {
     theme: &'a Theme,
     measure: &'a dyn Measure,
     look: Look,
+    /// Two folders are drawn.
+    two: bool,
+    /// What is being drawn belongs to the one not in use.
+    there: bool,
 }
 
 impl Draw<'_> {
+    /// A folder with everything of its own, its rows in `list`.
+    fn pane(&mut self, state: &State, list: RectF) -> Pane {
+        let path = self.bar(state, RectF::new(list.x, CAPTION_HEIGHT, list.w, BAR));
+        let columns = RectF::new(list.x, list.y - HEAD, list.w, HEAD);
+        self.head(state, columns);
+        let mut rows = self.apart(|draw| draw.list(state, list));
+        self.look.rows.append(&mut rows);
+        let footer = RectF::new(list.x, self.frame.height - FOOTER, list.w, FOOTER);
+        self.footer(state, footer);
+        Pane { path, columns, list, footer }
+    }
+
     /// What `draw` draws, instead of among the rest.
     fn apart(&mut self, draw: impl FnOnce(&mut Self)) -> Vec<DrawOp> {
         let before = self.look.ops.len();
@@ -293,7 +348,10 @@ impl Draw<'_> {
     }
 
     fn hovers(&self, target: &Target) -> bool {
-        self.frame.hover.as_ref() == Some(target)
+        match &self.frame.hover {
+            Some(Target::There(hover)) => self.there && **hover == *target,
+            hover => !self.there && hover.as_ref() == Some(target),
+        }
     }
 
     /// The background of a row, as in Pop and Flip: tinted with a mark at its left when chosen, ringed when the
@@ -303,12 +361,15 @@ impl Draw<'_> {
         let radius = (self.theme.radius * 0.6).round().min(rect.h / 2.0);
         let rect = rect.inset(1.0);
         if chosen {
-            self.fill(rect, radius, p.accent.with_alpha(34));
-            self.fill(RectF::new(rect.x, rect.y + rect.h / 4.0, 3.0, rect.h / 2.0), 1.5, p.accent);
+            // Without the accent where the keyboard is not.
+            let (tint, mark) =
+                if self.there { (p.raised.with_alpha(20), p.text_muted) } else { (p.accent.with_alpha(34), p.accent) };
+            self.fill(rect, radius, tint);
+            self.fill(RectF::new(rect.x, rect.y + rect.h / 4.0, 3.0, rect.h / 2.0), 1.5, mark);
         } else if pointed {
             self.fill(rect, radius, p.raised.with_alpha(16));
         }
-        if keyboard && self.frame.active {
+        if keyboard && self.frame.active && !self.there {
             let ring = rect.inset(1.0);
             self.look.ops.push(DrawOp::Stroke { rect: ring, radius, colour: p.focus, width: 2.0 });
         }
@@ -416,9 +477,27 @@ impl Draw<'_> {
 
     /// Back, forward and up, then the path, or the field it is typed in, whose place this gives. When the path is too
     /// long its first folders go, never the one shown.
-    fn bar(&mut self, state: &State, rect: RectF) -> RectF {
+    fn bar(&mut self, state: &State, mut rect: RectF) -> RectF {
         let p = self.theme.palette;
         let mut x = rect.x;
+        if room_for_two(self.frame.width) {
+            rect.w -= STEP;
+            let button = RectF::new(rect.right(), rect.y + (rect.h - STEP) / 2.0, STEP, STEP);
+            let target = if self.two { Target::ClosePane } else { Target::Split };
+            let pointed = self.hovers(&target);
+            self.back(button, false, false, pointed);
+            if self.two {
+                self.icon(button, glyph::CLOSE, 9.0, p.text_muted);
+            } else {
+                // Two folders side by side; the icon font has nothing like it.
+                let (w, h) = (15.0, 12.0);
+                let sheet = RectF::new(button.x + (STEP - w) / 2.0, button.y + (STEP - h) / 2.0, w, h);
+                self.look.ops.push(DrawOp::Stroke { rect: sheet, radius: 2.0, colour: p.text_muted, width: 1.0 });
+                self.fill(RectF::new(sheet.x + 7.0, sheet.y, 1.0, h), 0.0, p.text_muted);
+            }
+            self.look.hits.push((button, target));
+            rect.w -= 4.0;
+        }
         let steps =
             [(Step::Back, glyph::CHEVRON_LEFT), (Step::Forward, glyph::CHEVRON_RIGHT), (Step::Up, glyph::ARROW_UP)];
         for (step, icon) in steps {
@@ -467,7 +546,7 @@ impl Draw<'_> {
                 self.back(button, false, false, pointed);
                 self.look.hits.push((button, target));
             }
-            let colour = if i == last { p.text } else { p.text_muted };
+            let colour = if i == last && !self.there { p.text } else { p.text_muted };
             self.text(RectF::new(x + 6.0, button.y, button.w - 6.0, button.h), name, TextSize::Body, colour);
             x += button.w;
             if i < last {
@@ -532,7 +611,9 @@ impl Draw<'_> {
             }
             self.look.hits.push((RectF::new(x, rect.y, width, rect.h), target));
         }
-        self.fill(RectF::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0), 0.0, p.border);
+        // Of two, the one in use has it in the accent.
+        let colour = if self.two && !self.there { p.accent } else { p.border };
+        self.fill(RectF::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0), 0.0, colour);
     }
 
     fn list(&mut self, state: &State, list: RectF) {
@@ -616,7 +697,7 @@ impl Draw<'_> {
             self.fill(rect, 4.0, p.accent.with_alpha(24));
             self.look.ops.push(DrawOp::Stroke { rect, radius: 4.0, colour: p.accent, width: 1.0 });
         }
-        if let Some((track, thumb)) = bar(state, (self.frame.width, self.frame.height)) {
+        if let Some((track, thumb)) = bar(state, list) {
             // Wider where it can be taken hold of.
             let held = state.grip.is_some();
             let (wide, alpha) = if held || self.hovers(&Target::Bar) { (6.0, 200) } else { (3.0, 140) };
@@ -827,6 +908,14 @@ pub fn samples() -> Vec<(&'static str, State)> {
     for i in 1..=12 {
         aside.open_tab(format!(r"D:\work\project {i}").into(), false);
     }
+    let mut two = list.clone();
+    two.press(&Target::Split, 1, Modifiers::default());
+    two.go(r"D:\work\mochi\a folder with a long name".into());
+    let names = ["docs", "core", "services", "window", "README.md", "ROADMAP.md", "rustfmt.toml"];
+    let entry = |name: &str| Entry::new(name.into(), !name.contains('.'), 4_211, 1_798_000_000, false);
+    two.listed(Ok(names.map(entry).into()));
+    press(&mut two, 1, false);
+    press(&mut two, 4, true);
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -839,6 +928,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("icons", icons),
         ("tabs", tabs),
         ("tabs-aside", aside),
+        ("two", two),
         ("typing", typing),
         ("empty", empty),
         ("gone", gone),
@@ -917,6 +1007,34 @@ mod tests {
             assert_eq!(tab_at(&state, size, 0.0, 9999.0), (last + 1).min(15));
         }
         assert_eq!(tab_room(&state, (420.0, 700.0)), None, "no sidebar, so in the strip");
+    }
+
+    #[test]
+    fn two_folders_share_the_window_where_there_is_room() {
+        let (_, mut state) = samples().into_iter().find(|(name, _)| *name == "two").unwrap();
+        for width in [773.0, 1100.0, 3001.0] {
+            for right in [true, false] {
+                assert_eq!(state.is_right(), right);
+                let size = (width, 600.0);
+                state.fit(strip(size.0, size.1).h);
+                let look = look(&state, &frame(size.0, size.1), &Theme::default(), &Fixed);
+                let (used, other) = (look.parts.pane.list, look.parts.other.unwrap().list);
+                let (left, last) = if right { (other, used) } else { (used, other) };
+                assert!(left.w >= PANE_LEAST && left.w == last.w && left.right() + PAD < last.x, "{width}");
+                for (rect, target) in &look.hits {
+                    let there = matches!(target, Target::There(_));
+                    if let Target::Row(i) = target.inner() {
+                        let list = if there { other } else { used };
+                        assert!((list.x, list.w) == (rect.x, rect.w) && *i < state.entries.len().max(37));
+                        assert_eq!(over_other(&state, size, rect.x + 1.0, rect.y), there);
+                    }
+                }
+                state.switch();
+            }
+        }
+        let narrow = look(&state, &frame(700.0, 600.0), &Theme::default(), &Fixed);
+        assert!(narrow.parts.other.is_none(), "only the one in use");
+        assert!(narrow.hits.iter().all(|(_, target)| !matches!(target, Target::There(_) | Target::ClosePane)));
     }
 
     #[test]

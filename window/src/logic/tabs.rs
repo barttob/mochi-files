@@ -3,8 +3,8 @@
 
 use std::path::PathBuf;
 
-use files_core::entry::{Counted, Entry};
-use files_core::session::{self, Session};
+use files_core::entry::Entry;
+use files_core::session::{self, Beside, Session};
 use mochi_ui::edit::{Editor, Modifiers};
 
 use super::{Ask, State, Target, vk};
@@ -37,7 +37,7 @@ pub struct Tabs {
     /// The pointer holds the tab shown and may move it.
     pub held: bool,
     /// Entries nobody will see again.
-    spent: Vec<Entry>,
+    pub(super) spent: Vec<Entry>,
     /// In the sidebar: how many there is room for, and how many are above those in sight.
     room: usize,
     above: f64,
@@ -107,6 +107,11 @@ impl State {
         for (i, tab) in session.tabs.into_iter().enumerate() {
             let mut state = Self::new(tab.folder);
             state.order = tab.order;
+            if let Some(beside) = tab.beside {
+                let mut other = Self::new(beside.folder);
+                (other.order, other.right) = (beside.order, !beside.left);
+                (state.other, state.right) = (Some(Box::new(other)), beside.left);
+            }
             tabs.next += 1;
             let state = if i == at {
                 shown = Some(state);
@@ -128,14 +133,28 @@ impl State {
         let tabs = self.tabs.list.iter().map(|tab| {
             let state = tab.state.as_deref().unwrap_or(self);
             let folder = state.here().to_path_buf();
-            session::Tab { folder, name: tab.name.clone(), pinned: tab.pinned, order: state.order }
+            let beside = state.other().map(|other| Beside {
+                folder: other.here().to_path_buf(),
+                order: other.order,
+                left: !other.right,
+            });
+            session::Tab { folder, name: tab.name.clone(), pinned: tab.pinned, order: state.order, beside }
         });
         Session { tabs: tabs.collect(), at: self.tabs.at }
     }
 
+    /// What a tab without a name of its own is called: its folder, or both from left to right.
+    fn tab_title(&self) -> String {
+        match self.other() {
+            Some(other) if self.right => format!("{} | {}", other.title(), self.title()),
+            Some(other) => format!("{} | {}", self.title(), other.title()),
+            None => self.title(),
+        }
+    }
+
     pub fn shown_tabs(&self) -> Vec<Shown> {
         let shown = |tab: &Tab| {
-            let title = tab.name.clone().unwrap_or_else(|| tab.state.as_deref().unwrap_or(self).title());
+            let title = tab.name.clone().unwrap_or_else(|| tab.state.as_deref().unwrap_or(self).tab_title());
             Shown { id: tab.id, title, pinned: tab.pinned }
         };
         self.tabs.list.iter().map(shown).collect()
@@ -153,16 +172,13 @@ impl State {
         self.typing = None;
         self.notice = None;
         self.let_go();
-        self.scroll_to(self.goal);
-        for entry in self.entries.iter_mut().filter(|entry| entry.counted == Counted::Going) {
-            (entry.size, entry.counted) = (0, Counted::No);
-        }
-        self.tally();
+        self.each(|state| {
+            state.scroll_to(state.goal);
+            state.forget_counts();
+        });
 
         let mut last = std::mem::replace(self, *next);
-        self.tabs = std::mem::take(&mut last.tabs);
-        self.places = std::mem::take(&mut last.places);
-        (self.place, self.glides) = (last.place, last.glides);
+        self.take_window(&mut last);
         // The settings may have changed since this one was shown last. It is read in any case.
         let _ = self.set_config(last.config.clone());
         self.fit(last.room as f32);
@@ -170,7 +186,7 @@ impl State {
         self.tabs.list[from].state = Some(Box::new(last));
         self.tabs.naming = None;
         self.tabs.beside = 0;
-        self.reading = true;
+        self.each(|state| state.reading = true);
         Some(Ask::Turn)
     }
 
@@ -188,6 +204,10 @@ impl State {
     pub fn show_folder(&mut self, folder: PathBuf) -> Option<Ask> {
         self.notice = None;
         self.end_naming();
+        if self.here() != folder && self.other().is_some_and(|other| other.here() == folder) {
+            self.switch();
+            return None;
+        }
         let has = |tab: &Tab| tab.state.as_deref().unwrap_or(self).here() == folder;
         match self.tabs.list.iter().position(has) {
             Some(index) => self.turn_to(index),
@@ -212,12 +232,7 @@ impl State {
         self.tabs.beside = 0;
         if let Some(state) = &mut tab.state {
             // Where it was is enough to bring it back.
-            let cursor = state.cursor.and_then(|cursor| state.entries.get(cursor));
-            let cursor = cursor.map(|entry| entry.file_name().to_os_string());
-            let wanted = if state.arriving { state.wanted.take() } else { cursor };
-            self.tabs.spent.append(&mut state.entries);
-            state.icons.clear();
-            state.arrive(wanted);
+            self.tabs.spent.append(&mut state.put_away());
         }
         if self.tabs.closed.len() == CLOSED {
             self.tabs.closed.remove(0);
@@ -266,7 +281,7 @@ impl State {
     pub(super) fn end_naming(&mut self) {
         let Some(name) = self.tabs.naming.take() else { return };
         let name = name.trim();
-        let own = !name.is_empty() && name != self.title();
+        let own = !name.is_empty() && name != self.tab_title();
         self.tabs.list[self.tabs.at].name = own.then(|| name.to_string());
     }
 
@@ -301,6 +316,7 @@ impl State {
     pub fn press_middle(&mut self, target: &Target) -> Option<Ask> {
         self.notice = None;
         let folder = match target {
+            Target::There(inner) => return if self.switch() { self.press_middle(inner) } else { None },
             Target::Tab(index) | Target::CloseTab(index) => return self.close_tab(*index),
             Target::Row(index) => return self.open_beside(*index),
             Target::Place(index) => self.places.get(*index)?.path.clone(),
@@ -341,6 +357,7 @@ impl State {
             (vk::T, false) => self.new_tab(),
             (vk::T, true) => self.reopen_tab(),
             (vk::W, false) => self.close_tab(at),
+            (vk::S, true) => self.split(),
             (vk::P, true) => {
                 self.pin_tab();
                 None

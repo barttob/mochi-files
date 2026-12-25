@@ -72,8 +72,6 @@ struct Files {
     frames: Frames,
     caption: Option<CaptionButton>,
     active: bool,
-    /// The number of the read under way.
-    asked: u64,
     /// The last tab was closed.
     closing: bool,
     keep: Option<Keep>,
@@ -169,7 +167,6 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         frames: Frames::new(waker),
         caption: None,
         active: true,
-        asked: 0,
         closing: false,
         keep: options.tabs.map(Keep::start),
         post: options.post,
@@ -191,8 +188,8 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         _compositor: compositor,
         window,
     };
-    files.state.glides = files.theme.motion;
-    files.ask(Some(Ask::Read));
+    files.state.set_glides(files.theme.motion);
+    files.ask(Some(Ask::Turn));
     files.fit();
     files.paint();
     if let Some(ms) = options.exit_after_ms {
@@ -229,12 +226,18 @@ impl Files {
 
     fn ask(&mut self, ask: Option<Ask>) {
         match ask {
-            Some(ask @ (Ask::Read | Ask::Turn)) => {
-                let (state, hidden) = (&self.state, self.state.config.view.hidden);
-                if state.is_arriving() || ask == Ask::Turn {
+            Some(Ask::Read) => {
+                if self.state.is_arriving() {
                     self.desk.stop_counting();
                 }
-                self.asked = self.desk.read(state.here().to_path_buf(), hidden, state.order, state.is_arriving());
+                self.read(self.state.is_right());
+            }
+            Some(ask @ (Ask::All | Ask::Turn)) => {
+                if ask == Ask::Turn {
+                    self.desk.stop_counting();
+                }
+                self.read(false);
+                self.read(true);
             }
             Some(Ask::Open(path)) => self.desk.open(path),
             Some(Ask::Find(text)) => self.desk.find(text, self.state.here().to_path_buf()),
@@ -252,13 +255,34 @@ impl Files {
         }
     }
 
+    /// Reads the folder on the right or on the left. Without one there, the last is not followed any more.
+    fn read(&mut self, right: bool) {
+        let pane = usize::from(right);
+        match self.state.pane(right) {
+            Some(state) => {
+                let (hidden, parts) = (state.config.view.hidden, state.is_arriving());
+                self.desk.read(pane, state.here().to_path_buf(), hidden, state.order, parts);
+            }
+            None => self.desk.leave(pane),
+        }
+    }
+
     /// Has the icons found that are in sight and not known yet.
     fn find_icons(&mut self) {
-        let names = self.state.icons_to_find();
-        if !names.is_empty() {
-            let side = (view::ICON * self.scale()).round() as u32;
-            self.desk.find_icons(self.state.here().to_path_buf(), names, side);
+        let side = (view::ICON * self.scale()).round() as u32;
+        for right in [false, true] {
+            let Some(state) = self.state.pane(right) else { continue };
+            let names = state.icons_to_find();
+            if !names.is_empty() {
+                self.desk.find_icons(state.here().to_path_buf(), names, side);
+            }
         }
+    }
+
+    /// The folder that the answer number `asked` is about; None when it is out of date.
+    fn answered(&mut self, asked: u64) -> Option<&mut State> {
+        let pane = self.desk.pane_of(asked)?;
+        self.state.pane(pane == 1)
     }
 
     /// Shows readers the window as it is.
@@ -285,18 +309,21 @@ impl Files {
         let news: Vec<News> = self.desk.news().collect();
         for news in news {
             match news {
-                News::Folder { asked, entries } if asked == self.asked && self.desk.is_latest(asked) => {
-                    let old = self.state.listed(entries);
-                    self.desk.discard(old);
+                News::Folder { asked, entries } => {
+                    if let Some(old) = self.answered(asked).map(|state| state.listed(entries)) {
+                        self.desk.discard(old);
+                    }
                 }
-                News::Part { asked, entries } if asked == self.asked && self.desk.is_latest(asked) => {
-                    let old = self.state.part(entries);
-                    self.desk.discard(old);
+                News::Part { asked, entries } => {
+                    if let Some(old) = self.answered(asked).map(|state| state.part(entries)) {
+                        self.desk.discard(old);
+                    }
                 }
-                News::Changes { asked, changes } if asked == self.asked && self.desk.is_latest(asked) => {
-                    self.state.changed(changes);
+                News::Changes { asked, changes } => {
+                    if let Some(state) = self.answered(asked) {
+                        state.changed(changes);
+                    }
                 }
-                News::Folder { .. } | News::Part { .. } | News::Changes { .. } => {}
                 News::Found { text, found } => {
                     let ask = self.state.found(&text, found);
                     self.ask(ask);
@@ -327,7 +354,7 @@ impl Files {
                 self.panel = panel;
             }
         }
-        self.state.glides = theme.motion;
+        self.state.set_glides(theme.motion);
         self.theme = theme;
     }
 
@@ -341,6 +368,7 @@ impl Files {
     fn fit(&mut self) {
         let (width, height) = self.size();
         self.state.fit(view::strip(width, height).h);
+        self.state.wide = view::room_for_two(width);
     }
 
     /// The window apart from its state.
@@ -576,7 +604,8 @@ impl Files {
                 let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
                 let ask = self.state.press(&target, press.clicks, held);
                 self.pointer = Some((x, y));
-                match target {
+                // One in the other folder is in the one in use by now.
+                match target.inner() {
                     Target::Row(_) | Target::Space if ask.is_none() => {
                         self.state.hold(self.spot((x, y)).0, held);
                         self.window.capture();
@@ -602,8 +631,14 @@ impl Files {
             }
             WindowEvent::Wheel { delta, x, y } => {
                 let dips = -f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH * self.state.row();
+                let (at_x, at_y) = (x as f32 / self.scale(), y as f32 / self.scale());
+                let over = !self.state.is_held() && view::over_other(&self.state, self.size(), at_x, at_y);
+                let state = match self.state.other_mut() {
+                    Some(other) if over => other,
+                    _ => &mut self.state,
+                };
                 // Touchpads send small steps, already smooth and right under the fingers.
-                self.state.scroll_by(dips, delta % WHEEL_DELTA == 0);
+                state.scroll_by(dips, delta % WHEEL_DELTA == 0);
                 self.pointer = Some((x, y));
                 if self.state.is_held() {
                     self.drag();
@@ -627,7 +662,7 @@ impl Files {
                 self.drawn = [None, None];
                 if back {
                     // Some servers do not say when something changes.
-                    let ask = self.state.refresh();
+                    let ask = self.state.refresh_all();
                     self.ask(Some(ask));
                     self.looks.refresh();
                 }
@@ -636,7 +671,7 @@ impl Files {
             WindowEvent::Drives { .. } => {
                 self.desk.refresh_places();
                 // The folder shown may have been on it.
-                let ask = self.state.refresh();
+                let ask = self.state.refresh_all();
                 self.ask(Some(ask));
             }
             WindowEvent::DpiChanged { suggested, .. } => {

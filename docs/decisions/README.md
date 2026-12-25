@@ -14,3 +14,4 @@ and hold here too unless one here says otherwise.
 | [0006](0006-screen-readers.md) | Screen readers are answered from a scene, a picture of the window in words | Accepted |
 | [0007](0007-tabs.md) | The tab shown is the state itself; the others wait with theirs | Accepted |
 | [0008](0008-one-window.md) | The first window answers on a pipe, and later starts hand it their folder | Accepted |
+| [0009](0009-two-folders.md) | Of two folders side by side, the one in use is the state itself | Accepted |

@@ -30,6 +30,8 @@ cargo run --release -- C:\Users
 | Ctrl+Enter, middle click | open a folder in a tab of its own |
 | Ctrl+T, Ctrl+W, Ctrl+Shift+T | a new tab, close this one, bring back the last one closed |
 | Ctrl+N | another window on this folder; its tabs are not kept |
+| Ctrl+Shift+S, the button after the path | two folders side by side, or one again |
+| F6 | the other of the two |
 | Ctrl+Tab, Ctrl+Shift+Tab | the next tab, the one before |
 | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down, dragging | move this tab |
 | Ctrl+Shift+P, a click on its icon | pin this tab, or no longer |
@@ -37,7 +39,7 @@ cargo run --release -- C:\Users
 | Backspace, Alt+Up | the folder above |
 | Alt+Left, Alt+Right | back, forward |
 | Ctrl+L, Alt+D, or a click beside the path | type a path. `~`, `%TEMP%` and `shell:startup` work too; Tab completes a folder's name |
-| Tab | to the places at the left, and back |
+| Tab | to the places at the left, and back; of two folders side by side to the other one first |
 | Letters | the next name that starts with them |
 | Ctrl+I | count how much is in the chosen folders |
 | F5 | read the folder again |

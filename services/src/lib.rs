@@ -2,7 +2,7 @@
 //! thread of its own, and its news is sent to the window's thread, which is then woken.
 //!
 //! Every read gets a thread of its own, which then follows the folder's changes until the next read. A server that is
-//! gone can hold one up for a minute; the next folder must not wait for it. `Desk::latest` lets an overtaken read stop
+//! gone can hold one up for a minute; the next folder must not wait for it. `Pane::latest` lets an overtaken read stop
 //! early and its answer be dropped.
 
 mod count;
@@ -85,14 +85,32 @@ pub enum News {
     Failed(String),
 }
 
+/// One of the folders side by side.
+#[derive(Default)]
+struct Pane {
+    /// The number of the last read asked for.
+    latest: Arc<AtomicU64>,
+    /// Ends the following of that folder.
+    following: Option<Stop>,
+}
+
+impl Pane {
+    /// Does not wait for the thread, which a server may be holding up.
+    fn stop(&mut self) {
+        if let Some(stop) = self.following.take() {
+            stop.set();
+        }
+    }
+}
+
 /// Where the window asks for work and hears of it.
 pub struct Desk {
     waker: Waker,
     tx: Sender<News>,
     news: Receiver<News>,
-    latest: Arc<AtomicU64>,
-    /// Ends the following of the last folder asked for.
-    following: Option<Stop>,
+    /// The number of the last read asked for, whichever pane it was for.
+    asked: u64,
+    panes: [Pane; 2],
     /// The number of the last count asked for.
     count: Arc<AtomicU64>,
     /// To the thread that finds icons, once there were any to find.
@@ -102,7 +120,7 @@ pub struct Desk {
 
 impl Drop for Desk {
     fn drop(&mut self) {
-        self.stop_following();
+        self.panes.iter_mut().for_each(Pane::stop);
     }
 }
 
@@ -114,8 +132,8 @@ impl Desk {
             waker,
             tx,
             news,
-            latest: Arc::default(),
-            following: None,
+            asked: 0,
+            panes: Default::default(),
             count: Arc::default(),
             icons: None,
             _settings: None,
@@ -130,20 +148,20 @@ impl Desk {
         self.news.try_iter()
     }
 
-    /// Whether `asked` is the last folder asked for; an answer to an earlier one is out of date.
-    pub fn is_latest(&self, asked: u64) -> bool {
-        self.latest.load(Ordering::Relaxed) == asked
+    /// The pane whose last folder asked for has the number `asked`; None when that answer is out of date.
+    pub fn pane_of(&self, asked: u64) -> Option<usize> {
+        self.panes.iter().position(|pane| pane.latest.load(Ordering::Relaxed) == asked)
     }
 
-    /// Asks for what `folder` holds, and for its changes from then on. The answers have the number returned. With
-    /// `parts`, a folder that takes long comes in parts first.
-    pub fn read(&mut self, folder: PathBuf, hidden: bool, order: Order, parts: bool) -> u64 {
-        let asked = self.latest.fetch_add(1, Ordering::Relaxed) + 1;
-        let latest = self.latest.clone();
-        self.stop_following();
+    /// Asks for what `folder` holds, for the pane 0 or 1, and for its changes from then on. With `parts`, a folder that
+    /// takes long comes in parts first. Ends the read before it in that pane.
+    pub fn read(&mut self, pane: usize, folder: PathBuf, hidden: bool, order: Order, parts: bool) {
+        self.leave(pane);
+        let (asked, pane) = (self.asked, &mut self.panes[pane]);
+        let latest = pane.latest.clone();
         // Without one the folder is read all the same.
-        self.following = Stop::new().ok();
-        let follow = Follow { folder, hidden, order, parts, stop: self.following.clone() };
+        pane.following = Stop::new().ok();
+        let follow = Follow { folder, hidden, order, parts, stop: pane.following.clone() };
         self.work("files-folder", move |tell| {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
             follow.run(&overtaken, &|told| {
@@ -154,14 +172,13 @@ impl Desk {
                 });
             });
         });
-        asked
     }
 
-    /// Does not wait for the thread, which a server may be holding up.
-    fn stop_following(&mut self) {
-        if let Some(stop) = self.following.take() {
-            stop.set();
-        }
+    /// The folder in the pane 0 or 1 is not shown any more.
+    pub fn leave(&mut self, pane: usize) {
+        self.asked += 1;
+        self.panes[pane].latest.store(self.asked, Ordering::Relaxed);
+        self.panes[pane].stop();
     }
 
     /// Asks where the path typed as `text` leads from `here`: `News::Found`.

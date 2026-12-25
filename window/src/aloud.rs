@@ -13,7 +13,7 @@ use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
 use crate::logic::{Area, Ask, State, Target};
-use crate::view::{self, Frame, Look};
+use crate::view::{self, Frame, Look, Pane};
 
 /// What a node stands for, by name rather than by place, since places change until a reader's wish arrives.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -41,6 +41,12 @@ enum Subject {
     Row(PathBuf, OsString),
     Footer,
     Count,
+    Split,
+    ClosePane,
+    /// One of two folders side by side.
+    Pane,
+    /// Something in the one on the right (true) or on the left, whichever is in use.
+    In(bool, Box<Subject>),
 }
 
 /// The window's scene, and what each node in it stands for.
@@ -55,10 +61,17 @@ struct Draft<'a> {
     subjects: HashMap<u64, Subject>,
     look: &'a Look,
     scale: f32,
+    /// Which of two folders is being described, and whether it is the one not in use.
+    side: Option<bool>,
+    there: bool,
 }
 
 impl Draft<'_> {
     fn add(&mut self, parent: usize, role: Role, subject: Subject, name: impl Into<String>) -> usize {
+        let subject = match self.side {
+            Some(right) => Subject::In(right, Box::new(subject)),
+            None => subject,
+        };
         // Always the same for the same subject; never 0.
         let mut hasher = DefaultHasher::new();
         subject.hash(&mut hasher);
@@ -75,15 +88,126 @@ impl Draft<'_> {
 
     /// Where `target` takes clicks.
     fn hit(&self, target: &Target) -> Option<[f64; 4]> {
-        let rect = self.look.hits.iter().rev().find(|(_, hit)| hit == target).map(|(rect, _)| *rect)?;
+        let same = |hit: &Target| hit.inner() == target && matches!(hit, Target::There(_)) == self.there;
+        let rect = self.look.hits.iter().rev().find(|(_, hit)| same(hit)).map(|(rect, _)| *rect)?;
         self.pixels(rect)
+    }
+
+    /// A folder with everything of its own. Gives its list, the field in which its path is typed and the row with the
+    /// cursor.
+    fn pane(&mut self, window: usize, state: &State, parts: &Pane, frame: &Frame) -> [Option<usize>; 3] {
+        let (mut typed, mut row) = (None, None);
+        let bar = self.add(window, Role::Group, Subject::Bar, "Path");
+        self.nodes[bar].rect = self.pixels(parts.path);
+        for (step, name) in [(Step::Back, "Back"), (Step::Forward, "Forward"), (Step::Up, "Up")] {
+            let node = self.add(bar, Role::Button, Subject::Step(step), name);
+            self.nodes[node].rect = self.hit(&Target::Step(step));
+            self.nodes[node].acts = true;
+            self.nodes[node].disabled = !state.can_go(step);
+        }
+        if let Some(typing) = &state.typing {
+            let field = self.add(bar, Role::Field, Subject::Path, "Path");
+            self.nodes[field].rect = self.pixels(parts.path);
+            self.nodes[field].focusable = true;
+            self.nodes[field].text = Some(typing.text.to_string());
+            typed = Some(field);
+        } else {
+            let crumbs = state.crumbs();
+            let last = crumbs.len() - 1;
+            for (i, (name, path)) in crumbs.into_iter().enumerate() {
+                if i == last {
+                    let node = self.add(bar, Role::Button, Subject::Path, name);
+                    self.nodes[node].help = "Type another path".into();
+                    self.nodes[node].rect = self.hit(&Target::Path);
+                    self.nodes[node].acts = true;
+                } else {
+                    let node = self.add(bar, Role::Button, Subject::Crumb(path.clone()), name);
+                    self.nodes[node].rect = self.hit(&Target::Crumb(path));
+                    self.nodes[node].acts = true;
+                }
+            }
+        }
+        for (target, subject, name) in [
+            (Target::Split, Subject::Split, "Two folders side by side"),
+            (Target::ClosePane, Subject::ClosePane, "Close this folder"),
+        ] {
+            let Some(rect) = self.hit(&target) else { continue };
+            let node = self.add(bar, Role::Button, subject, name);
+            self.nodes[node].rect = Some(rect);
+            self.nodes[node].acts = true;
+        }
+
+        let columns = self.add(window, Role::Group, Subject::Columns, "Columns");
+        self.nodes[columns].rect = self.pixels(parts.columns);
+        for column in Column::ALL {
+            let Some(rect) = self.hit(&Target::Column(column)) else { continue };
+            let node = self.add(columns, Role::Heading, Subject::Column(column), column.title());
+            self.nodes[node].rect = Some(rect);
+            self.nodes[node].acts = true;
+            if state.order.column == column {
+                let way = if state.order.descending { "Sorted descending" } else { "Sorted ascending" };
+                self.nodes[node].help = way.into();
+            }
+        }
+
+        let here = state.here().to_path_buf();
+        let list = self.add(window, Role::List, Subject::List(here.clone()), state.title());
+        self.nodes[list].rect = self.pixels(parts.list);
+        self.nodes[list].focusable = true;
+        self.nodes[list].help = state.problem.clone().unwrap_or_else(|| items(state));
+        if state.end() > 0.0 {
+            let seen = f64::from(parts.list.h);
+            self.nodes[list].scroll = Some((state.scroll / state.end() * 100.0, seen / (seen + state.end()) * 100.0));
+        }
+        // The cursor may be out of sight, and is what a reader wants most.
+        let shown = state.in_view();
+        let cursor = state.cursor.filter(|cursor| *cursor < state.entries.len());
+        let before = cursor.filter(|cursor| *cursor < shown.start);
+        let after = cursor.filter(|cursor| *cursor >= shown.end);
+        for i in before.into_iter().chain(shown).chain(after) {
+            let entry = &state.entries[i];
+            let subject = Subject::Row(here.clone(), entry.file_name().to_os_string());
+            let node = self.add(list, Role::Item, subject, &entry.name);
+            self.nodes[node].help = about(entry, frame);
+            self.nodes[node].rect = self.hit(&Target::Row(i));
+            self.nodes[node].acts = true;
+            self.nodes[node].focusable = true;
+            self.nodes[node].chosen = Some(entry.chosen);
+            self.nodes[node].place = Some((i + 1, state.entries.len()));
+            if cursor == Some(i) {
+                row = Some(node);
+            }
+        }
+
+        let says = state.notice.clone().unwrap_or_else(|| words(state));
+        let footer = self.add(window, Role::Text, Subject::Footer, says);
+        self.nodes[footer].rect = self.pixels(parts.footer);
+        if let Some(rect) = self.hit(&Target::Count) {
+            let node = self.add(window, Role::Button, Subject::Count, "Count size");
+            self.nodes[node].rect = Some(rect);
+            self.nodes[node].acts = true;
+        }
+
+        // Last, since they lie over the rest.
+        if let Some(typing) = state.typing.as_ref().filter(|typing| !typing.offers.is_empty()) {
+            let offers = self.add(window, Role::List, Subject::Offers, "Folders");
+            for (i, name) in typing.offers.iter().enumerate() {
+                let node = self.add(offers, Role::Item, Subject::Offer(name.clone()), name);
+                self.nodes[node].rect = self.hit(&Target::Offer(i));
+                self.nodes[node].acts = true;
+                self.nodes[node].chosen = Some(typing.offer == Some(i));
+                self.nodes[node].place = Some((i + 1, typing.offers.len()));
+            }
+        }
+        [Some(list), typed, row]
     }
 }
 
 impl Aloud {
     /// The window as it is, and what to say that no node tells.
     pub fn scene(&mut self, state: &State, look: &Look, frame: &Frame) -> (Scene, Option<String>) {
-        let mut draft = Draft { nodes: Vec::new(), subjects: HashMap::new(), look, scale: frame.scale };
+        let (nodes, subjects) = (Vec::new(), HashMap::new());
+        let mut draft = Draft { nodes, subjects, look, scale: frame.scale, side: None, there: false };
         let window = draft.add(0, Role::Window, Subject::Window, "Mochi Files");
         draft.nodes[window].rect = draft.pixels(RectF::new(0.0, 0.0, frame.width, frame.height));
         let mut focus = None;
@@ -127,101 +251,31 @@ impl Aloud {
             }
         }
 
-        let bar = draft.add(window, Role::Group, Subject::Bar, "Path");
-        draft.nodes[bar].rect = draft.pixels(look.parts.path);
-        for (step, name) in [(Step::Back, "Back"), (Step::Forward, "Forward"), (Step::Up, "Up")] {
-            let node = draft.add(bar, Role::Button, Subject::Step(step), name);
-            draft.nodes[node].rect = draft.hit(&Target::Step(step));
-            draft.nodes[node].acts = true;
-            draft.nodes[node].disabled = !state.can_go(step);
+        let mut used = [None; 3];
+        // From left to right.
+        let mut panes = vec![(state, &look.parts.pane, false)];
+        if let Some((other, parts)) = state.other().zip(look.parts.other.as_ref()) {
+            panes.insert(usize::from(!state.is_right()), (other, parts, true));
         }
-        if let Some(typing) = &state.typing {
-            let field = draft.add(bar, Role::Field, Subject::Path, "Path");
-            draft.nodes[field].rect = draft.pixels(look.parts.path);
-            draft.nodes[field].focusable = true;
-            draft.nodes[field].text = Some(typing.text.to_string());
-            focus = Some(field);
-        } else {
-            let crumbs = state.crumbs();
-            let last = crumbs.len() - 1;
-            for (i, (name, path)) in crumbs.into_iter().enumerate() {
-                if i == last {
-                    let node = draft.add(bar, Role::Button, Subject::Path, name);
-                    draft.nodes[node].help = "Type another path".into();
-                    draft.nodes[node].rect = draft.hit(&Target::Path);
-                    draft.nodes[node].acts = true;
-                } else {
-                    let node = draft.add(bar, Role::Button, Subject::Crumb(path.clone()), name);
-                    draft.nodes[node].rect = draft.hit(&Target::Crumb(path));
-                    draft.nodes[node].acts = true;
-                }
+        for (pane, parts, there) in panes {
+            let mut parent = window;
+            if state.other().is_some() {
+                draft.side = Some(pane.is_right());
+                let name = if pane.is_right() { "Folder on the right" } else { "Folder on the left" };
+                parent = draft.add(window, Role::Group, Subject::Pane, name);
+                let (path, footer) = (parts.path, parts.footer);
+                let whole = RectF::new(footer.x, path.y, footer.w, footer.bottom() - path.y);
+                draft.nodes[parent].rect = draft.pixels(whole);
+            }
+            draft.there = there;
+            let found = draft.pane(parent, pane, parts, frame);
+            if !there {
+                used = found;
             }
         }
 
-        let columns = draft.add(window, Role::Group, Subject::Columns, "Columns");
-        draft.nodes[columns].rect = draft.pixels(look.parts.columns);
-        for column in Column::ALL {
-            let Some(rect) = draft.hit(&Target::Column(column)) else { continue };
-            let node = draft.add(columns, Role::Heading, Subject::Column(column), column.title());
-            draft.nodes[node].rect = Some(rect);
-            draft.nodes[node].acts = true;
-            if state.order.column == column {
-                let way = if state.order.descending { "Sorted descending" } else { "Sorted ascending" };
-                draft.nodes[node].help = way.into();
-            }
-        }
-
-        let here = state.here().to_path_buf();
-        let list = draft.add(window, Role::List, Subject::List(here.clone()), state.title());
-        draft.nodes[list].rect = draft.pixels(look.parts.list);
-        draft.nodes[list].focusable = true;
-        draft.nodes[list].help = state.problem.clone().unwrap_or_else(|| items(state));
-        if state.end() > 0.0 {
-            let seen = f64::from(look.parts.list.h);
-            draft.nodes[list].scroll = Some((state.scroll / state.end() * 100.0, seen / (seen + state.end()) * 100.0));
-        }
-        // The cursor may be out of sight, and is what a reader wants most.
-        let shown = state.in_view();
-        let cursor = state.cursor.filter(|cursor| *cursor < state.entries.len());
-        let before = cursor.filter(|cursor| *cursor < shown.start);
-        let after = cursor.filter(|cursor| *cursor >= shown.end);
-        for i in before.into_iter().chain(shown).chain(after) {
-            let entry = &state.entries[i];
-            let subject = Subject::Row(here.clone(), entry.file_name().to_os_string());
-            let node = draft.add(list, Role::Item, subject, &entry.name);
-            draft.nodes[node].help = about(entry, frame);
-            draft.nodes[node].rect = draft.hit(&Target::Row(i));
-            draft.nodes[node].acts = true;
-            draft.nodes[node].focusable = true;
-            draft.nodes[node].chosen = Some(entry.chosen);
-            draft.nodes[node].place = Some((i + 1, state.entries.len()));
-            if focus.is_none() && cursor == Some(i) {
-                focus = Some(node);
-            }
-        }
-
-        let footer =
-            draft.add(window, Role::Text, Subject::Footer, state.notice.clone().unwrap_or_else(|| words(state)));
-        draft.nodes[footer].rect = draft.pixels(look.parts.footer);
-        if let Some(rect) = draft.hit(&Target::Count) {
-            let node = draft.add(window, Role::Button, Subject::Count, "Count size");
-            draft.nodes[node].rect = Some(rect);
-            draft.nodes[node].acts = true;
-        }
-
-        // Last, since they lie over the rest.
-        if let Some(typing) = state.typing.as_ref().filter(|typing| !typing.offers.is_empty()) {
-            let offers = draft.add(window, Role::List, Subject::Offers, "Folders");
-            for (i, name) in typing.offers.iter().enumerate() {
-                let node = draft.add(offers, Role::Item, Subject::Offer(name.clone()), name);
-                draft.nodes[node].rect = draft.hit(&Target::Offer(i));
-                draft.nodes[node].acts = true;
-                draft.nodes[node].chosen = Some(typing.offer == Some(i));
-                draft.nodes[node].place = Some((i + 1, typing.offers.len()));
-            }
-        }
-
-        let focus = draft.nodes[focus.unwrap_or(list)].id;
+        let [list, typed, row] = used;
+        let focus = typed.or(focus).or(row).or(list).map_or(0, |node| draft.nodes[node].id);
         self.subjects = draft.subjects;
         let remark = remark(state);
         let new = remark != self.remark;
@@ -232,8 +286,23 @@ impl Aloud {
 
     /// Does what a reader wants with the node `id`.
     pub fn act(&self, state: &mut State, id: u64, act: Act) -> Option<Ask> {
-        let subject = self.subjects.get(&id)?;
+        Self::wish(state, self.subjects.get(&id)?, act)
+    }
+
+    fn wish(state: &mut State, subject: &Subject, act: Act) -> Option<Ask> {
         let target = match subject {
+            Subject::In(right, inner) => {
+                if *right != state.is_right() {
+                    // Looking around there is not yet going there.
+                    if matches!(act, Act::Show | Act::Page(_) | Act::Step(_) | Act::ScrollTo(_)) {
+                        return Self::wish(state.other_mut()?, inner, act);
+                    }
+                    if !state.switch() {
+                        return None;
+                    }
+                }
+                return Self::wish(state, inner, act);
+            }
             Subject::Row(folder, name) => {
                 // The rows of a folder that is being left are not to be opened by their places in the next.
                 let index = state.position(name).filter(|_| *folder == state.here() && !state.is_arriving())?;
@@ -287,7 +356,10 @@ impl Aloud {
             Subject::Crumb(path) => Target::Crumb(path.clone()),
             Subject::Column(column) => Target::Column(*column),
             Subject::Count => Target::Count,
+            Subject::Split => Target::Split,
+            Subject::ClosePane => Target::ClosePane,
             Subject::Window
+            | Subject::Pane
             | Subject::Tabs
             | Subject::Places
             | Subject::Bar
@@ -412,6 +484,27 @@ mod tests {
         assert_eq!((focused(&scene), said), (".thumbs", None));
         let list = scene.nodes.iter().find(|node| node.role == Role::List && node.scroll.is_some()).unwrap();
         assert_eq!((list.name.as_str(), list.help.as_str()), ("Kyoto", "37 items"));
+    }
+
+    #[test]
+    fn both_folders_are_there_and_stay_the_same_when_the_other_is_used() {
+        let mut state = sample("two");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "README.md");
+        let row = node(&scene, "kyoto 1.jpg").clone();
+        let pane = &scene.nodes[scene.nodes[row.parent].parent];
+        assert_eq!(pane.name, "Folder on the left");
+        let list = scene.nodes[row.parent].id;
+        aloud.act(&mut state, list, Act::Step(true));
+        assert!(state.is_right() && state.other().unwrap().scroll > 0.0, "scrolled, but not gone to");
+        aloud.act(&mut state, row.id, Act::Focus);
+        assert!(!state.is_right());
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!((focused(&scene), scene.focus), ("kyoto 1.jpg", Some(row.id)));
+        let close = scene.nodes.iter().rfind(|node| node.name == "Close this folder").unwrap().id;
+        assert_eq!(aloud.act(&mut state, close, Act::Do), Some(Ask::Turn));
+        assert!(state.other().is_none() && state.title() == "Kyoto", "the one it is in");
     }
 
     #[test]

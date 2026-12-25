@@ -1,6 +1,7 @@
 //! What the window shows and what keys, clicks and news do to it. Pure: anything to be done outside comes back as an
 //! `Ask`.
 
+mod panes;
 mod tabs;
 
 use std::collections::HashMap;
@@ -51,9 +52,11 @@ mod vk {
     pub const N: u16 = 0x4E;
     pub const P: u16 = 0x50;
     pub const R: u16 = 0x52;
+    pub const S: u16 = 0x53;
     pub const T: u16 = 0x54;
     pub const W: u16 = 0x57;
     pub const F5: u16 = 0x74;
+    pub const F6: u16 = 0x75;
 }
 
 /// Which part the keyboard moves in.
@@ -91,6 +94,19 @@ pub enum Target {
     /// Pins the tab shown, or no longer.
     Pin,
     NewTab,
+    /// Shows two folders side by side.
+    Split,
+    /// Closes the one of two folders this is in.
+    ClosePane,
+    /// Something in the folder that is not in use.
+    There(Box<Target>),
+}
+
+impl Target {
+    /// What it is, in whichever of two folders.
+    pub fn inner(&self) -> &Self {
+        if let Self::There(inner) = self { inner } else { self }
+    }
 }
 
 /// A point in the list: DIPs from its left, and rows from the first entry's top, whatever is in sight.
@@ -185,6 +201,8 @@ impl Chosen {
 pub enum Ask {
     /// Read `State::here` in `State::order`.
     Read,
+    /// The same for both folders side by side.
+    All,
     /// Open a file with its program.
     Open(PathBuf),
     /// Find where a typed path leads.
@@ -193,7 +211,7 @@ pub enum Ask {
     Folders(String),
     /// Count what is in these folders in `State::here`.
     Count(Vec<OsString>),
-    /// Another tab is shown: read its folder, and end what was going on for the last one.
+    /// Other folders are shown: read them, one or two, and end what was going on for the last ones.
     Turn,
     /// Open another window on `State::here`.
     Window,
@@ -213,6 +231,11 @@ struct Icon {
 pub struct State {
     /// The other tabs. Those waiting in it have none.
     pub tabs: Tabs,
+    /// The folder side by side with this one, and whether this one is on the right. It has no tabs or places either.
+    other: Option<Box<State>>,
+    right: bool,
+    /// Whether the window has room for two.
+    pub wide: bool,
     history: History,
     pub order: Order,
     pub entries: Vec<Entry>,
@@ -263,6 +286,9 @@ impl State {
     pub fn new(folder: PathBuf) -> Self {
         Self {
             tabs: Tabs::one(),
+            other: None,
+            right: false,
+            wide: true,
             history: History::new(folder),
             order: Order::default(),
             entries: Vec::new(),
@@ -345,6 +371,10 @@ impl State {
     }
 
     fn arrive(&mut self, wanted: Option<OsString>) -> Ask {
+        // Leaving a folder ends the count, whichever of the two it is in.
+        if let Some(other) = &mut self.other {
+            other.forget_counts();
+        }
         self.arriving = true;
         self.partial = false;
         self.typing = None;
@@ -491,6 +521,9 @@ impl State {
 
     /// An icon looked for in `folder` was found, or there is none.
     pub fn icon_found(&mut self, folder: &Path, name: &OsStr, modified: i64, picture: Option<Picture>) {
+        if let Some(other) = &mut self.other {
+            other.icon_found(folder, name, modified, picture.clone());
+        }
         if self.arriving || folder != self.here() {
             return;
         }
@@ -501,7 +534,7 @@ impl State {
 
     /// Looks for all icons again: they are to have another size.
     pub fn forget_icons(&mut self) {
-        self.icons.clear();
+        self.each(|state| state.icons.clear());
     }
 
     pub fn icon(&self, entry: &Entry) -> Option<&Picture> {
@@ -513,6 +546,9 @@ impl State {
     fn count(&mut self) -> Option<Ask> {
         if self.arriving {
             return None;
+        }
+        if let Some(other) = &mut self.other {
+            other.forget_counts();
         }
         let mut names = Vec::new();
         for entry in &mut self.entries {
@@ -531,6 +567,9 @@ impl State {
 
     /// So much is in the folder `name` in `folder`, and more to come unless `done`.
     pub fn counted(&mut self, folder: &Path, name: &OsStr, count: Count, done: bool) {
+        if let Some(other) = &mut self.other {
+            other.counted(folder, name, count, done);
+        }
         if self.arriving || folder != self.here() {
             return;
         }
@@ -647,17 +686,22 @@ impl State {
     }
 
     pub fn set_config(&mut self, config: Config) -> Option<Ask> {
+        if let Some(other) = &mut self.other {
+            other.set_config(config.clone());
+        }
         let reads = config.view.hidden != self.config.view.hidden;
         let first = self.goal / self.row();
         self.config = config;
         self.scroll_to(first * self.row());
-        reads.then(|| self.refresh())
+        reads.then(|| self.refresh_all())
     }
 
     /// Takes how high the list is, DIPs, after a change of size.
     pub fn fit(&mut self, room: f32) {
-        self.room = f64::from(room);
-        self.scroll_to(self.goal);
+        self.each(|state| {
+            state.room = f64::from(room);
+            state.scroll_to(state.goal);
+        });
     }
 
     /// The height of a row, DIPs.
@@ -691,11 +735,14 @@ impl State {
     }
 
     pub fn is_gliding(&self) -> bool {
-        self.scroll != self.goal
+        self.scroll != self.goal || self.other().is_some_and(Self::is_gliding)
     }
 
     /// Glides on for the `seconds` since the last frame.
     pub fn glide(&mut self, seconds: f64) {
+        if let Some(other) = &mut self.other {
+            other.glide(seconds);
+        }
         self.scroll += (self.goal - self.scroll) * (1.0 - (-seconds / GLIDE).exp());
         if (self.goal - self.scroll).abs() < 0.5 {
             self.scroll = self.goal;
@@ -786,7 +833,7 @@ impl State {
         let count = typing.offers.len();
         match key {
             _ if held.alt => return (false, None),
-            vk::F5 => return (false, None),
+            vk::F5 | vk::F6 => return (false, None),
             vk::ESCAPE => self.typing = None,
             vk::ENTER => {
                 let text = typing.offer.and_then(|offer| typing.with(offer));
@@ -863,6 +910,12 @@ impl State {
     pub fn press(&mut self, target: &Target, clicks: u8, held: Modifiers) -> Option<Ask> {
         self.notice = None;
         self.end_naming();
+        if let Target::There(inner) = target {
+            if **inner == Target::ClosePane {
+                return self.close_other();
+            }
+            return if self.switch() { self.press(inner, clicks, held) } else { None };
+        }
         if let Target::Offer(index) = target {
             let text = self.typing.as_ref()?.with(*index);
             return self.seek(text);
@@ -874,7 +927,7 @@ impl State {
                 None
             }
             // What it does depends on where it was pressed: see `view::grip`.
-            Target::Bar | Target::Offer(_) => None,
+            Target::Bar | Target::Offer(_) | Target::There(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
             Target::Row(index) => {
@@ -899,6 +952,8 @@ impl State {
                 None
             }
             _ if clicks > 1 && !matches!(target, Target::Step(_) | Target::Column(_)) => None,
+            Target::Split => self.split(),
+            Target::ClosePane => self.close_pane(),
             Target::Step(step) => self.step(*step),
             Target::Crumb(path) => self.go(path.clone()),
             Target::Place(index) => {
@@ -934,6 +989,10 @@ impl State {
             (vk::RIGHT, true) => return self.step(Step::Forward),
             (vk::UP, true) | (vk::BACKSPACE, false) => return self.step(Step::Up),
             (vk::F5, _) => return Some(self.refresh()),
+            (vk::F6, _) => {
+                self.switch();
+                return None;
+            }
             (_, true) => return None,
             (vk::ESCAPE, _) => {
                 if self.frame().is_some() {
@@ -953,10 +1012,7 @@ impl State {
             _ => {}
         }
         match self.area {
-            _ if key == vk::TAB => {
-                self.area = if self.area == Area::List && !self.places.is_empty() { Area::Places } else { Area::List };
-                self.place = self.at_place().unwrap_or(self.place).min(self.places.len().saturating_sub(1));
-            }
+            _ if key == vk::TAB => self.next_area(held.shift),
             Area::Places => {
                 let last = self.places.len().saturating_sub(1);
                 match key {

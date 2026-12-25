@@ -10,10 +10,11 @@ Read before working: this file, then `docs/design.md` for anything seen, `docs/f
 Windows' shell, `docs/mochi.md` for the shared code. `ROADMAP.md` says what comes next and `docs/decisions/` why things are as
 they are.
 
-**What works now:** one window for all folders, with tabs in the title strip or the sidebar that come back after a restart. It
-reads folders off the interface thread, follows their changes in place, sorts, goes back, forward and up, goes to typed paths,
-finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders and drives, shows
-icons of programs and shortcuts, counts what is in folders, tells screen readers what it shows, follows Mochi's look live, and follows `files.toml`. It changes no file. Everything else is in the ROADMAP.
+**What works now:** one window for all folders, with tabs in the title strip or the sidebar that come back
+after a restart, each with one folder or two side by side. It reads folders off the interface thread, follows their changes in
+place, sorts, goes back, forward and up, goes to typed paths, finds names by typing, chooses several, scrolls smoothly, opens
+files, lists the user's folders and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen
+readers what it shows, follows Mochi's look live, and follows `files.toml`. It changes no file. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 
@@ -41,6 +42,8 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 - **`State` holds everything shown.** Events change it, `view::look` draws it whole each time, and only rows in sight are laid
   out. What has to happen outside comes back as an `Ask`. Never do work in `logic.rs` or `view.rs`.
 - **The tab shown is the `State`**; the others wait in `State::tabs` with theirs, and nothing works for them.
+- **Of two folders side by side the one in use is the `State`**, and the other is in it (`State::other`). What a function does to the
+  window and not to one folder has to reach both: see `each` in `logic/panes.rs`.
 - **Every read has a number.** An answer that is not the latest is dropped. A server that hangs holds up its own thread only.
 - **Rows shown are the old folder's until the first part of the new one is read**, so nothing flashes; `State::is_arriving` keeps
   them from being opened.
