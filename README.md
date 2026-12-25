@@ -8,7 +8,7 @@ A companion to [Mochi Shell](https://github.com/barttob/mochi). It works without
 </div>
 
 > [!NOTE]
-> This is the beginning: Mochi Files shows folders, opens files, makes new ones, copies, moves, renames and deletes them. It never replaces a file, and cannot be asked to yet.
+> This is the beginning: Mochi Files shows folders, opens files, makes new ones, copies, moves, renames and deletes them. It never replaces a file without asking.
 > [ROADMAP.md](ROADMAP.md) says what comes next.
 
 ## Try it
@@ -32,7 +32,8 @@ cargo run --release -- C:\Users
 | Enter, double click | open |
 | F2 | another name for the file under the cursor. Enter takes it, Escape does not |
 | Ctrl+Shift+N, Ctrl+Shift+F | a new folder, a new text file |
-| Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. A copy whose name is taken gets a number |
+| Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
+| Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |
 | Delete | what is chosen goes to the Recycle Bin |
 | Shift+Delete | delete it for good, after a question. This cannot be undone |
 | Ctrl+Z, Ctrl+Y | undo the last of these changes, do it again. What was deleted for good stays gone |

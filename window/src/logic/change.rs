@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use files_core::changes::Change;
-use files_core::names;
+use files_core::{names, sizes};
 use files_services::{Job, Told};
 use mochi_ui::edit::{Edit, Editor, Modifiers, To};
 
@@ -49,12 +49,16 @@ impl State {
     /// What is going on, when that takes long enough to be said.
     pub fn doing(&self) -> Option<String> {
         let doing = self.tabs.doing.first().filter(|_| self.tabs.late)?;
-        Some(if self.tabs.step > 0 { format!("{doing} {}%", self.tabs.step) } else { doing.to_string() })
-    }
-
-    /// So many hundredths of the copy going on are done.
-    pub fn gone_on(&mut self, hundredths: u32) {
-        self.tabs.step = hundredths;
+        let mut out = match self.tabs.step {
+            Some(step) if self.tabs.paused => format!("Paused at {}%", step.hundredths),
+            Some(step) if step.speed > 0 => format!("{doing} {}%, {}/s", step.hundredths, sizes::words(step.speed)),
+            Some(step) => format!("{doing} {}%", step.hundredths),
+            None => doing.to_string(),
+        };
+        if let more @ 1.. = self.tabs.doing.len() - 1 {
+            out += &format!(", then {more} more");
+        }
+        Some(out)
     }
 
     /// Whether the window can close now. While something is going on that takes long it says so, and closes when asked again.
@@ -109,7 +113,7 @@ impl State {
         if !self.tabs.doing.is_empty() {
             self.tabs.doing.remove(0);
         }
-        self.tabs.step = 0;
+        (self.tabs.step, self.tabs.paused, self.tabs.taken) = (None, false, None);
         self.tabs.late &= !self.tabs.doing.is_empty();
         self.tabs.leaving &= self.tabs.late;
         match told {
@@ -117,9 +121,12 @@ impl State {
                 self.notice = problem.or(self.notice.take());
                 self.brought(files)
             }
-            Told::Deleted { gone, no_bin, problem } => {
+            Told::Deleted { gone, no_bin, back, problem } => {
                 self.notice = problem.or(self.notice.take());
                 self.deleted(&gone, no_bin);
+                if !back.is_empty() {
+                    self.restored(back);
+                }
                 None
             }
             Told::Restored { back, problem } => {

@@ -10,6 +10,7 @@ mod change;
 mod copy;
 mod count;
 mod find;
+mod flow;
 mod follow;
 pub mod hand;
 pub mod icons;
@@ -23,7 +24,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -38,10 +39,12 @@ use mochi_core::events::Picture;
 use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
-pub use change::{Brought, Job, Told};
+pub use change::{Answer, Brought, Clash, Job, Replace, Reply, Told};
+pub use copy::Step;
 pub use count::Count;
 pub use files_windows::clip::Files;
 pub use find::Found;
+use flow::Flow;
 use follow::Follow;
 pub use places::{Group, Place};
 
@@ -98,8 +101,10 @@ pub enum News {
     Settings(Result<Config, String>),
     /// What came of a job that changes files.
     Told(Told),
-    /// So many hundredths of the copy going on are done.
-    Step(u32),
+    /// How far the copy going on is.
+    Step(Step),
+    /// A name is taken: the job waits for `Desk::reply`.
+    Clash(Clash),
     /// These files were put on the clipboard.
     Clipped(Files),
     /// The files on the clipboard, if there are any, when they were asked for to go into the folder `into`.
@@ -135,8 +140,9 @@ enum Clip {
 /// The thread that changes files.
 struct Changes {
     jobs: Sender<Job>,
-    /// Ends a copy that is going on, and those after it.
-    stop: Arc<AtomicBool>,
+    flow: Arc<Flow>,
+    /// Answers to what the job asked.
+    replies: Sender<Option<Reply>>,
     /// Says that it has ended, by being closed.
     ended: Receiver<()>,
 }
@@ -174,10 +180,11 @@ pub struct Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         self.panes.iter_mut().chain(self.beside.values_mut()).for_each(Pane::stop);
-        if let Some(Changes { jobs, stop, ended }) = self.changes.take() {
-            // What was asked for just before is still done, unless a server holds it up. Copies are taken away again.
-            stop.store(true, Ordering::Relaxed);
-            drop(jobs);
+        if let Some(Changes { jobs, flow, replies, ended }) = self.changes.take() {
+            // What was asked for just before is still done, unless a server holds it up. Copies are taken away again, and
+            // without an answer nothing is done.
+            flow.end();
+            drop((jobs, replies));
             let _ = ended.recv_timeout(PATIENCE);
         }
     }
@@ -330,32 +337,62 @@ impl Desk {
         let changes = self.changes.take().unwrap_or_else(|| {
             let (jobs, orders) = channel();
             let (end, ended) = channel::<()>();
-            let stop = Arc::new(AtomicBool::new(false));
-            let stopping = stop.clone();
+            let (replies, replied) = channel();
+            let flow = Arc::new(Flow::default());
+            let goes = flow.clone();
             self.work("files-change", move |tell| {
                 let _end = end;
-                let step = |hundredths| tell(News::Step(hundredths));
-                let stopped = || stopping.load(Ordering::Relaxed);
-                let mut all = change::Changer::new(bin::take, files_windows::change::rename, &step, &stopped);
+                let step = |step| tell(News::Step(step));
+                let stopped = || goes.stopped();
+                let ask = |clash| {
+                    tell(News::Clash(clash));
+                    replied.recv().ok().flatten()
+                };
+                let mut all = change::Changer::new(bin::take, files_windows::change::rename, &step, &stopped, &ask);
                 let let_go = |below: &Path| {
                     let (answer, answered) = channel();
                     tell(News::LetGo { below: below.into(), answer });
                     answered.recv_timeout(PATIENCE).unwrap_or(false)
                 };
                 while let Ok(job) = orders.recv() {
-                    let cut = if let Job::Move { cut, .. } = &job { *cut } else { None };
+                    goes.begin();
+                    let cut =
+                        if let Job::Move { paths, cut, .. } = &job { cut.map(|cut| (cut, paths.len())) } else { None };
                     let told = all.run(job, &let_go);
-                    if let (Some(sequence), Told::Brought { problem: None, .. }) = (cut, &told) {
+                    if let (Some((sequence, count)), Told::Brought { files, .. }) = (cut, &told)
+                        && files.iter().filter(|file| file.from.is_some()).count() == count
+                    {
                         // Another program may hold it; then it only offers files that are gone.
                         let _ = clip::forget(sequence);
                     }
                     tell(News::Told(told));
                 }
             });
-            Changes { jobs, stop, ended }
+            Changes { jobs, flow, replies, ended }
         });
         if changes.jobs.send(job).is_ok() {
             self.changes = Some(changes);
+        }
+    }
+
+    /// The answer to the last `News::Clash`; None when none of the job is to be done.
+    pub fn reply(&self, reply: Option<Reply>) {
+        if let Some(changes) = &self.changes {
+            let _ = changes.replies.send(reply);
+        }
+    }
+
+    /// Has the copy going on wait, or go on.
+    pub fn pause(&self, paused: bool) {
+        if let Some(changes) = &self.changes {
+            changes.flow.pause(paused);
+        }
+    }
+
+    /// Ends the job going on. What is copied whole by then stays.
+    pub fn stop(&self) {
+        if let Some(changes) = &self.changes {
+            changes.flow.stop();
         }
     }
 

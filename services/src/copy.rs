@@ -13,9 +13,11 @@ use files_windows::change::{self, Id, Refused, exact};
 use files_windows::copy;
 
 /// How often a free name is looked for.
-const TRIES: u32 = 10_000;
+pub(crate) const TRIES: u32 = 10_000;
 /// The longest name, in units of UTF-16.
 const LONGEST: usize = 255;
+/// How long the speed is measured before it is said.
+const SPEED: Duration = Duration::from_millis(500);
 /// At the end of a name while it is copied.
 const WAITING: &str = ".copying";
 /// What a file costs beside its bytes, for saying how much is done.
@@ -125,26 +127,22 @@ impl Plan {
         if !free && fs::symlink_metadata(exact(to)).is_ok() {
             return Err(at(to)(io::ErrorKind::AlreadyExists.into()));
         }
-        let waiting = self.waiting(to)?;
-        let mut made = false;
-        let done = self.fill(&waiting, moved, meter, &mut made).and_then(|()| self.settle(&waiting, to, free));
-        if done.is_err() && made {
+        let waiting = self.make(to, moved, meter)?;
+        settle(&waiting, to, free, self.is_folder()).inspect_err(|_| {
             // Only what was made here just now.
             let _ = erase(&waiting);
-        }
-        done
+        })
     }
 
-    /// The name it has until it is whole.
-    fn waiting(&self, to: &Path) -> Result<PathBuf, Trouble> {
-        let mut name = to.file_name().unwrap_or(OsStr::new("copy")).to_os_string();
-        name = shortened(&name, LONGEST - WAITING.len() - 8);
-        name.push(WAITING);
-        let free = (1..TRIES).map(|i| to.with_file_name(numbered(&name, i, true)));
-        let free = free.into_iter().find(
-            |path| matches!(fs::symlink_metadata(exact(path)), Err(error) if error.kind() == io::ErrorKind::NotFound),
-        );
-        free.ok_or_else(|| at(to)(io::ErrorKind::PermissionDenied.into()))
+    /// Copies it beside `to`, whole, under the name that this gives. When that fails, there is nothing.
+    pub(crate) fn make(&self, to: &Path, moved: bool, meter: &mut Meter) -> Result<PathBuf, Trouble> {
+        let waiting = waiting(to)?;
+        let mut made = false;
+        let done = self.fill(&waiting, moved, meter, &mut made);
+        if done.is_err() && made {
+            let _ = erase(&waiting);
+        }
+        done.map(|()| waiting)
     }
 
     fn fill(&self, to: &Path, moved: bool, meter: &mut Meter, made: &mut bool) -> Result<(), Trouble> {
@@ -154,7 +152,7 @@ impl Plan {
             match item.kind {
                 Kind::Folder => fs::create_dir(exact(&to)),
                 Kind::Link => copy::link(&from, &to),
-                Kind::File => copy::file(&from, &to, &mut |bytes| meter.within(bytes.min(item.size))),
+                Kind::File => copy::file(&from, &to, &mut |bytes| meter.go_on(bytes.min(item.size))),
             }
             .map_err(at(&from))?;
             // From here on it is ours; what fails above leaves nothing.
@@ -162,7 +160,7 @@ impl Plan {
             if moved && item.kind == Kind::File {
                 settle_file(&from, &to).map_err(at(&from))?;
             }
-            meter.finished(item.size + EACH);
+            meter.finished(item.size);
         }
         // Whatever is put into a folder changes its date.
         for item in self.items.iter().rev().filter(|item| item.kind == Kind::Folder) {
@@ -183,25 +181,36 @@ impl Plan {
                     && !(sized && item.kind == Kind::File && size(to, copy) != size(&self.from, item))
             })
     }
+}
 
-    /// Gives the copy its name.
-    fn settle(&self, waiting: &Path, to: &Path, free: bool) -> Result<(PathBuf, Id), Trouble> {
-        let start = Instant::now();
-        let mut i = 1;
-        loop {
-            let name = numbered(to.file_name().unwrap_or_default(), i, self.is_folder());
-            let path = to.with_file_name(name);
-            let error = match change::rename(waiting, &path, None) {
-                Ok(id) => return Ok((path, id)),
-                Err(Refused::Windows(error)) => error,
-                Err(_) => io::ErrorKind::Other.into(),
-            };
-            let held = matches!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION));
-            match error.kind() {
-                io::ErrorKind::AlreadyExists if free && i < TRIES => i += 1,
-                _ if held && start.elapsed() < HELD => std::thread::sleep(Duration::from_millis(20)),
-                _ => return Err(at(&path)(error)),
-            }
+/// A free name beside `to` for what is not yet to have that name.
+pub(crate) fn waiting(to: &Path) -> Result<PathBuf, Trouble> {
+    let mut name = to.file_name().unwrap_or(OsStr::new("copy")).to_os_string();
+    name = shortened(&name, LONGEST - WAITING.len() - 8);
+    name.push(WAITING);
+    let free = (1..TRIES).map(|i| to.with_file_name(numbered(&name, i, true)));
+    let free = free.into_iter().find(
+        |path| matches!(fs::symlink_metadata(exact(path)), Err(error) if error.kind() == io::ErrorKind::NotFound),
+    );
+    free.ok_or_else(|| at(to)(io::ErrorKind::PermissionDenied.into()))
+}
+
+/// Gives what is at `waiting` the name `to`, or the next free one after that when `free`.
+pub(crate) fn settle(waiting: &Path, to: &Path, free: bool, folder: bool) -> Result<(PathBuf, Id), Trouble> {
+    let start = Instant::now();
+    let mut i = 1;
+    loop {
+        let path = to.with_file_name(numbered(to.file_name().unwrap_or_default(), i, folder));
+        let error = match change::rename(waiting, &path, None) {
+            Ok(id) => return Ok((path, id)),
+            Err(Refused::Windows(error)) => error,
+            Err(_) => io::ErrorKind::Other.into(),
+        };
+        let held = matches!(error.raw_os_error(), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION));
+        match error.kind() {
+            io::ErrorKind::AlreadyExists if free && i < TRIES => i += 1,
+            _ if held && start.elapsed() < HELD => std::thread::sleep(Duration::from_millis(20)),
+            _ => return Err(at(&path)(error)),
         }
     }
 }
@@ -243,7 +252,7 @@ fn shortened(name: &OsStr, most: usize) -> OsString {
 }
 
 /// `name` when `i` is 1, then `name (2)` and so on, before the extension of a file.
-fn numbered(name: &OsStr, i: u32, folder: bool) -> OsString {
+pub(crate) fn numbered(name: &OsStr, i: u32, folder: bool) -> OsString {
     if i == 1 {
         return name.into();
     }
@@ -262,37 +271,72 @@ fn numbered(name: &OsStr, i: u32, folder: bool) -> OsString {
     out
 }
 
-/// Says how much is done of several copies, in hundredths, and hears whether they are to stop.
+/// How far several copies are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Step {
+    pub hundredths: u32,
+    /// Bytes in a second, lately; 0 until that is known.
+    pub speed: u64,
+}
+
+/// Says how far several copies are, and hears whether they are to stop.
 pub(crate) struct Meter<'a> {
+    /// What all of it costs, and what is done of that.
     all: u64,
     done: u64,
-    said: u32,
-    step: &'a dyn Fn(u32),
+    /// Bytes of the files that are done.
+    bytes: u64,
+    said: Step,
+    /// Since when the speed is measured, and how many bytes there were then.
+    since: (Instant, u64),
+    step: &'a dyn Fn(Step),
     stopped: &'a dyn Fn() -> bool,
 }
 
 impl<'a> Meter<'a> {
-    pub(crate) fn new(all: u64, step: &'a dyn Fn(u32), stopped: &'a dyn Fn() -> bool) -> Self {
-        Self { all, done: 0, said: 0, step, stopped }
+    /// With nothing to copy it says nothing.
+    pub(crate) fn new(all: u64, step: &'a dyn Fn(Step), stopped: &'a dyn Fn() -> bool) -> Self {
+        if all > 0 {
+            step(Step::default());
+        }
+        Self { all, done: 0, bytes: 0, said: Step::default(), since: (Instant::now(), 0), step, stopped }
     }
 
-    fn stop(&self) -> io::Result<()> {
-        if (self.stopped)() { Err(io::ErrorKind::Interrupted.into()) } else { Ok(()) }
+    /// Whether to stop; the time that it is paused does not count for the speed.
+    fn is_stopped(&mut self) -> bool {
+        let before = Instant::now();
+        let stopped = (self.stopped)();
+        self.since.0 += before.elapsed();
+        stopped
+    }
+
+    fn stop(&mut self) -> io::Result<()> {
+        if self.is_stopped() { Err(io::ErrorKind::Interrupted.into()) } else { Ok(()) }
     }
 
     /// So much of the file that is being copied. False to stop.
-    fn within(&mut self, bytes: u64) -> bool {
-        let now = (u128::from(self.done + bytes) * 100 / u128::from(self.all.max(1))).min(100) as u32;
-        if now > self.said {
+    fn go_on(&mut self, within: u64) -> bool {
+        let hundredths = u128::from(self.done + within) * 100 / u128::from(self.all.max(1));
+        let mut now = Step { hundredths: hundredths.min(100) as u32, ..self.said };
+        let (since, elapsed) = (self.since.1, self.since.0.elapsed());
+        if elapsed >= SPEED {
+            let bytes = self.bytes + within;
+            let speed = (bytes.saturating_sub(since) as f64 / elapsed.as_secs_f64()) as u64;
+            // Half of what it was, so that it does not jump about.
+            now.speed = if self.said.speed == 0 { speed } else { (self.said.speed + speed) / 2 };
+            self.since = (Instant::now(), bytes);
+        }
+        if now != self.said {
             self.said = now;
             (self.step)(now);
         }
-        !(self.stopped)()
+        !self.is_stopped()
     }
 
-    fn finished(&mut self, cost: u64) {
-        self.done += cost;
-        self.within(0);
+    fn finished(&mut self, size: u64) {
+        self.done += size + EACH;
+        self.bytes += size;
+        self.go_on(0);
     }
 }
 
@@ -503,9 +547,31 @@ mod tests {
         fs::write(folder.at("a"), vec![0; 8 << 20]).unwrap();
         let said = std::cell::RefCell::new(Vec::new());
         let plan = Plan::new(&folder.at("a"), &|| false).unwrap();
-        let step = |hundredths| said.borrow_mut().push(hundredths);
+        let step = |step: Step| said.borrow_mut().push(step.hundredths);
         plan.run(&folder.at("b"), false, false, &mut Meter::new(2 * plan.cost(), &step, &|| false)).unwrap();
         let said = said.into_inner();
-        assert!(said.is_sorted_by(|a, b| a < b) && said.len() > 2 && said.last() == Some(&50), "{said:?}");
+        assert!(said.is_sorted() && said.len() > 2 && said.first() == Some(&0) && said.last() == Some(&50), "{said:?}");
+    }
+
+    #[test]
+    fn the_speed_leaves_out_the_time_that_it_was_paused() {
+        let said = Cell::new(Step::default());
+        let paused = Cell::new(false);
+        let (step, stopped) = (
+            |step| said.set(step),
+            || {
+                if paused.replace(false) {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+                false
+            },
+        );
+        let mut meter = Meter::new(100 << 20, &step, &stopped);
+        paused.set(true);
+        meter.go_on(0);
+        std::thread::sleep(SPEED);
+        meter.go_on(10 << 20);
+        // 10 MB in half a second, or a little more on a busy machine; with the pause it would be 5 MB a second.
+        assert!(said.get().speed > 10 << 20, "{:?}", said.get());
     }
 }

@@ -30,8 +30,7 @@ And it may run other programs' code, so it would need the helper. A move to anot
 
 ## Names that are taken
 
-Until there is a question for it (the ROADMAP's next point but one): a copy takes the next free name, `notes (2).txt`. What is moved stays where it
-is, and the window says so. Nothing is ever replaced or merged.
+The user is asked: [0018](0018-taken-names.md). A free name is the next with a number, `notes (2).txt`.
 
 ## Undo
 
@@ -55,7 +54,6 @@ While a job takes long, closing says so and stays. Closing again stops the copy,
 - Not brought along: permissions of a file's own to another place (as in Explorer), that a file is sparse, streams of folders. FAT and exFAT
   keep no streams, and Windows does not say so.
 - Symbolic links can only be made by administrators and developers. Then what holds them is not copied, and the window says why.
-- Not stopped but by closing the window. That, pause and speed come with the jobs.
 - Files from programs that have no path (attachments, inside an archive) cannot be pasted.
 - Undo knows nothing of what came about by a crash.
 

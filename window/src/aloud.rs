@@ -14,7 +14,7 @@ use files_services::Group;
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
-use crate::logic::{Area, Ask, Menu, Question, State, Target};
+use crate::logic::{Area, Ask, Menu, Question, State, Taken, Target};
 use crate::view::{self, Frame, Look, Pane};
 
 /// What a node stands for, by name rather than by place, since places change until a reader's wish arrives.
@@ -39,6 +39,9 @@ enum Subject {
     /// Whether to delete for good, and an answer.
     Question,
     Answer(usize),
+    /// What to do where a name is taken, and a line of that.
+    Taken,
+    Settle(usize),
     Bar,
     Step(Step),
     Crumb(PathBuf),
@@ -60,6 +63,8 @@ enum Subject {
     NearRow(PathBuf, OsString),
     Footer,
     Count,
+    Pause,
+    Stop,
     Kind,
     Split,
     ClosePane,
@@ -237,6 +242,16 @@ impl Draft<'_> {
             self.nodes[node].rect = Some(rect);
             self.nodes[node].acts = true;
         }
+        let pause = if state.is_paused() { "Go on" } else { "Pause" };
+        for (target, subject, words) in
+            [(Target::Pause, Subject::Pause, pause), (Target::Stop, Subject::Stop, "Stop copying")]
+        {
+            if let Some(rect) = self.hit(&target) {
+                let node = self.add(window, Role::Button, subject, words);
+                self.nodes[node].rect = Some(rect);
+                self.nodes[node].acts = true;
+            }
+        }
 
         // Last, since they lie over the rest.
         if let Some(line) = state.picking {
@@ -394,10 +409,28 @@ impl Aloud {
             }
         }
 
+        if let Some(taken) = &state.tabs.taken {
+            let list = draft.add(window, Role::List, Subject::Taken, both(taken, frame));
+            let answers = taken.answers();
+            let words = answers.iter().map(|(_, words)| words.to_string());
+            let all: Vec<String> = words.chain(taken.others()).collect();
+            for (i, words) in all.iter().enumerate() {
+                let words = if i == answers.len() && taken.all { format!("{words}, chosen") } else { words.clone() };
+                let node = draft.add(list, Role::Item, Subject::Settle(i), words);
+                draft.nodes[node].rect = draft.hit(&Target::Settle(i));
+                draft.nodes[node].acts = true;
+                draft.nodes[node].focusable = true;
+                draft.nodes[node].place = Some((i + 1, all.len()));
+                if taken.line == i {
+                    line = Some(node);
+                }
+            }
+        }
+
         let [list, typed, row] = used;
         let focus = line.or(typed).or(focus).or(row).or(list).map_or(0, |node| draft.nodes[node].id);
         self.subjects = draft.subjects;
-        let remark = remark(state);
+        let remark = remark(state, frame);
         let new = remark != self.remark;
         self.remark.clone_from(&remark);
         let scene = Scene { nodes: draft.nodes, focus: frame.active.then_some(focus) };
@@ -456,6 +489,17 @@ impl Aloud {
                     (Act::Focus, Some(question)) => question.line = *line,
                     (Act::Do, Some(question)) if question.line == *line => {
                         return state.press(&Target::Answer(*line), 1, Default::default());
+                    }
+                    _ => {}
+                }
+                return None;
+            }
+            Subject::Settle(line) => {
+                // As above: only where the keyboard is, since the question may be about another file by now.
+                match (act, state.tabs.taken.as_mut()) {
+                    (Act::Focus, Some(taken)) => taken.line = *line,
+                    (Act::Do, Some(taken)) if taken.line == *line => {
+                        return state.press(&Target::Settle(*line), 1, Default::default());
                     }
                     _ => {}
                 }
@@ -522,6 +566,8 @@ impl Aloud {
             Subject::Crumb(path) => Target::Crumb(path.clone()),
             Subject::Column(column) => Target::Column(*column),
             Subject::Count => Target::Count,
+            Subject::Pause => Target::Pause,
+            Subject::Stop => Target::Stop,
             Subject::Kind => Target::Kind,
             Subject::Split => Target::Split,
             Subject::ClosePane => Target::ClosePane,
@@ -536,6 +582,7 @@ impl Aloud {
             | Subject::Picker
             | Subject::Menu
             | Subject::Question
+            | Subject::Taken
             | Subject::Footer => {
                 return None;
             }
@@ -576,9 +623,21 @@ fn about(entry: &Entry, frame: &Frame) -> String {
     out
 }
 
+/// The question about a name that is taken, whole.
+fn both(taken: &Taken, frame: &Frame) -> String {
+    let (here, comes) = (&taken.clash.here, &taken.clash.comes);
+    let [date, size] = view::sides(here, comes, frame.date);
+    let [new_date, new_size] = view::sides(comes, here, frame.date);
+    let (title, more) = (Taken::TITLE, taken.more());
+    format!("{title}: {}. Here now: {date}, {size}. To come: {new_date}, {new_size}. {more}", here.name)
+}
+
 /// What is to be said as soon as it is so: something that went wrong, the folder a typed path would go on with, how much
 /// is chosen, and how much is in what was counted.
-fn remark(state: &State) -> Option<String> {
+fn remark(state: &State, frame: &Frame) -> Option<String> {
+    if let Some(taken) = &state.tabs.taken {
+        return Some(both(taken, frame));
+    }
     if let Some(question) = &state.question {
         return Some(format!("{} {}. {}", Question::TITLE, question.what, question.more));
     }
@@ -731,6 +790,25 @@ mod tests {
         assert_eq!(aloud.act(&mut state, field, Act::Type("b.jpg".into())), None);
         state.key(0x0D, Default::default());
         assert!(matches!(&state.jobs()[..], [files_services::Job::Rename { to, .. }] if to.ends_with("b.jpg")));
+    }
+
+    #[test]
+    fn a_taken_name_is_asked_about_aloud_with_both_files() {
+        let mut state = sample("taken");
+        let mut aloud = Aloud::default();
+        let (scene, said) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Keep both");
+        assert!(
+            said.is_some_and(|said| said.contains("kyoto 1.jpg") && said.contains("newer") && said.contains("Bin"))
+        );
+        let replace = node(&scene, "Replace").id;
+        assert_eq!(aloud.act(&mut state, replace, Act::Do), None, "not without going there");
+        aloud.act(&mut state, replace, Act::Focus);
+        assert!(matches!(aloud.act(&mut state, replace, Act::Do), Some(Ask::Reply(Some(_)))));
+        let mut copying = sample("copying");
+        let (scene, _) = tell(&mut aloud, &mut copying, true);
+        let pause = node(&scene, "Pause").id;
+        assert_eq!(aloud.act(&mut copying, pause, Act::Do), Some(Ask::Pause(true)));
     }
 
     #[test]

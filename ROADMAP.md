@@ -95,8 +95,10 @@ reports and the privacy page are there.
     - [ ] Tried with a window of Explorer, by hand
 - [x] Copying and moving with an engine of its own, on a thread of its own
     - [ ] Tried on another drive, a stick, a server and OneDrive
-- [ ] Jobs: progress (a percentage so far), speed, pause, cancel; several at once, large ones on the same drive one after another
-- [ ] Clashes: keep both, replace, skip, for this one or all, with sizes and dates side by side
+- [x] Jobs: progress, speed, pause, stop
+- [ ] Several jobs at once, large ones on the same drive one after another
+- [x] Clashes: keep both, replace, skip, for this one or all, with sizes and dates side by side
+    - [ ] Merging folders, if it is missed
 - [x] Undo and redo of all of these
 - [ ] "In use by" and "not enough rights" say who and what next
 - [ ] Many small files at the same time, on drives that gain by it

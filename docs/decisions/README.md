@@ -23,3 +23,4 @@ and hold here too unless one here says otherwise.
 | [0015](0015-changing-files.md) | One job after another, never over a file, and undone only what is still the same | Accepted |
 | [0016](0016-deleting.md) | Into the bin through a helper, back from it by ourselves; for good only after a yes | Accepted |
 | [0017](0017-copying.md) | Copies are made by ourselves, whole or not at all | Accepted |
+| [0018](0018-taken-names.md) | Taken names are asked about first, and what is replaced can come back | Accepted |

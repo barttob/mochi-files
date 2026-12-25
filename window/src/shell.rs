@@ -286,6 +286,9 @@ impl Files {
             }
             Some(Ask::Clip { paths, cut }) => self.desk.clip(paths, cut),
             Some(Ask::Paste(into)) => self.desk.paste(into),
+            Some(Ask::Reply(reply)) => self.desk.reply(reply),
+            Some(Ask::Pause(paused)) => self.desk.pause(paused),
+            Some(Ask::Stop) => self.desk.stop(),
             Some(Ask::Close) => self.closing = self.state.may_close(),
             None => {}
         }
@@ -407,7 +410,8 @@ impl Files {
                     let ask = if std::mem::take(&mut self.let_go) { Some(self.state.refresh_all()) } else { ask };
                     self.ask(ask);
                 }
-                News::Step(hundredths) => self.state.gone_on(hundredths),
+                News::Step(step) => self.state.gone_on(step),
+                News::Clash(clash) => self.state.clash(clash),
                 News::Clipped(files) => self.state.clipped(files),
                 News::Pasted { into, files } => self.state.pasted(into, files),
                 News::Settings(Ok(config)) => {

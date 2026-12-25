@@ -99,6 +99,8 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | Field for a name in a list | over the name, 3 inside the row, with a ring of 2 in `focus`, corners 6; all but the extension selected |
 | Panel over a list | lines of 32, 4 inside its edge, 4 below what opened it; solid, with a line of 1 in `border` |
 | Question | 340 × 148, 16 inside its edge, a little above the middle; title, what it is about, what follows from it, then the answers at the right. The one that changes nothing comes first and has the keyboard; the other is in `warning` |
+| Question with two files | the same, 420 wide; the files side by side in fields of `raised` at 14, corners 8, 12 apart; under them what follows, then a choice for all others. In windows too low for it, without what follows |
+| How far a job is | a line of 2 over the footer in `accent`, on one in `border`; words at the left, what can be done at the right |
 | Files that are cut | as faint as hidden ones, until they are pasted or something else is copied |
 | Icons of programs in rows | 18, on whole pixels |
 | Scroll bar | 3 wide, 6 under the pointer, in a strip of 12; at least 24 high |

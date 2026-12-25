@@ -196,10 +196,10 @@ mod tests {
         let mut s = state();
         s.pasted(at("work"), Some(Files { paths: vec![at("x")], cut: false, sequence: 1 }));
         s.key(vk::Z, CTRL);
-        s.gone_on(40);
+        s.gone_on(files_services::Step { hundredths: 40, speed: 0 });
         assert!(s.doing().is_none() && s.may_close(), "it may be done at once");
         s.say_doing();
-        assert_eq!(s.doing().as_deref(), Some("Copying… 40%"));
+        assert_eq!(s.doing().as_deref(), Some("Copying… 40%, then 1 more"));
         assert!(!s.may_close() && s.notice.is_some());
         assert!(s.may_close(), "the second time it is meant");
         s.told(Told::Brought { files: vec![], problem: None });

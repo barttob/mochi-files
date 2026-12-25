@@ -11,7 +11,7 @@ use files_core::favourites::{Favourite, Favourites};
 use files_core::history::Step;
 use files_core::sizes;
 use files_core::views::Kind;
-use files_services::{Count, Group, Place};
+use files_services::{Answer, Clash, Count, Files, Group, Place, Replace};
 use mochi_core::events::Picture;
 use mochi_core::time::LocalTime;
 use mochi_glaze::{Rgba, TextSize, Theme};
@@ -19,7 +19,7 @@ use mochi_ui::edit::{Editor, Modifiers};
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Area, Menu, Question, Shown, Spot, State, Target};
+use crate::logic::{Area, Menu, Question, Shown, Spot, State, Taken, Target};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -75,6 +75,12 @@ const CARRIED: f32 = 220.0;
 /// How wide and high a question is, and what is around the words and answers in it.
 const QUESTION: (f32, f32) = (340.0, 148.0);
 const QUESTION_EDGE: f32 = 16.0;
+/// The same with two files side by side: how wide, how far down the files are and how high, and the lines after them.
+const TAKEN: (f32, f32, f32) = (420.0, 66.0, 62.0);
+const MORE_LINE: f32 = 22.0;
+const OTHERS: f32 = 28.0;
+/// How much of the footer stays for its words, at least, beside what can be pressed there.
+const FOOT: f32 = 96.0;
 /// Windows' own colour for a Close button under the pointer.
 const CLOSE_HOVER: Rgba = Rgba::rgb(196, 43, 28);
 
@@ -475,6 +481,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.menu(state);
         draw.carried(state);
         draw.question(state);
+        draw.taken(state);
     });
     draw.caption();
     let wide = if frame.width >= SIDEBAR_FROM { SIDEBAR } else { 0.0 };
@@ -755,34 +762,101 @@ impl Draw<'_> {
         }
     }
 
-    /// The question whether to delete for good, in the middle of the window.
-    fn question(&mut self, state: &State) {
-        let Some(question) = &state.question else { return };
+    /// A panel for a question in the middle of the window, with `title` and what it is about.
+    fn asked(&mut self, (wide, high): (f32, f32), title: &str, what: &str) -> RectF {
         let p = self.theme.palette;
-        let (w, h) = (QUESTION.0.min(self.frame.width - 2.0 * PAD), QUESTION.1);
-        let (x, y) = ((self.frame.width - w) / 2.0, ((self.frame.height - h) * 0.4).max(CAPTION_HEIGHT));
-        let panel = RectF::new(x.round(), y.round(), w, h);
+        let w = wide.min(self.frame.width - 2.0 * PAD);
+        let (x, y) = ((self.frame.width - w) / 2.0, ((self.frame.height - high) * 0.4).max(CAPTION_HEIGHT));
+        let panel = RectF::new(x.round(), y.round(), w, high);
         self.panel(panel);
-        self.look.hits.push((panel, Target::Question));
         let line = |y: f32, h: f32| RectF::new(panel.x + QUESTION_EDGE, panel.y + y, w - 2.0 * QUESTION_EDGE, h);
         let font = Font::heading(self.theme, TextSize::Subtitle);
-        let title = Question::TITLE.into();
-        self.look.ops.push(DrawOp::Text { rect: line(12.0, 24.0), text: title, font, colour: p.text, centre: false });
-        self.text(line(40.0, 22.0), question.what.clone(), TextSize::Body, p.text);
-        self.text(line(62.0, 20.0), question.more, TextSize::Caption, p.text_muted);
-        // From the right, the one that deletes last.
+        let text = title.into();
+        self.look.ops.push(DrawOp::Text { rect: line(12.0, 24.0), text, font, colour: p.text, centre: false });
+        self.text(line(40.0, 22.0), what, TextSize::Body, p.text);
+        panel
+    }
+
+    /// The answers at the lower right of `panel`, each with whether it cannot be undone; `line` has the keyboard.
+    fn answers(&mut self, panel: RectF, answers: &[(&str, bool)], line: usize, target: fn(usize) -> Target) {
+        let p = self.theme.palette;
         let mut right = panel.right() - QUESTION_EDGE + INSET;
-        for (i, answer) in Question::ANSWERS.into_iter().enumerate().rev() {
+        for (i, &(answer, for_good)) in answers.iter().enumerate().rev() {
             let wide = self.measure.text(answer, &self.font(TextSize::Body)).0 + 2.0 + 2.0 * INSET;
             let rect = RectF::new(right - wide, panel.bottom() - 12.0 - PLACE, wide, PLACE);
-            let target = Target::Answer(i);
+            let target = target(i);
             let pointed = self.hovers(&target);
-            self.back(rect, false, question.line == i, pointed);
+            self.back(rect, false, line == i, pointed);
             let room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
-            self.text(room, answer, TextSize::Body, if i == 1 { p.warning } else { p.text });
+            self.text(room, answer, TextSize::Body, if for_good { p.warning } else { p.text });
             self.look.hits.push((rect, target));
             right = rect.x - 4.0;
         }
+    }
+
+    /// The question whether to delete for good.
+    fn question(&mut self, state: &State) {
+        let Some(question) = &state.question else { return };
+        let panel = self.asked(QUESTION, Question::TITLE, &question.what);
+        self.look.hits.push((panel, Target::Question));
+        let rect = RectF::new(panel.x + QUESTION_EDGE, panel.y + 62.0, panel.w - 2.0 * QUESTION_EDGE, 20.0);
+        self.text(rect, question.more, TextSize::Caption, self.theme.palette.text_muted);
+        let [keep, delete] = Question::ANSWERS;
+        self.answers(panel, &[(keep, false), (delete, true)], question.line, Target::Answer);
+    }
+
+    /// The question what to do where a name is taken, with both files side by side. Nothing else can be pressed meanwhile.
+    fn taken(&mut self, state: &State) {
+        let Some(taken) = &state.tabs.taken else { return };
+        let p = self.theme.palette;
+        let clash = &taken.clash;
+        // All but the window's own buttons.
+        let (w, h) = (self.frame.width, self.frame.height);
+        let free = w - CAPTION_BUTTON * CaptionButton::ALL.len() as f32;
+        self.look.hits.push((RectF::new(0.0, 0.0, free, CAPTION_HEIGHT), Target::Taken));
+        self.look.hits.push((RectF::new(0.0, CAPTION_HEIGHT, w, h - CAPTION_HEIGHT), Target::Taken));
+        let others = taken.others();
+        let least = TAKEN.1 + TAKEN.2 + 4.0 + if others.is_some() { OTHERS } else { 0.0 } + 4.0 + PLACE + 12.0;
+        // In the lowest windows only what can be pressed.
+        let explains = least + MORE_LINE <= h - CAPTION_HEIGHT;
+        let high = if explains { least + MORE_LINE } else { least };
+        let panel = self.asked((TAKEN.0, high), Taken::TITLE, &clash.here.name);
+        let (x, w) = (panel.x + QUESTION_EDGE, panel.w - 2.0 * QUESTION_EDGE);
+        let half = (w - 12.0) / 2.0;
+        let coming = if clash.moves { "To be moved" } else { "To be copied" };
+        for (i, (title, entry, other)) in
+            [("Here now", &clash.here, &clash.comes), (coming, &clash.comes, &clash.here)].into_iter().enumerate()
+        {
+            let box_ = RectF::new(x + i as f32 * (half + 12.0), panel.y + TAKEN.1, half, TAKEN.2);
+            self.fill(box_, 8.0, p.raised.with_alpha(14));
+            let line = |i: f32| RectF::new(box_.x + INSET, box_.y + 4.0 + i * 18.0, box_.w - 2.0 * INSET, 18.0);
+            self.text(line(0.0), title, TextSize::Caption, p.text_muted);
+            let [date, size] = sides(entry, other, self.frame.date);
+            self.text(line(1.0), date, TextSize::Caption, p.text);
+            self.text(line(2.0), size, TextSize::Caption, p.text);
+        }
+        let mut y = panel.y + TAKEN.1 + TAKEN.2 + 4.0;
+        let answers = taken.answers();
+        let for_good = clash.replace == Replace::ForGood;
+        if explains {
+            let colour = if for_good { p.warning } else { p.text_muted };
+            self.text(RectF::new(x, y, w, MORE_LINE), taken.more(), TextSize::Caption, colour);
+            y += MORE_LINE;
+        }
+        if let Some(words) = others {
+            let target = Target::Settle(answers.len());
+            let rect = RectF::new(x - INSET, y, w + 2.0 * INSET, OTHERS - 2.0);
+            let pointed = self.hovers(&target);
+            self.back(rect, false, taken.line == answers.len(), pointed);
+            let (mark, colour) = if taken.all { (glyph::CHECKED, p.accent) } else { (glyph::UNCHECKED, p.text_muted) };
+            self.icon(RectF::new(x, rect.y, ICON, rect.h), mark, 14.0, colour);
+            let room = RectF::new(x + ICON + 8.0, rect.y, w - ICON - 8.0, rect.h);
+            self.text(room, words, TextSize::Body, p.text);
+            self.look.hits.push((rect, target));
+        }
+        let words: Vec<_> =
+            answers.iter().map(|(answer, words)| (*words, for_good && *answer == Answer::Replace)).collect();
+        self.answers(panel, &words, taken.line, Target::Settle);
     }
 
     /// The folder that is carried, beside the pointer.
@@ -1202,26 +1276,41 @@ impl Draw<'_> {
             None => (state.doing().unwrap_or_else(|| summary(state)), p.text_muted),
         };
         let mut room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
-        if state.notice.is_none() && state.chosen.uncounted > 0 {
-            // At the right, so that it stays where it is while names change; only where the words leave room for it.
+        if let Some(done) = state.going_on() {
+            let line = RectF::new(room.x, rect.y, room.w, 2.0);
+            self.fill(line, 1.0, p.border);
+            self.fill(RectF { w: line.w * done as f32 / 100.0, ..line }, 1.0, p.accent);
+            self.link(&mut room, "Stop", "Ctrl+.", Target::Stop, FOOT);
+            self.link(&mut room, if state.is_paused() { "Go on" } else { "Pause" }, "Ctrl+P", Target::Pause, FOOT);
+        } else if state.notice.is_none() && state.chosen.uncounted > 0 {
+            // Only where the words leave room for it.
             let words = if state.chosen.count == 1 { "Count its size" } else { "Count their size" };
-            let font = self.font(TextSize::Caption);
-            let key = "Ctrl+I";
-            let (wide, key_wide) = (self.measure.text(words, &font).0, self.measure.text(key, &font).0);
-            let button = wide + key_wide + 8.0 + 2.0 * INSET;
-            if self.measure.text(&text, &font).0 + button + INSET <= room.w {
-                let place = RectF::new(room.right() + INSET - button, rect.y + 4.0, button, rect.h - 8.0);
-                let pointed = self.hovers(&Target::Count);
-                self.back(place, false, false, pointed);
-                let x = place.x + INSET;
-                self.text(RectF::new(x, place.y, wide + 2.0, place.h), words, TextSize::Caption, p.accent);
-                let after = RectF::new(x + wide + 8.0, place.y, key_wide + 2.0, place.h);
-                self.text(after, key, TextSize::Caption, p.text_muted);
-                self.look.hits.push((place, Target::Count));
-                room.w -= button;
-            }
+            let need = self.measure.text(&text, &self.font(TextSize::Caption)).0 + INSET;
+            self.link(&mut room, words, "Ctrl+I", Target::Count, need);
         }
         self.text(room, text, TextSize::Caption, colour);
+    }
+
+    /// Something to press at the right end of `room`, which it takes its place from, so that it stays where it is while
+    /// the words beside it change. Without its key, or not at all, where that would leave less than `need`.
+    fn link(&mut self, room: &mut RectF, words: &str, key: &str, target: Target, need: f32) {
+        let p = self.theme.palette;
+        let font = self.font(TextSize::Caption);
+        let (wide, key_wide) = (self.measure.text(words, &font).0, self.measure.text(key, &font).0);
+        let short = wide + 2.0 + 2.0 * INSET;
+        let long = short + key_wide + 8.0;
+        let Some(button) = [long, short].into_iter().find(|button| need + button <= room.w) else { return };
+        let place = RectF::new(room.right() + INSET - button, room.y + 4.0, button, room.h - 8.0);
+        let pointed = self.hovers(&target);
+        self.back(place, false, false, pointed);
+        let x = place.x + INSET;
+        self.text(RectF::new(x, place.y, wide + 2.0, place.h), words, TextSize::Caption, p.accent);
+        if button == long {
+            let after = RectF::new(x + wide + 8.0, place.y, key_wide + 2.0, place.h);
+            self.text(after, key, TextSize::Caption, p.text_muted);
+        }
+        self.look.hits.push((place, target));
+        room.w -= button;
     }
 
     /// The window's own buttons, as Mochi Tune draws them (reference/tools/tune/kit.rs).
@@ -1263,6 +1352,17 @@ fn two_lines(name: &str, width: f32, wide: impl Fn(char) -> f32) -> (&str, &str)
     let words = words.filter(|at| *at > most / 3);
     let (first, second) = name.split_at(words.unwrap_or(most));
     (first.trim_end(), second.trim_start())
+}
+
+/// When `entry` was changed and how large it is, with how that is beside `other`.
+pub(crate) fn sides(entry: &Entry, other: &Entry, date: fn(i64) -> String) -> [String; 2] {
+    let beside = |more: bool, word: &str| if more { format!(", {word}") } else { String::new() };
+    let size = if entry.folder {
+        entry.kind()
+    } else {
+        sizes::words(entry.size) + &beside(!other.folder && entry.size > other.size, "larger")
+    };
+    [date(entry.modified) + &beside(entry.modified > other.modified, "newer"), size]
 }
 
 /// What stands in place of the rows, when there are none.
@@ -1431,6 +1531,19 @@ pub fn samples() -> Vec<(&'static str, State)> {
     let mut question = list.clone();
     press(&mut question, 3, false);
     question.key(0x2E, Modifiers { shift: true, ..Modifiers::default() });
+    let mut taken = list.clone();
+    let photo = |size, modified| Entry::new("kyoto 1.jpg".into(), false, size, modified, false);
+    taken.clash(Clash {
+        here: photo(2_900_000, 1_797_900_000),
+        comes: photo(3_400_000, 1_798_200_000),
+        moves: false,
+        others: 4,
+        replace: Replace::ToBin,
+    });
+    let mut copying = list.clone();
+    copying.pasted(r"C:\".into(), Some(Files { paths: vec![r"D:\x".into()], cut: false, sequence: 0 }));
+    copying.say_doing();
+    copying.gone_on(files_services::Step { hundredths: 40, speed: 320 << 20 });
     let mut near = list.clone();
     near.widen(852.0);
     near.key(0x33, Modifiers { ctrl: true, shift: true, alt: false });
@@ -1479,6 +1592,8 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("grid", grid),
         ("renaming", renaming),
         ("question", question),
+        ("taken", taken),
+        ("copying", copying),
         ("in-columns", near),
         ("columns", columns),
         ("menu", menu),

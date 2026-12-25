@@ -2,6 +2,7 @@
 //! `Ask`.
 
 mod change;
+mod clash;
 mod clip;
 mod heads;
 mod near;
@@ -23,10 +24,11 @@ use files_core::entry::{Column, Counted, Entry, Order, starting_with};
 use files_core::history::{History, Step};
 use files_core::typed;
 use files_core::views::{Kind, View, Views};
-use files_services::{Count, Found, Job, Place};
+use files_services::{Count, Found, Job, Place, Reply};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
+pub use clash::Taken;
 pub use places::{Carry, Menu};
 pub use question::Question;
 pub use tabs::{Shown, Tabs};
@@ -79,6 +81,8 @@ mod vk {
     pub const V: u16 = 0x56;
     pub const X: u16 = 0x58;
     pub const Z: u16 = 0x5A;
+    /// The one with a full stop on it.
+    pub const PERIOD: u16 = 0xBE;
     /// The key beside the right Ctrl that opens menus.
     pub const MENU: u16 = 0x5D;
     pub const F2: u16 = 0x71;
@@ -112,6 +116,12 @@ pub enum Target {
     /// The question whether to delete for good, and an answer to it by its index.
     Question,
     Answer(usize),
+    /// The question about a name that is taken, and a line of it by its index. The first is all of the window meanwhile.
+    Taken,
+    Settle(usize),
+    /// Have the copy going on wait or go on, or end it.
+    Pause,
+    Stop,
     /// By its index in `State::places`.
     Place(usize),
     /// By its index in `State::entries`.
@@ -259,6 +269,12 @@ pub enum Ask {
     Clip { paths: Vec<PathBuf>, cut: bool },
     /// Paste what is on the clipboard into this folder.
     Paste(PathBuf),
+    /// What to do about the name that is taken; None when none of the job is to be done.
+    Reply(Option<Reply>),
+    /// Have the copy going on wait, or go on.
+    Pause(bool),
+    /// End the copy going on.
+    Stop,
     /// Open another window on `State::here`.
     Window,
     /// Close the window.
@@ -1165,8 +1181,13 @@ impl State {
 
     /// The left button came down on `target`, for the `clicks`th time in a row.
     pub fn press(&mut self, target: &Target, clicks: u8, held: Modifiers) -> Option<Ask> {
+        if self.tabs.taken.is_some() {
+            return if let Target::Settle(line) = target { self.choose_answer(*line) } else { None };
+        }
         self.notice = None;
         match target {
+            Target::Pause => return self.pause(),
+            Target::Stop => return self.stop(),
             Target::Question => return None,
             Target::Answer(line) => {
                 self.answer(*line);
@@ -1213,7 +1234,8 @@ impl State {
             Target::Bar | Target::Edge(_) => None,
             Target::Offer(_) | Target::There(_) | Target::Near(..) => None,
             Target::Picker | Target::Pick(_) | Target::Menu | Target::Line(_) => None,
-            Target::Question | Target::Answer(_) => None,
+            Target::Question | Target::Answer(_) | Target::Taken | Target::Settle(_) => None,
+            Target::Pause | Target::Stop => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
             Target::Row(index) => {
@@ -1260,6 +1282,9 @@ impl State {
     }
 
     pub fn key(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
+        if let Some(ask) = self.taken_key(key) {
+            return ask;
+        }
         self.notice = None;
         if self.question_key(key) {
             return None;
@@ -1326,6 +1351,8 @@ impl State {
                 return self.clip(key == vk::X);
             }
             (vk::V, _) if held.ctrl && !held.shift => return Some(Ask::Paste(self.here().to_path_buf())),
+            (vk::P, _) if held.ctrl && !held.shift => return self.pause(),
+            (vk::PERIOD, _) if held.ctrl => return self.stop(),
             (vk::D, _) if held.ctrl && held.shift => {
                 self.add_chosen();
                 return None;
@@ -1389,6 +1416,10 @@ impl State {
     /// A character typed at `now`: goes to the next name that starts with what was typed. A space that belongs to no
     /// name chooses the entry under the cursor, or no longer.
     pub fn type_char(&mut self, ch: char, now: Instant) -> Option<Ask> {
+        if let Some(taken) = &self.tabs.taken {
+            let line = taken.line;
+            return if ch == ' ' { self.choose_answer(line) } else { None };
+        }
         if let Some(question) = &self.question {
             if ch == ' ' {
                 self.answer(question.line);

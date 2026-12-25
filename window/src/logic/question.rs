@@ -162,7 +162,7 @@ mod tests {
     }
 
     fn told(gone: &[&str], no_bin: &[&str]) -> Told {
-        Told::Deleted { gone: paths(gone), no_bin: paths(no_bin), problem: None }
+        Told::Deleted { gone: paths(gone), no_bin: paths(no_bin), back: vec![], problem: None }
     }
 
     #[test]
