@@ -51,12 +51,14 @@ write down what you find.
 - **`std::fs::rename` replaces a file that has the name already.** `files_windows::change::rename` does not, and it takes any name.
 - A file made again under its old name has another number (`change::Id`): whoever remembers files by it has to be told. FAT may
   number a file anew when it gets another name.
-- **Begin with `IFileOperation`** (phase 3, step 1). It knows permissions, links, streams, the Recycle Bin, conflicts and undo. It
-  needs a single-threaded apartment and a thread of its own, and an `IFileOperationProgressSink` for progress. It is slow with many small
-  files, which is what the second step is for.
-- **An engine of its own comes second**, only for local copies of many files, and only once it can do everything the first does:
-  attributes, dates, alternate streams (`Zone.Identifier` above all, which warns about downloads), permissions, compressed, encrypted
-  and sparse files, links, paths over 260. `CopyFile2` does a whole file with its streams, and clones blocks on ReFS and Dev Drives.
+- **Never copy with `IFileOperation`** (tried on Windows 11). It leaves out what is deeper than 260 characters, copies `dot` for `dot.`, makes
+  empty folders of junctions, and says that all went well (docs/decisions/0017-copying.md).
+- `services/src/copy.rs` copies: `CopyFileExW` for each file, which brings its streams (`Zone.Identifier` above all, which warns about
+  downloads), marks and date of change. When it fails or is stopped it leaves nothing. Sizes in a listing may be behind; ask each file
+  when it matters.
+- A folder's date changes with everything put into it: set it last. A copied file that is read-only cannot be opened to be written
+  through to the drive.
+- Between folders with the same permissions a moved file keeps its own, so nothing has to be gone through (`access::same`).
 - **The Recycle Bin** (`files_windows::bin`, tried on NTFS):
   - Where there is none (servers, many sticks), `IFileOperation` would delete for good without a word, by its documentation; it is never let.
     `PreDeleteItem` comes first, and `TSF_DELETE_RECYCLE_IF_POSSIBLE` is missing there (tried on `\\localhost\C$`).
@@ -87,8 +89,8 @@ write down what you find.
 - Sizes of folders (`services/src/count.rs`) are the sum of the files' lengths, not of the space on the disk. Files with several names in
   it (hard links, as in `WinSxS`) count once for each. Links to elsewhere are left out.
 - `HICON`s and `HBITMAP`s cost handles, 10,000 for a process at most. Keep a limited number, and prefer `Picture`.
-- The clipboard and drag and drop are in `mochi_windows::dragdrop`: copy, cut and paste work with Explorer both ways. After a cut and
-  paste, tell the source (`Performed DropEffect`).
+- Files on the clipboard are in `files_windows::clip`, and work with Explorer both ways. After a cut and paste the clipboard is emptied:
+  that is how whoever cut them hears of it. Drag and drop is in `mochi_windows::dragdrop`.
 - Dropping offers copy by default. Moving within a drive is what Explorer does: show which it will be, by word, while dragging.
 - **Opening folders instead of Explorer** is a few values under `HKCU\Software\Classes\Directory` and `Drive`. Keep what was
   there before, put it back on switching off and on uninstalling, and list every key in `docs/system-changes.md`. A mistake here

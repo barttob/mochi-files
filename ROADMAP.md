@@ -91,13 +91,15 @@ reports and the privacy page are there.
     - [ ] Tried on a FAT or exFAT stick and on a server
 - [x] Delete to the Recycle Bin; for good with Shift and a question
     - [ ] Tried on a stick, on a server, and with a bin that is full or switched off
-- [ ] Copy, cut, paste, both ways with Explorer
-- [ ] Copying and moving through `IFileOperation`, on a thread of its own
-- [ ] Jobs: progress, speed, pause, cancel; several at once, large ones on the same drive one after another
+- [x] Copy, cut, paste, both ways with Explorer
+    - [ ] Tried with a window of Explorer, by hand
+- [x] Copying and moving with an engine of its own, on a thread of its own
+    - [ ] Tried on another drive, a stick, a server and OneDrive
+- [ ] Jobs: progress (a percentage so far), speed, pause, cancel; several at once, large ones on the same drive one after another
 - [ ] Clashes: keep both, replace, skip, for this one or all, with sizes and dates side by side
-- [ ] Undo and redo (done for new ones, names and the bin; each operation above brings its own)
+- [x] Undo and redo of all of these
 - [ ] "In use by" and "not enough rights" say who and what next
-- [ ] The engine of its own for many small files, once the tests below pass with it
+- [ ] Many small files at the same time, on drives that gain by it
 
 ### Tests that must pass, automatically
 - [ ] Every operation with every name in `docs/files.md`

@@ -10,6 +10,9 @@ read for its names, on a server too.
 A shortcut can say that its icon is on a server. Windows then asks that server for it when the shortcut comes into sight, as it does in
 Explorer.
 
+Copying or cutting files puts their paths on Windows' clipboard, where every program can read them. Mochi Files reads the clipboard only when
+you paste.
+
 Deleted files are in Windows' Recycle Bin. Mochi Files keeps no list of them once its window is closed.
 
 ## What it reads besides the folders you open

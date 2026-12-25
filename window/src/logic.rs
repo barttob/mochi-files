@@ -2,6 +2,7 @@
 //! `Ask`.
 
 mod change;
+mod clip;
 mod heads;
 mod near;
 mod panes;
@@ -13,6 +14,7 @@ use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use files_core::changes::{Change, Mark, apply};
@@ -61,6 +63,7 @@ mod vk {
     pub const THREE: u16 = 0x33;
     pub const SIX: u16 = 0x36;
     pub const A: u16 = 0x41;
+    pub const C: u16 = 0x43;
     pub const D: u16 = 0x44;
     pub const F: u16 = 0x46;
     pub const H: u16 = 0x48;
@@ -73,6 +76,8 @@ mod vk {
     pub const T: u16 = 0x54;
     pub const W: u16 = 0x57;
     pub const Y: u16 = 0x59;
+    pub const V: u16 = 0x56;
+    pub const X: u16 = 0x58;
     pub const Z: u16 = 0x5A;
     /// The key beside the right Ctrl that opens menus.
     pub const MENU: u16 = 0x5D;
@@ -250,6 +255,10 @@ pub enum Ask {
     Count(Vec<OsString>),
     /// Other folders are shown: read them, one or two, and end what was going on for the last ones.
     Turn,
+    /// Put these files on the clipboard.
+    Clip { paths: Vec<PathBuf>, cut: bool },
+    /// Paste what is on the clipboard into this folder.
+    Paste(PathBuf),
     /// Open another window on `State::here`.
     Window,
     /// Close the window.
@@ -344,6 +353,8 @@ pub struct State {
     pub menu: Option<Menu>,
     /// Whether to delete something for good.
     pub question: Option<Question>,
+    /// What was cut here, for as long as it is on the clipboard.
+    cut: Option<Arc<clip::Cut>>,
     /// The pointer holds a folder.
     pub carry: Option<Carry>,
     pub area: Area,
@@ -409,6 +420,7 @@ impl State {
             renaming: None,
             menu: None,
             question: None,
+            cut: None,
             carry: None,
             area: Area::default(),
             config: Config::default(),
@@ -1310,6 +1322,10 @@ impl State {
                 self.ask_for(if key == vk::Z && !held.shift { Job::Undo } else { Job::Redo });
                 return None;
             }
+            (vk::C | vk::X, _) if held.ctrl && !held.shift && self.area == Area::List => {
+                return self.clip(key == vk::X);
+            }
+            (vk::V, _) if held.ctrl && !held.shift => return Some(Ask::Paste(self.here().to_path_buf())),
             (vk::D, _) if held.ctrl && held.shift => {
                 self.add_chosen();
                 return None;

@@ -16,8 +16,8 @@ place, sorts, goes back, forward and up, goes to typed paths, shows rows (with c
 choose, move and widen) or a grid as each folder remembers it, or folders beside those that hold them, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders,
 favourites and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders
-and files, renames them and deletes them to the Recycle Bin, with undo, or for good after a question; it does not copy or move
-yet. Everything else is in the ROADMAP.
+and files, copies, moves and renames them and deletes them to the Recycle Bin, with undo, or for good after a question; it never
+replaces one. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 

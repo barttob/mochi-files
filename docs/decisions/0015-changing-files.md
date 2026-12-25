@@ -9,7 +9,7 @@ This is for all of phase 3. What is built so far: a new folder, a new file, anot
 | New folder, new file | `create_dir` and `create_new`, with the first free name | taking it away, if nothing is in it |
 | Another name | `SetFileInformationByHandle` with `FileRenameInfo`, not replacing | the old name |
 | Delete to the Recycle Bin ([0016](0016-deleting.md)) | `IFileOperation` in a helper process | bringing it back from there |
-| Copy, move (after that) | `IFileOperation`, later an engine of its own for many small files | deleting the copy, moving back |
+| Copy, move ([0017](0017-copying.md)) | an engine of its own; on the same drive a move is the rename above | the copy goes into the bin; moving back |
 | Delete for good (0016) | `std::fs`, after a question | nothing: the question says so |
 
 - **`std::fs::rename` is never used on the user's files: it replaces without a word.** Windows refuses here itself when the name is taken, so

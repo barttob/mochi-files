@@ -284,7 +284,9 @@ impl Files {
                 arguments.push(self.state.here().into());
                 self.desk.open_window(arguments);
             }
-            Some(Ask::Close) => self.closing = true,
+            Some(Ask::Clip { paths, cut }) => self.desk.clip(paths, cut),
+            Some(Ask::Paste(into)) => self.desk.paste(into),
+            Some(Ask::Close) => self.closing = self.state.may_close(),
             None => {}
         }
     }
@@ -405,6 +407,9 @@ impl Files {
                     let ask = if std::mem::take(&mut self.let_go) { Some(self.state.refresh_all()) } else { ask };
                     self.ask(ask);
                 }
+                News::Step(hundredths) => self.state.gone_on(hundredths),
+                News::Clipped(files) => self.state.clipped(files),
+                News::Pasted { into, files } => self.state.pasted(into, files),
                 News::Settings(Ok(config)) => {
                     let ask = self.state.set_config(config);
                     self.ask(ask);
@@ -679,8 +684,14 @@ impl Files {
     }
 
     fn handle(&mut self, event: WindowEvent) -> bool {
+        self.state.clipboard_is(files_windows::clip::sequence);
         match event {
-            WindowEvent::CloseRequested | WindowEvent::Timer(EXIT_TIMER) => return false,
+            WindowEvent::Timer(EXIT_TIMER) => return false,
+            WindowEvent::CloseRequested => {
+                if self.state.may_close() {
+                    return false;
+                }
+            }
             WindowEvent::Wake => {
                 if let Some(seconds) = self.frames.due() {
                     self.advance(seconds);

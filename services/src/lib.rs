@@ -7,6 +7,7 @@
 
 pub mod bin;
 mod change;
+mod copy;
 mod count;
 mod find;
 mod follow;
@@ -22,7 +23,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -31,14 +32,15 @@ use files_core::config::Config;
 use files_core::entry::{Entry, Order};
 use files_core::favourites::Favourites;
 use files_core::names;
-use files_windows::open;
 use files_windows::watch::Stop;
+use files_windows::{clip, open};
 use mochi_core::events::Picture;
 use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
-pub use change::{Job, Told};
+pub use change::{Brought, Job, Told};
 pub use count::Count;
+pub use files_windows::clip::Files;
 pub use find::Found;
 use follow::Follow;
 pub use places::{Group, Place};
@@ -96,6 +98,15 @@ pub enum News {
     Settings(Result<Config, String>),
     /// What came of a job that changes files.
     Told(Told),
+    /// So many hundredths of the copy going on are done.
+    Step(u32),
+    /// These files were put on the clipboard.
+    Clipped(Files),
+    /// The files on the clipboard, if there are any, when they were asked for to go into the folder `into`.
+    Pasted {
+        into: PathBuf,
+        files: Option<Files>,
+    },
     /// A folder is to be renamed, for which nothing below it may be watched: call `Desk::let_go` and answer what it gave.
     LetGo {
         below: PathBuf,
@@ -115,9 +126,17 @@ struct Pane {
     folder: PathBuf,
 }
 
+/// What the clipboard is wanted for.
+enum Clip {
+    Put { paths: Vec<PathBuf>, cut: bool },
+    Paste(PathBuf),
+}
+
 /// The thread that changes files.
 struct Changes {
     jobs: Sender<Job>,
+    /// Ends a copy that is going on, and those after it.
+    stop: Arc<AtomicBool>,
     /// Says that it has ended, by being closed.
     ended: Receiver<()>,
 }
@@ -147,14 +166,17 @@ pub struct Desk {
     icons: Option<Sender<icons::Wanted>>,
     /// Once there was something to change.
     changes: Option<Changes>,
+    /// To the thread that uses the clipboard, once something was copied or pasted.
+    clips: Option<Sender<Clip>>,
     _settings: Option<FileWatch>,
 }
 
 impl Drop for Desk {
     fn drop(&mut self) {
         self.panes.iter_mut().chain(self.beside.values_mut()).for_each(Pane::stop);
-        if let Some(Changes { jobs, ended }) = self.changes.take() {
-            // What was asked for just before is still done, unless a server holds it up.
+        if let Some(Changes { jobs, stop, ended }) = self.changes.take() {
+            // What was asked for just before is still done, unless a server holds it up. Copies are taken away again.
+            stop.store(true, Ordering::Relaxed);
             drop(jobs);
             let _ = ended.recv_timeout(PATIENCE);
         }
@@ -175,6 +197,7 @@ impl Desk {
             count: Arc::default(),
             icons: None,
             changes: None,
+            clips: None,
             _settings: None,
         };
         desk.refresh_places();
@@ -307,23 +330,67 @@ impl Desk {
         let changes = self.changes.take().unwrap_or_else(|| {
             let (jobs, orders) = channel();
             let (end, ended) = channel::<()>();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stopping = stop.clone();
             self.work("files-change", move |tell| {
                 let _end = end;
-                let mut all = change::Changer::new(bin::take);
+                let step = |hundredths| tell(News::Step(hundredths));
+                let stopped = || stopping.load(Ordering::Relaxed);
+                let mut all = change::Changer::new(bin::take, files_windows::change::rename, &step, &stopped);
                 let let_go = |below: &Path| {
                     let (answer, answered) = channel();
                     tell(News::LetGo { below: below.into(), answer });
                     answered.recv_timeout(PATIENCE).unwrap_or(false)
                 };
                 while let Ok(job) = orders.recv() {
-                    tell(News::Told(all.run(job, &let_go)));
+                    let cut = if let Job::Move { cut, .. } = &job { *cut } else { None };
+                    let told = all.run(job, &let_go);
+                    if let (Some(sequence), Told::Brought { problem: None, .. }) = (cut, &told) {
+                        // Another program may hold it; then it only offers files that are gone.
+                        let _ = clip::forget(sequence);
+                    }
+                    tell(News::Told(told));
                 }
             });
-            Changes { jobs, ended }
+            Changes { jobs, stop, ended }
         });
         if changes.jobs.send(job).is_ok() {
             self.changes = Some(changes);
         }
+    }
+
+    /// Puts files on the clipboard, to be copied or, when `cut`, moved: `News::Clipped`.
+    pub fn clip(&mut self, paths: Vec<PathBuf>, cut: bool) {
+        self.use_clipboard(Clip::Put { paths, cut });
+    }
+
+    /// Asks for the files on the clipboard, for the folder `into`: `News::Pasted`.
+    pub fn paste(&mut self, into: PathBuf) {
+        self.use_clipboard(Clip::Paste(into));
+    }
+
+    /// One after another, so that pasting right after copying gets what was copied.
+    fn use_clipboard(&mut self, clip: Clip) {
+        let clips =
+            self.clips.take().unwrap_or_else(|| {
+                let (tx, orders) = channel();
+                self.work("files-clipboard", move |tell| {
+                    while let Ok(order) = orders.recv() {
+                        let news = match order {
+                            Clip::Put { paths, cut } => {
+                                clip::set(&paths, cut).map(|sequence| News::Clipped(Files { paths, cut, sequence }))
+                            }
+                            Clip::Paste(into) => clip::get().map(|files| News::Pasted { into, files }),
+                        };
+                        tell(news.unwrap_or_else(|_| {
+                            News::Failed("Another program is using the clipboard. Try again".into())
+                        }));
+                    }
+                });
+                tx
+            });
+        let _ = clips.send(clip);
+        self.clips = Some(clips);
     }
 
     /// Stops watching all folders in the one at `below`, until they are read again. Whether there were any.

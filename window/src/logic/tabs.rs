@@ -42,10 +42,12 @@ pub struct Tabs {
     pub(super) spent: Vec<Entry>,
     /// Changes of files that are still to be asked for.
     pub(super) jobs: Vec<Job>,
-    /// How many are not done yet, what the last of them does, and whether that is to be said.
-    pub(super) going: usize,
-    pub(super) doing: &'static str,
+    /// What those do that are not done yet, how many hundredths of the first are, and whether that is to be said.
+    pub(super) doing: Vec<&'static str>,
+    pub(super) step: u32,
     pub(super) late: bool,
+    /// The window was to close meanwhile, and does when asked again.
+    pub(super) leaving: bool,
     /// In the sidebar: how many there is room for, and how many are above those in sight.
     room: usize,
     above: f64,

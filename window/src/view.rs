@@ -921,7 +921,7 @@ impl Draw<'_> {
             return;
         }
         let (icon, mut tint) = glyph_of(entry, self.theme);
-        if entry.hidden {
+        if state.is_faint(entry) {
             tint = tint.with_alpha(120);
         }
         self.icon(rect, icon, (side * 0.88).round(), tint);
@@ -959,7 +959,7 @@ impl Draw<'_> {
         const TOP: f32 = 10.0;
         self.entry_icon(state, entry, RectF::new(tile.x, tile.y + TOP, tile.w, TILE_ICON), TILE_ICON);
         let font = self.font(TextSize::Body);
-        let colour = if entry.hidden { p.text_muted } else { p.text };
+        let colour = if state.is_faint(entry) { p.text_muted } else { p.text };
         let high = 18.0;
         let line = RectF::new(tile.x + 6.0, tile.y + TOP + TILE_ICON + 6.0, tile.w - 12.0, high);
         if let Some((_, name)) = state.renaming().filter(|(at, _)| keyboard && *entry == state.entries[*at]) {
@@ -1165,7 +1165,7 @@ impl Draw<'_> {
                     self.name_field(name, RectF::new(x - 7.0, rect.y + 3.0, width + 4.0, rect.h - 6.0));
                     continue;
                 }
-                let name = column == Column::Name && !entry.hidden;
+                let name = column == Column::Name && !state.is_faint(entry);
                 let (size, colour) =
                     if column == Column::Name { (TextSize::Body, p.text) } else { (TextSize::Caption, p.text_muted) };
                 let colour = if name || column != Column::Name { colour } else { p.text_muted };
@@ -1199,7 +1199,7 @@ impl Draw<'_> {
         let p = self.theme.palette;
         let (text, colour) = match &state.notice {
             Some(notice) => (notice.clone(), p.warning),
-            None => (state.doing().map_or_else(|| summary(state), str::to_string), p.text_muted),
+            None => (state.doing().unwrap_or_else(|| summary(state)), p.text_muted),
         };
         let mut room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
         if state.notice.is_none() && state.chosen.uncounted > 0 {

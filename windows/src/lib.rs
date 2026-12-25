@@ -1,9 +1,12 @@
 //! The Windows system calls only Mochi Files makes, wrapped in safe functions. What Mochi Shell makes too is in
 //! mochi-windows.
 
+pub mod access;
 pub mod bin;
 pub mod change;
+pub mod clip;
 mod com;
+pub mod copy;
 pub mod dates;
 pub mod icon;
 pub mod job;

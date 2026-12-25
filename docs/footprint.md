@@ -24,3 +24,4 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-25 | folders in columns | `C:\Windows` | 16.3 MB | 0.000 % | 1.63 MB | 187 ms; with everything kept, medians of 20: 167 ms in rows, 170 ms in columns |
 | 2026-12-25 | new folders and files, names, undo | `C:\Windows` | 17.0 MB | 0.000 % | 1.69 MB | 180 ms; with everything kept, median of 20: 173 ms |
 | 2026-12-25 | deleting | `C:\Windows` | 16.5 MB | 0.003 % | 1.74 MB | 191 ms; median of 20: 183 ms, from 167 to 344 ms |
+| 2026-12-25 | copying, moving, the clipboard | `C:\Windows` | 16.7 MB | 0.000 % | 1.80 MB | 193 ms; median of 20: 167 ms, from 166 to 197 ms |

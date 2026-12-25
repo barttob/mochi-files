@@ -10,9 +10,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use files_core::entry::Entry;
+use files_windows::access;
 use files_windows::bin::{self, Fate};
 use files_windows::change::{self, Id, Refused, exact};
 
+use crate::copy::{Meter, Plan, Trouble, erase};
 use crate::read;
 
 /// Steps that can be undone.
@@ -22,11 +24,14 @@ const TRIES: u32 = 10_000;
 /// How long a folder is tried again that this program itself held, by watching one below it.
 const HELD: Duration = Duration::from_secs(1);
 
-const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_SHARING_VIOLATION: i32 = 32;
 const ERROR_LOCK_VIOLATION: i32 = 33;
 const ERROR_NOT_SAME_DEVICE: i32 = 17;
+const ERROR_FILE_TOO_LARGE: i32 = 223;
+/// Windows' word for a copy that was told to stop.
+const ERROR_REQUEST_ABORTED: i32 = 1235;
+const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -41,6 +46,17 @@ pub enum Job {
     Delete {
         paths: Vec<PathBuf>,
         for_good: bool,
+    },
+    /// Into the folder `into`. Copies get a free name there; what is moved keeps its own.
+    Copy {
+        paths: Vec<PathBuf>,
+        into: PathBuf,
+    },
+    Move {
+        paths: Vec<PathBuf>,
+        into: PathBuf,
+        /// The number of the clipboard they were cut to, which is to forget them once they are there.
+        cut: Option<u32>,
     },
     /// Undo the last job, and do the last one undone again.
     Undo,
@@ -73,11 +89,25 @@ pub enum Told {
         back: Vec<(PathBuf, Entry)>,
         problem: Option<String>,
     },
+    /// These were copied or moved.
+    Brought {
+        files: Vec<Brought>,
+        problem: Option<String>,
+    },
     /// Nothing was changed.
     Refused {
         job: Job,
         problem: String,
     },
+}
+
+/// A file or folder that was copied or moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Brought {
+    /// Where it was, when it is there no longer.
+    pub from: Option<PathBuf>,
+    pub to: PathBuf,
+    pub entry: Entry,
 }
 
 /// A job that was done, with what is needed to undo it.
@@ -86,6 +116,32 @@ enum Done {
     Made { path: PathBuf, folder: bool, id: Id },
     Renamed { from: PathBuf, to: PathBuf, id: Id },
     Binned(Vec<Kept>),
+    Copied(Vec<Pair>),
+    Moved(Vec<Pair>),
+}
+
+/// A file at `to` that was at `from`, or is a copy of the one there.
+#[derive(Clone, Debug)]
+struct Pair {
+    from: PathBuf,
+    to: PathBuf,
+    /// Of the one at `to`.
+    id: Id,
+}
+
+/// What to copy or move where, and which file it has to be.
+type Wanted = (PathBuf, PathBuf, Option<Id>);
+
+/// What came of copying or moving.
+#[derive(Default)]
+struct Passed {
+    copied: Vec<Pair>,
+    moved: Vec<Pair>,
+    files: Vec<Brought>,
+    /// Each with the place of what it is about among those wanted.
+    problems: Vec<(usize, Problem)>,
+    /// What else there is to say, when all went well.
+    remark: Option<String>,
 }
 
 /// A file in the bin, or one back from there.
@@ -102,13 +158,22 @@ impl Done {
         match self {
             Self::Made { id, .. } | Self::Renamed { id, .. } => vec![id],
             Self::Binned(all) => all.iter_mut().map(|kept| &mut kept.id).collect(),
+            Self::Copied(all) | Self::Moved(all) => all.iter_mut().map(|pair| &mut pair.id).collect(),
         }
     }
 }
 
-pub(crate) struct Changer {
+/// Gives a file another path on the same drive, as `change::rename`.
+type Rename = fn(&Path, &Path, Option<Id>) -> Result<Id, Refused>;
+
+pub(crate) struct Changer<'a> {
     /// Puts files into the bin.
     bin: fn(&[PathBuf]) -> Vec<Fate>,
+    rename: Rename,
+    /// Hears how much of a copy is done, in hundredths.
+    step: &'a dyn Fn(u32),
+    /// Whether copies are to stop.
+    stopped: &'a dyn Fn() -> bool,
     /// The last is the last one done, or undone.
     undo: Vec<Done>,
     redo: Vec<Done>,
@@ -120,9 +185,14 @@ struct Problem {
     passing: bool,
 }
 
-impl Changer {
-    pub(crate) fn new(bin: fn(&[PathBuf]) -> Vec<Fate>) -> Self {
-        Self { bin, undo: Vec::new(), redo: Vec::new() }
+impl<'a> Changer<'a> {
+    pub(crate) fn new(
+        bin: fn(&[PathBuf]) -> Vec<Fate>,
+        rename: Rename,
+        step: &'a dyn Fn(u32),
+        stopped: &'a dyn Fn() -> bool,
+    ) -> Self {
+        Self { bin, rename, step, stopped, undo: Vec::new(), redo: Vec::new() }
     }
 
     /// Does `job`. `let_go` has the window stop watching what is below a folder, and says whether it did.
@@ -143,6 +213,8 @@ impl Changer {
                 self.redo.clear();
                 Ok(erase_all(paths))
             }
+            Job::Copy { paths, into } => Ok(self.bring_all(paths, into, false, let_go)),
+            Job::Move { paths, into, .. } => Ok(self.bring_all(paths, into, true, let_go)),
             Job::Undo => self.undo(let_go),
             Job::Redo => self.redo(let_go),
         };
@@ -239,6 +311,187 @@ impl Changer {
         Ok(Told::Restored { back, problem: several(count, problems, "brought back whole") })
     }
 
+    fn bring_all(&mut self, paths: &[PathBuf], into: &Path, moves: bool, let_go: &dyn Fn(&Path) -> bool) -> Told {
+        if fs::metadata(exact(into)).is_err() {
+            let problem = Some(format!("The folder {} is gone, or cannot be reached", shown(into)));
+            return Told::Brought { files: Vec::new(), problem };
+        }
+        let to = |path: &PathBuf| (path.clone(), into.join(path.file_name().unwrap_or_default()), None);
+        let passed = self.bring(paths.iter().map(to).collect(), moves, !moves, let_go);
+        // Something can only be copied of what was to be moved when the original would not go.
+        if !passed.copied.is_empty() {
+            self.did(Done::Copied(passed.copied));
+        }
+        if !passed.moved.is_empty() {
+            self.did(Done::Moved(passed.moved));
+        }
+        let words = passed.problems.into_iter().map(|(_, problem)| problem.words).collect();
+        Told::Brought {
+            files: passed.files,
+            problem: several(paths.len(), words, if moves { "moved" } else { "copied" }).or(passed.remark),
+        }
+    }
+
+    /// Copies or moves files, to the next free name when `free`. On the same drive they only get another path; to another
+    /// one they are copied, and the original goes when that is whole.
+    fn bring(&mut self, wanted: Vec<Wanted>, moves: bool, free: bool, let_go: &dyn Fn(&Path) -> bool) -> Passed {
+        let mut out = Passed::default();
+        let mut plans = Vec::new();
+        for (i, (from, to, expected)) in wanted.into_iter().enumerate() {
+            let id = change::id(&from).ok();
+            if expected.is_some() && id != expected {
+                out.problems.push((i, problem(&from, None, Refused::Another)));
+                continue;
+            }
+            if let Some(words) = nowhere(&from, &to, moves) {
+                out.problems.push((i, Problem { words, passing: false }));
+                continue;
+            }
+            if moves {
+                let refused = match self.shift(&from, &to, expected, let_go) {
+                    Ok(new) => {
+                        if let Some(old) = id {
+                            self.became(old, new);
+                        }
+                        // It keeps its own permissions, and has those of its new folder beside them.
+                        let alike = from.parent().zip(to.parent()).is_some_and(|(a, b)| access::same(a, b));
+                        if !alike && access::inherit(&to).is_err() {
+                            let words = format!("{} still has the permissions of its old folder", shown(&to));
+                            out.remark = Some(words);
+                        }
+                        out.passed(from, to, new, true);
+                        continue;
+                    }
+                    Err(refused) => refused,
+                };
+                let far =
+                    matches!(&refused, Refused::Windows(error) if error.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE));
+                if !far {
+                    out.problems.push((i, problem(&from, Some(&to), refused)));
+                    continue;
+                }
+            }
+            match Plan::new(&from, self.stopped) {
+                Ok(plan) => plans.push((i, from, to, id, plan)),
+                Err(trouble) => out.problems.push((i, copy_problem(&from, &to, trouble))),
+            }
+        }
+        let mut meter = Meter::new(plans.iter().map(|(.., plan)| plan.cost()).sum(), self.step, self.stopped);
+        for (i, from, to, id, plan) in plans {
+            let (to, new) = match plan.run(&to, free, moves, &mut meter) {
+                Ok(done) => done,
+                Err(trouble) => {
+                    out.problems.push((i, copy_problem(&from, &to, trouble)));
+                    continue;
+                }
+            };
+            let gone = if !moves {
+                false
+            } else if !plan.still(self.stopped) {
+                let words = format!("{} was changed meanwhile: there is a copy, and the original stays", shown(&from));
+                out.problems.push((i, Problem { words, passing: false }));
+                false
+            } else if let Err(error) = erase(&from) {
+                let why = problem(&from, None, error.into()).words;
+                let words = format!("{} is copied whole, but the original could not be deleted. {why}", shown(&from));
+                out.problems.push((i, Problem { words, passing: false }));
+                false
+            } else {
+                true
+            };
+            if let Some(old) = id.filter(|_| gone) {
+                self.became(old, new);
+            }
+            out.passed(from, to, new, gone);
+        }
+        out
+    }
+
+    /// Gives a file another path on its drive. A folder that this program watches something in is let go of first.
+    fn shift(
+        &self,
+        from: &Path,
+        to: &Path,
+        expected: Option<Id>,
+        let_go: &dyn Fn(&Path) -> bool,
+    ) -> Result<Id, Refused> {
+        let mut done = (self.rename)(from, to, expected);
+        if denied(&done) && entry(from).is_ok_and(|entry| entry.folder) && let_go(from) {
+            // Windows refuses while a folder below is watched, and the watch takes a moment to end.
+            let start = Instant::now();
+            while denied(&done) && start.elapsed() < HELD {
+                std::thread::sleep(Duration::from_millis(10));
+                done = (self.rename)(from, to, expected);
+            }
+        }
+        done
+    }
+
+    /// Moves files back to where they were (`back`), or there again.
+    fn move_again(&mut self, all: Vec<Pair>, back: bool, let_go: &dyn Fn(&Path) -> bool) -> Told {
+        let wanted = all.iter().map(|pair| {
+            let (from, to) = (pair.from.clone(), pair.to.clone());
+            if back { (to, from, Some(pair.id)) } else { (from, to, Some(pair.id)) }
+        });
+        let passed = self.bring(wanted.collect(), true, false, let_go);
+        let turned = |pair: Pair| if back { Pair { from: pair.to, to: pair.from, ..pair } } else { pair };
+        let moved: Vec<Pair> = passed.moved.into_iter().map(turned).collect();
+        // What can never be moved must not stand in the way of what was done before it.
+        let passing = passed.problems.iter().filter(|(_, problem)| problem.passing);
+        let left: Vec<Pair> = passing.map(|(i, _)| all[*i].clone()).collect();
+        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
+        if !left.is_empty() {
+            from.push(Done::Moved(left));
+        }
+        if !moved.is_empty() {
+            to.push(Done::Moved(moved));
+        }
+        if !passed.copied.is_empty() {
+            self.undo.push(Done::Copied(passed.copied));
+        }
+        let words = passed.problems.into_iter().map(|(_, problem)| problem.words).collect();
+        Told::Brought { files: passed.files, problem: several(all.len(), words, "moved").or(passed.remark) }
+    }
+
+    /// Takes copies away again: into the bin, since something may have been done with them since.
+    fn uncopy(&mut self, all: Vec<Pair>, let_go: &dyn Fn(&Path) -> bool) -> Told {
+        let (told, _) = self.recycle(all.iter().map(|pair| (pair.to.clone(), Some(pair.id))).collect(), let_go);
+        if let Told::Deleted { gone, no_bin, .. } = &told {
+            let (away, left): (Vec<_>, Vec<_>) = all.into_iter().partition(|pair| gone.contains(&pair.to));
+            // Those that no bin takes are asked about, and those that are others by now stay.
+            let same = |pair: &Pair| !no_bin.contains(&pair.to) && change::id(&pair.to).ok() == Some(pair.id);
+            let left: Vec<Pair> = left.into_iter().filter(same).collect();
+            if !left.is_empty() {
+                self.undo.push(Done::Copied(left));
+            }
+            if !away.is_empty() {
+                self.redo.push(Done::Copied(away));
+            }
+        }
+        told
+    }
+
+    fn copy_again(&mut self, all: Vec<Pair>, let_go: &dyn Fn(&Path) -> bool) -> Told {
+        let wanted = all.iter().map(|pair| (pair.from.clone(), pair.to.clone(), None)).collect();
+        let passed = self.bring(wanted, false, false, let_go);
+        for pair in &passed.copied {
+            // Steps after it may be about the copy that was taken away.
+            if let Some(old) = all.iter().find(|old| old.to == pair.to) {
+                self.became(old.id, pair.id);
+            }
+        }
+        let passing = passed.problems.iter().filter(|(_, problem)| problem.passing);
+        let left: Vec<Pair> = passing.map(|(i, _)| all[*i].clone()).collect();
+        if !left.is_empty() {
+            self.redo.push(Done::Copied(left));
+        }
+        if !passed.copied.is_empty() {
+            self.undo.push(Done::Copied(passed.copied));
+        }
+        let words = passed.problems.into_iter().map(|(_, problem)| problem.words).collect();
+        Told::Brought { files: passed.files, problem: several(all.len(), words, "copied") }
+    }
+
     fn did(&mut self, done: Done) {
         self.redo.clear();
         if self.undo.len() == MOST {
@@ -273,7 +526,7 @@ impl Changer {
 
     fn name(&mut self, from: &Path, to: &Path, let_go: &dyn Fn(&Path) -> bool) -> Result<Told, Problem> {
         let before = change::id(from);
-        let (told, id) = rename(from, to, None, let_go)?;
+        let (told, id) = self.renamed(from, to, None, let_go)?;
         if let Ok(before) = before {
             self.became(before, id);
         }
@@ -281,11 +534,26 @@ impl Changer {
         Ok(told)
     }
 
+    fn renamed(
+        &self,
+        from: &Path,
+        to: &Path,
+        expected: Option<Id>,
+        let_go: &dyn Fn(&Path) -> bool,
+    ) -> Result<(Told, Id), Problem> {
+        let done = self.shift(from, to, expected, let_go);
+        let id = done.map_err(|refused| problem(from, Some(to), refused))?;
+        let entry = entry(to).map_err(|error| problem(to, None, error.into()))?;
+        Ok((Told::Renamed { from: from.into(), to: to.into(), entry }, id))
+    }
+
     fn undo(&mut self, let_go: &dyn Fn(&Path) -> bool) -> Result<Told, Problem> {
         let nothing = || Problem { words: "There is nothing to undo".into(), passing: false };
         let done = self.undo.pop().ok_or_else(nothing)?;
         let (before, undone) = match &done {
             Done::Binned(all) => return self.bring_back(all.clone()),
+            Done::Copied(all) => return Ok(self.uncopy(all.clone(), let_go)),
+            Done::Moved(all) => return Ok(self.move_again(all.clone(), true, let_go)),
             Done::Made { path, folder, id } => {
                 let undone = change::remove_empty(path, *id, *folder)
                     .map(|()| (Told::Removed(path.clone()), *id, done.clone()))
@@ -293,7 +561,8 @@ impl Changer {
                 (*id, undone)
             }
             Done::Renamed { from, to, id } => {
-                let undone = rename(to, from, Some(*id), let_go)
+                let undone = self
+                    .renamed(to, from, Some(*id), let_go)
                     .map(|(told, id)| (told, id, Done::Renamed { from: from.clone(), to: to.clone(), id }));
                 (*id, undone)
             }
@@ -324,6 +593,8 @@ impl Changer {
                 self.undo.extend(done);
                 return Ok(told);
             }
+            Done::Copied(all) => return Ok(self.copy_again(all.clone(), let_go)),
+            Done::Moved(all) => return Ok(self.move_again(all.clone(), false, let_go)),
             Done::Made { path, folder, id } => {
                 let again = make(path, *folder)
                     .and_then(|()| Ok((entry(path)?, change::id(path)?)))
@@ -335,7 +606,8 @@ impl Changer {
                 (*id, again)
             }
             Done::Renamed { from, to, id } => {
-                let again = rename(from, to, Some(*id), let_go)
+                let again = self
+                    .renamed(from, to, Some(*id), let_go)
                     .map(|(told, id)| (told, id, Done::Renamed { from: from.clone(), to: to.clone(), id }));
                 (*id, again)
             }
@@ -356,20 +628,36 @@ impl Changer {
     }
 }
 
+impl Passed {
+    fn passed(&mut self, from: PathBuf, to: PathBuf, id: Id, gone: bool) {
+        if let Ok(entry) = entry(&to) {
+            self.files.push(Brought { from: gone.then(|| from.clone()), to: to.clone(), entry });
+        }
+        let list = if gone { &mut self.moved } else { &mut self.copied };
+        list.push(Pair { from, to, id });
+    }
+}
+
+/// Why it makes no sense to copy or move `from` to `to`.
+fn nowhere(from: &Path, to: &Path, moves: bool) -> Option<String> {
+    let real = |path: &Path| fs::canonicalize(exact(path)).ok();
+    let into = to.parent().and_then(real)?;
+    // One that is gone is told so later.
+    let data = fs::symlink_metadata(exact(from)).ok()?;
+    if moves && from.parent().and_then(real).as_ref() == Some(&into) {
+        return Some(format!("{} is in this folder already", shown(from)));
+    }
+    let inside = data.is_dir() && !data.is_symlink() && into.starts_with(real(from)?);
+    inside.then(|| format!("{} cannot go into itself", shown(from)))
+}
+
 /// Deletes files for good, folders with all that is in them. Links go, not what they point to.
 fn erase_all(paths: &[PathBuf]) -> Told {
     let (mut gone, mut problems) = (Vec::new(), Vec::new());
     for path in paths {
-        let exact = exact(path);
-        let data = fs::symlink_metadata(&exact);
-        let done = data.and_then(|data| match data.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
-            true if data.is_symlink() => fs::remove_dir(&exact),
-            true => fs::remove_dir_all(&exact),
-            false => fs::remove_file(&exact),
-        });
-        match done {
+        match erase(path) {
             Ok(()) => gone.push(path.clone()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !fs::exists(&exact).unwrap_or(true) => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound && !fs::exists(exact(path)).unwrap_or(true) => {
                 gone.push(path.clone());
             }
             Err(error) => {
@@ -393,21 +681,6 @@ fn several(count: usize, problems: Vec<String>, done: &str) -> Option<String> {
 /// Makes a new, empty one. Never over one that is there.
 fn make(path: &Path, folder: bool) -> io::Result<()> {
     if folder { fs::create_dir(exact(path)) } else { File::create_new(exact(path)).map(drop) }
-}
-
-fn rename(from: &Path, to: &Path, expected: Option<Id>, let_go: &dyn Fn(&Path) -> bool) -> Result<(Told, Id), Problem> {
-    let mut done = change::rename(from, to, expected);
-    if denied(&done) && entry(from).is_ok_and(|entry| entry.folder) && let_go(from) {
-        // Windows refuses while a folder below is watched, and the watch takes a moment to end.
-        let start = Instant::now();
-        while denied(&done) && start.elapsed() < HELD {
-            std::thread::sleep(Duration::from_millis(10));
-            done = change::rename(from, to, expected);
-        }
-    }
-    let id = done.map_err(|refused| problem(from, Some(to), refused))?;
-    let entry = entry(to).map_err(|error| problem(to, None, error.into()))?;
-    Ok((Told::Renamed { from: from.into(), to: to.into(), entry }, id))
 }
 
 fn denied(done: &Result<Id, Refused>) -> bool {
@@ -440,6 +713,31 @@ fn from_bin_problem(path: &Path, refused: Refused) -> Problem {
         }
         refused => problem(path, Some(path), refused),
     }
+}
+
+/// Why `from` could not be copied to `to`, for people.
+fn copy_problem(from: &Path, to: &Path, trouble: Trouble) -> Problem {
+    let Trouble { path, error } = trouble;
+    let name = shown(&path);
+    let into = to.parent().unwrap_or(to);
+    let (words, passing) = match (error.kind(), error.raw_os_error()) {
+        (io::ErrorKind::Interrupted, _) | (_, Some(ERROR_REQUEST_ABORTED)) => {
+            (format!("{} was stopped on its way", shown(from)), true)
+        }
+        (io::ErrorKind::NotFound, _) if fs::metadata(exact(into)).is_err() => {
+            (format!("the folder {} is gone", shown(into)), true)
+        }
+        (io::ErrorKind::UnexpectedEof, _) => (format!("{name} was changed while it was copied"), true),
+        (_, Some(ERROR_FILE_TOO_LARGE)) => (format!("{name} is too large for this drive"), false),
+        (_, Some(ERROR_PRIVILEGE_NOT_HELD)) => {
+            (format!("{name} is a link that Windows lets only administrators make"), false)
+        }
+        (io::ErrorKind::PermissionDenied, Some(ERROR_ACCESS_DENIED)) => {
+            (format!("Windows does not let you read {name}, or write into {}", shown(into)), true)
+        }
+        _ => return problem(&path, Some(to), error.into()),
+    };
+    Problem { words, passing }
 }
 
 /// Why `path` could not be changed, or get the name of `to`, for people.
@@ -494,11 +792,15 @@ mod tests {
         }
 
         fn names(&self) -> String {
-            let found = fs::read_dir(&self.0).unwrap().map(|found| found.unwrap().file_name().into_string().unwrap());
-            let mut names: Vec<_> = found.collect();
-            names.sort();
-            names.join(", ")
+            names(&self.0)
         }
+    }
+
+    fn names(folder: &Path) -> String {
+        let found = fs::read_dir(folder).unwrap().map(|found| found.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = found.collect();
+        names.sort();
+        names.join(", ")
     }
 
     impl Drop for Folder {
@@ -512,8 +814,145 @@ mod tests {
     }
 
     /// With the bin of this process, since a test is no helper.
-    fn changer() -> Changer {
-        Changer::new(|paths| bin::Bin::start().take(paths))
+    fn changer() -> Changer<'static> {
+        Changer::new(|paths| bin::Bin::start().take(paths), change::rename, &|_| {}, &|| false)
+    }
+
+    /// Takes files into the bin and out of there for good, for tests that bring none back: nothing is to be left there.
+    fn gone(paths: &[PathBuf]) -> Vec<Fate> {
+        let fates = bin::Bin::start().take(paths);
+        for fate in &fates {
+            let Fate::Binned(kept) = fate else { continue };
+            erase(kept).unwrap();
+            erase(&kept.with_file_name(shown(kept).replacen("$R", "$I", 1))).unwrap();
+        }
+        fates
+    }
+
+    /// The same where everything is on another drive.
+    fn far() -> Changer<'static> {
+        Changer { rename: |_, _, _| Err(io::Error::from_raw_os_error(ERROR_NOT_SAME_DEVICE).into()), ..changer() }
+    }
+
+    fn brought(told: Told) -> (Vec<(bool, String)>, Option<String>) {
+        match told {
+            Told::Brought { files, problem } => {
+                (files.into_iter().map(|file| (file.from.is_some(), shown(&file.to))).collect(), problem)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn copies_get_a_free_name_and_go_into_the_bin_when_undone() {
+        let folder = Folder::new("copies");
+        let mut all = Changer { bin: gone, ..changer() };
+        let mut run = |job: Job| all.run(job, &never);
+        fs::create_dir_all(folder.at("dir").join("in")).unwrap();
+        fs::write(folder.at("dir").join("x"), "x").unwrap();
+        fs::write(folder.at("a.txt"), "a").unwrap();
+        let paths = vec![folder.at("a.txt"), folder.at("dir")];
+        let copy = Job::Copy { paths: paths.clone(), into: folder.0.clone() };
+        let (files, problem) = brought(run(copy.clone()));
+        assert_eq!((files, problem), (vec![(false, "a (2).txt".into()), (false, "dir (2)".into())], None));
+        run(Job::Rename { from: folder.at("a (2).txt"), to: folder.at("b") });
+        run(Job::Undo);
+        fs::write(folder.at("a (2).txt"), "worked on since").unwrap();
+        assert_eq!(deleted(run(Job::Undo)), (2, 0, None));
+        assert_eq!(folder.names(), "a.txt, dir");
+        let (files, problem) = brought(run(Job::Redo));
+        assert_eq!((files.len(), problem), (2, None));
+        assert!(matches!(run(Job::Redo), Told::Renamed { .. }), "the next step is about the new copy");
+        assert_eq!(folder.names(), "a.txt, b, dir, dir (2)");
+        let into = Job::Copy { paths: vec![folder.at("dir"), folder.at("gone")], into: folder.at("dir").join("in") };
+        let (files, problem) = brought(run(into));
+        assert!(files.is_empty());
+        assert_eq!(problem.as_deref(), Some("2 of 2 are not copied. dir cannot go into itself"));
+        let (_, problem) = brought(run(Job::Copy { paths, into: folder.at("never") }));
+        assert_eq!(problem.as_deref(), Some("The folder never is gone, or cannot be reached"));
+    }
+
+    #[test]
+    fn what_is_moved_is_whole_at_one_end_and_comes_back() {
+        for (kind, mut all) in [("near", changer()), ("far", far())] {
+            let folder = Folder::new(kind);
+            let mut run = |job: Job| all.run(job, &never);
+            fs::create_dir(folder.at("to")).unwrap();
+            fs::create_dir(folder.at("dir")).unwrap();
+            for (name, content) in [("dot.", "dot"), ("dot", "another")] {
+                fs::write(exact(&folder.at("dir").join(name)), content).unwrap();
+            }
+            fs::write(folder.at("a"), "mine").unwrap();
+            fs::write(folder.at("to").join("a"), "theirs").unwrap();
+            let paths = vec![folder.at("a"), folder.at("dir")];
+            let there = Job::Move { paths: paths.clone(), into: folder.at("to"), cut: None };
+            let (files, problem) = brought(run(there));
+            assert_eq!(files, [(true, "dir".into())], "{kind}");
+            assert_eq!(problem.as_deref(), Some("1 of 2 are not moved. a is here already"));
+            assert_eq!((folder.names(), names(&folder.at("to"))), ("a, to".into(), "a, dir".into()));
+            let dot = |at: &Path| fs::read_to_string(exact(&at.join("dir").join("dot."))).unwrap();
+            assert_eq!(dot(&folder.at("to")), "dot");
+            assert_eq!(fs::read(folder.at("to").join("a")).unwrap(), b"theirs");
+            for _ in 0..2 {
+                assert_eq!(brought(run(Job::Undo)), (vec![(true, "dir".into())], None), "{kind}");
+                assert_eq!((folder.names(), dot(&folder.0)), ("a, dir, to".into(), "dot".into()));
+                assert_eq!(brought(run(Job::Redo)), (vec![(true, "dir".into())], None), "{kind}");
+            }
+            // Its old name is taken for a while.
+            fs::write(folder.at("dir"), "").unwrap();
+            let (files, problem) = brought(run(Job::Undo));
+            assert_eq!((files.len(), problem.as_deref()), (0, Some("dir is here already")), "{kind}");
+            fs::remove_file(folder.at("dir")).unwrap();
+            assert_eq!(brought(run(Job::Undo)).0.len(), 1);
+            let (_, problem) =
+                brought(run(Job::Move { paths: vec![folder.at("gone")], into: folder.0.clone(), cut: None }));
+            assert_eq!(problem.as_deref(), Some("gone is gone"), "{kind}");
+            for (to, words) in [("dir", "dir cannot go into itself"), ("", "dir is in this folder already")] {
+                let into = if to.is_empty() { folder.0.clone() } else { folder.at(to) };
+                let (_, problem) = brought(run(Job::Move { paths: vec![folder.at("dir")], into, cut: None }));
+                assert_eq!(problem.as_deref(), Some(words), "{kind}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_original_that_will_not_go_stays_beside_its_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = Folder::new("stays");
+        fs::create_dir(folder.at("to")).unwrap();
+        fs::write(folder.at("a"), "a").unwrap();
+        // It may be read, but not deleted.
+        let open = fs::OpenOptions::new().read(true).share_mode(1).open(folder.at("a")).unwrap();
+        let mut all = Changer { bin: gone, ..far() };
+        let there = Job::Move { paths: vec![folder.at("a")], into: folder.at("to"), cut: None };
+        let (files, problem) = brought(all.run(there, &never));
+        assert_eq!(files, [(false, "a".into())]);
+        assert!(problem.is_some_and(|words| words.contains("could not be deleted")));
+        drop(open);
+        assert_eq!((folder.names(), names(&folder.at("to"))), ("a, to".into(), "a".into()));
+        assert_eq!(deleted(all.run(Job::Undo, &never)), (1, 0, None), "undoing takes the copy");
+        assert_eq!(folder.names(), "a, to");
+    }
+
+    #[test]
+    fn moved_files_take_the_permissions_of_their_new_folder() {
+        let folder = Folder::new("rights");
+        let icacls = |path: &Path, with: &[&str]| {
+            let out = std::process::Command::new("icacls").arg(path).args(with).output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        fs::create_dir(folder.at("to")).unwrap();
+        // Everybody may read what is in there.
+        icacls(&folder.at("to"), &["/grant", "*S-1-1-0:(OI)(CI)(R)"]);
+        fs::create_dir(folder.at("dir")).unwrap();
+        fs::write(folder.at("dir").join("in it"), "x").unwrap();
+        let before = icacls(&folder.at("dir").join("in it"), &[]);
+        let mut all = changer();
+        all.run(Job::Move { paths: vec![folder.at("dir")], into: folder.at("to"), cut: None }, &never);
+        assert!(icacls(&folder.at("to").join("dir").join("in it"), &[]).contains("(I)(R)"));
+        all.run(Job::Undo, &never);
+        assert_eq!(icacls(&folder.at("dir").join("in it"), &[]), before);
     }
 
     fn delete(paths: &[PathBuf], for_good: bool) -> Job {

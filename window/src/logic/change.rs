@@ -31,23 +31,40 @@ impl State {
     }
 
     pub(super) fn ask_for(&mut self, job: Job) {
-        self.tabs.doing = match &job {
+        self.tabs.doing.push(match &job {
             Job::Delete { .. } => "Deleting…",
+            Job::Copy { .. } => "Copying…",
+            Job::Move { .. } => "Moving…",
             Job::Undo => "Undoing…",
             _ => "Working…",
-        };
-        self.tabs.going += 1;
+        });
         self.tabs.jobs.push(job);
     }
 
     /// Jobs have been going on for a while: `doing` says so until they are done.
     pub fn say_doing(&mut self) {
-        self.tabs.late = self.tabs.going > 0;
+        self.tabs.late = !self.tabs.doing.is_empty();
     }
 
     /// What is going on, when that takes long enough to be said.
-    pub fn doing(&self) -> Option<&'static str> {
-        self.tabs.late.then_some(self.tabs.doing)
+    pub fn doing(&self) -> Option<String> {
+        let doing = self.tabs.doing.first().filter(|_| self.tabs.late)?;
+        Some(if self.tabs.step > 0 { format!("{doing} {}%", self.tabs.step) } else { doing.to_string() })
+    }
+
+    /// So many hundredths of the copy going on are done.
+    pub fn gone_on(&mut self, hundredths: u32) {
+        self.tabs.step = hundredths;
+    }
+
+    /// Whether the window can close now. While something is going on that takes long it says so, and closes when asked again.
+    pub fn may_close(&mut self) -> bool {
+        if !self.tabs.late || self.tabs.leaving {
+            return true;
+        }
+        self.tabs.leaving = true;
+        self.notice = Some("Files are still being changed. Close again to stop that".into());
+        false
     }
 
     /// Begins to type another name for the entry under the cursor, in place.
@@ -89,9 +106,17 @@ impl State {
 
     /// Something came of a job.
     pub fn told(&mut self, told: Told) -> Option<Ask> {
-        self.tabs.going = self.tabs.going.saturating_sub(1);
-        self.tabs.late &= self.tabs.going > 0;
+        if !self.tabs.doing.is_empty() {
+            self.tabs.doing.remove(0);
+        }
+        self.tabs.step = 0;
+        self.tabs.late &= !self.tabs.doing.is_empty();
+        self.tabs.leaving &= self.tabs.late;
         match told {
+            Told::Brought { files, problem } => {
+                self.notice = problem.or(self.notice.take());
+                self.brought(files)
+            }
             Told::Deleted { gone, no_bin, problem } => {
                 self.notice = problem.or(self.notice.take());
                 self.deleted(&gone, no_bin);
@@ -157,7 +182,7 @@ impl State {
 
     /// The folder `from` is called `to` now: whatever leads there goes with it, in all tabs. Whether a folder in sight is
     /// in it.
-    fn moved(&mut self, from: &Path, to: &Path) -> bool {
+    pub(super) fn moved(&mut self, from: &Path, to: &Path) -> bool {
         let now = |path: &Path| names::rebase(path, from, to);
         let seen = self.other().is_some_and(|other| now(other.here()).is_some()) || now(self.here()).is_some();
         self.views.rebase(&now);

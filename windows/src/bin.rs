@@ -4,26 +4,11 @@
 //! call `Bin`. Bringing back is a rename, and runs none.
 
 use std::cell::RefCell;
-use std::fs::OpenOptions;
-use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
-use windows::Win32::Foundation::{
-    E_ABORT, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, HANDLE, HLOCAL, LocalFree, WIN32_ERROR,
-};
-use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo};
-use windows::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
-    UNPROTECTED_DACL_SECURITY_INFORMATION,
-};
-use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    READ_CONTROL, WRITE_DAC,
-};
+use windows::Win32::Foundation::{E_ABORT, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode};
 use windows::Win32::UI::Shell::{
@@ -34,6 +19,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR, Ref, Result, implement};
 
+use crate::access;
 use crate::change::{self, Id, Refused, exact};
 use crate::com::Com;
 
@@ -260,45 +246,6 @@ fn note(kept: &Path) -> Option<PathBuf> {
     Some(kept.with_file_name(format!("$I{}", name.strip_prefix("$R")?)))
 }
 
-/// Has the file or folder at `path` take the permissions of its folder again, with all that is in it. Those it has of its
-/// own stay.
-///
-/// On its way into the bin the shell gives it the bin's: only its user could open it afterwards.
-fn inherit(path: &Path) -> io::Result<()> {
-    let file = OpenOptions::new()
-        .access_mode((READ_CONTROL | WRITE_DAC).0)
-        .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
-        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
-        .open(exact(path))?;
-    let handle = HANDLE(file.as_raw_handle());
-    let (mut list, mut all) = (std::ptr::null_mut(), PSECURITY_DESCRIPTOR::default());
-    let done = |code: WIN32_ERROR| if code.is_ok() { Ok(()) } else { Err(io::Error::from_raw_os_error(code.0 as i32)) };
-    done(unsafe {
-        GetSecurityInfo(
-            handle,
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(&mut list),
-            None,
-            Some(&mut all),
-        )
-    })?;
-    let (mut control, mut revision) = (0, 0);
-    // SAFETY (all): `list` points into `all`, which is ours until it is freed at the end.
-    let known = unsafe { GetSecurityDescriptorControl(all, &mut control, &mut revision) };
-    let result = if known.is_ok() && control & SE_DACL_PROTECTED.0 == 0 {
-        let what = DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION;
-        done(unsafe { SetSecurityInfo(handle, SE_FILE_OBJECT, what, None, None, Some(list), None) })
-    } else {
-        // The user has it take none from its folder, and the shell leaves such alone.
-        Ok(())
-    };
-    unsafe { LocalFree(Some(HLOCAL(all.0))) };
-    result
-}
-
 /// Brings what the bin has at `kept` back to `to`, when it is the one `expected`. Fails with `AlreadyExists` when there is
 /// something with that name again. Also gives whether it has its permissions again.
 pub fn restore(kept: &Path, to: &Path, expected: Id) -> std::result::Result<(Id, bool), Refused> {
@@ -311,13 +258,16 @@ pub fn restore(kept: &Path, to: &Path, expected: Id) -> std::result::Result<(Id,
         let bin = HSTRING::from(bin);
         unsafe { SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, Some(bin.as_ptr().cast()), None) };
     }
-    Ok((id, inherit(to).is_ok()))
+    // On its way into the bin the shell gave it the bin's permissions: only its user could open it.
+    Ok((id, access::inherit(to).is_ok()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::fs::{self, OpenOptions};
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
 
     struct Folder(PathBuf);
 
