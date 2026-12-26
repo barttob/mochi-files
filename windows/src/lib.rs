@@ -22,7 +22,10 @@ pub mod open;
 pub mod place;
 pub mod preview;
 pub mod reader;
+pub mod registry;
+pub mod stand_in;
 pub mod strip;
 pub mod watch;
+pub mod win_e;
 
 pub use windows::core::{Error, Result};

@@ -72,12 +72,14 @@ pub enum Action {
     NewWindow,
     Jobs,
     Update,
+    /// This program opens folders, and not Explorer.
+    Instead,
     /// The whole list, from the short menu.
     All,
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 47] = [
+const ALL: [Action; 48] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -125,6 +127,7 @@ const ALL: [Action; 47] = [
     Action::NewWindow,
     Action::Jobs,
     Action::Update,
+    Action::Instead,
 ];
 
 /// The short menu, when something is chosen and when nothing is.
@@ -207,6 +210,7 @@ impl Action {
             Self::NewWindow => "new_window",
             Self::Jobs => "jobs",
             Self::Update => "update",
+            Self::Instead => "instead_of_explorer",
             Self::All => "actions",
         }
     }
@@ -265,6 +269,7 @@ impl Action {
             Self::NameTab => "rename",
             Self::NewWindow => "open",
             Self::Update => "upgrade release online",
+            Self::Instead => "default file manager explorer replace win+e windows",
             Self::Jobs => "copying moving progress pause stop",
             _ => "",
         }
@@ -338,6 +343,7 @@ impl State {
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
             Action::Update => self.tabs.updates,
+            Action::Instead => self.tabs.instead.is_some(),
             Action::Pocket => self.tabs.shell && any,
             Action::Pin => self.tabs.shell && self.to_pin().is_some(),
             Action::Keep => !any || folder(),
@@ -415,6 +421,8 @@ impl State {
             Action::NewWindow => "New window on this folder",
             Action::Jobs => "Show what is going on",
             Action::Update => "Look for a newer version",
+            Action::Instead if self.tabs.instead == Some(true) => "Open folders as before, not with Mochi Files",
+            Action::Instead => "Open folders with Mochi Files, not Explorer",
             Action::All => "Everything else",
         }
         .into()
@@ -594,6 +602,7 @@ impl State {
                 None
             }
             (None, Action::Update) => Some(Ask::LookForUpdate),
+            (None, Action::Instead) => Some(Ask::Instead(self.tabs.instead != Some(true))),
             (None, Action::Pocket) => Some(Ask::Pocket(self.chosen_paths())),
             (None, Action::Pin) => self.to_pin().map(Ask::Pin),
             (None, _) => {
@@ -886,6 +895,19 @@ mod tests {
         s.key(vk::ENTER, NONE);
         assert_eq!(s.jobs().len(), 1);
         assert_eq!(s.key(u16::from(b'O'), CTRL), Some(Ask::Open(at("c.txt"))));
+    }
+
+    #[test]
+    fn opening_folders_for_explorer_is_offered_where_it_can_be_had_and_taken_back() {
+        let mut s = state();
+        assert!(!s.can(Action::Instead));
+        for (now, words) in [(false, "with Mochi Files, not Explorer"), (true, "as before")] {
+            s.tabs.instead = Some(now);
+            s.key(vk::K, CTRL);
+            write(&mut s, "open folders");
+            assert!(s.action_words(s.action_on().unwrap()).contains(words));
+            assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Instead(!now)));
+        }
     }
 
     #[test]

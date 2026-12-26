@@ -5,9 +5,10 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use files_windows::open;
+use files_windows::{open, stand_in};
 use mochi_windows::pipe::{self, PipeServer};
 use mochi_windows::toplevel::{self, WindowId};
 use mochi_windows::window::Waker;
@@ -19,11 +20,25 @@ const TRIES: u32 = 20;
 const PAUSE: Duration = Duration::from_millis(50);
 
 const OPEN: &str = "open ";
+const SHOW: &str = "show ";
 const FRONT: &str = "front";
 const TAKEN: &str = "taken";
 
-/// A folder handed over, or none to only bring the window to the front. The sender hears that it was taken.
-struct Handed(Option<PathBuf>, Sender<()>);
+/// How long another program may take to say which file it means in a folder that Windows has opened for it.
+const MEANT: Duration = Duration::from_secs(5);
+
+/// What the window is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wish {
+    /// Only to come to the front.
+    Front,
+    Folder(PathBuf),
+    /// The folder of this file, with that chosen.
+    File(PathBuf),
+}
+
+/// The sender hears that it was taken.
+struct Handed(Wish, Sender<()>);
 
 /// The first window's end of the pipe. Dropping it lets the next one be the first.
 pub struct Post {
@@ -76,6 +91,22 @@ pub fn begin(name: &str, folder: Option<&Path>) -> Start {
     Start::Beside
 }
 
+/// Waits, on a thread of its own, whether a program means a file in `folder`, and tells the window that answers at `name`.
+pub fn listen(name: String, folder: PathBuf) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let Some(file) = stand_in::file_meant(&folder, MEANT) else { return };
+        if let Some(file) = folder.join(file).to_str() {
+            // The window may be starting just now.
+            for _ in 0..TRIES {
+                if pipe::send_to(&name, &format!("{SHOW}{file}"), PATIENCE).is_ok_and(|reply| reply == TAKEN) {
+                    return;
+                }
+                std::thread::sleep(PAUSE);
+            }
+        }
+    })
+}
+
 impl Post {
     fn start(name: &str) -> mochi_windows::Result<Self> {
         let (tx, handed) = channel();
@@ -91,25 +122,28 @@ impl Post {
         waker.wake();
     }
 
-    /// The folders handed over since the last call; None for a start without one.
-    pub fn handed(&self) -> impl Iterator<Item = Option<PathBuf>> + '_ {
-        self.handed.try_iter().map(|Handed(folder, taken)| {
+    /// What was handed over since the last call.
+    pub fn handed(&self) -> impl Iterator<Item = Wish> + '_ {
+        self.handed.try_iter().map(|Handed(wish, taken)| {
             // The other end may have given up by now.
             let _ = taken.send(());
-            folder
+            wish
         })
     }
 }
 
 /// Passes on what the pipe says, on the pipe's thread. None when nobody took it.
 fn take(line: &str, tx: &Sender<Handed>, window: &OnceLock<(Waker, WindowId)>) -> Option<&'static str> {
-    let folder = match line.strip_prefix(OPEN) {
-        Some(folder) => Some(PathBuf::from(folder)).filter(|folder| folder.is_absolute()).map(Some)?,
-        None if line == FRONT => None,
-        None => return None,
+    let path = |path: &str| Some(PathBuf::from(path)).filter(|path| path.is_absolute());
+    let wish = if line == FRONT {
+        Wish::Front
+    } else if let Some(folder) = line.strip_prefix(OPEN) {
+        Wish::Folder(path(folder)?)
+    } else {
+        Wish::File(path(line.strip_prefix(SHOW)?)?)
     };
     let (taken, answer) = channel();
-    tx.send(Handed(folder, taken)).ok()?;
+    tx.send(Handed(wish, taken)).ok()?;
     if let Some((waker, _)) = window.get() {
         waker.wake();
     }
@@ -138,7 +172,7 @@ mod tests {
         for folder in [Some(r"D:\Ordner mit ä und 🍡"), None] {
             let begun = other(folder);
             let handed = post.handed.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(handed.0, folder.map(PathBuf::from));
+            assert_eq!(handed.0, folder.map_or(Wish::Front, |folder| Wish::Folder(folder.into())));
             handed.1.send(()).unwrap();
             assert!(matches!(begun.join().unwrap(), Start::Handed));
         }
@@ -152,7 +186,7 @@ mod tests {
     #[test]
     fn only_whole_paths_are_taken() {
         let (tx, handed) = channel();
-        for line in [r"open folder", "open ", "close", ""] {
+        for line in ["open folder", "open ", "show a.txt", "close", ""] {
             assert_eq!(take(line, &tx, &OnceLock::new()), None, "{line}");
         }
         assert_eq!(handed.try_iter().count(), 0);

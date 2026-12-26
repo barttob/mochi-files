@@ -14,6 +14,7 @@ Usage:
       --exit-after-ms <n>                  close again, for measuring
   mochi-files render                       draw the window's looks as PNG files, with sample data
       --light  --scale <percent>  --out <folder>
+  mochi-files instead-of-explorer on|off   open folders with the installed Mochi Files, or as before
   mochi-files install                      install it for you, or this version in place of another
   mochi-files uninstall                    remove it
   mochi-files help";
@@ -26,10 +27,14 @@ pub enum Role {
         exit_after_ms: Option<u32>,
         new_window: bool,
         alone: bool,
+        /// Windows has started it for a folder in place of Explorer, and may still say which file in it is meant.
+        instead: bool,
     },
     Render(Render),
     /// The window that installs or removes this program.
     Setup(Kind),
+    /// Whether folders are to be opened with this program.
+    Instead(bool),
     /// For whoever makes releases: make the key, and sign this file. Not in `USAGE`.
     Keygen,
     Sign(PathBuf),
@@ -69,12 +74,14 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> R
     let first = arguments.peek().and_then(|first| first.to_str()).map(str::to_string);
     match first.as_deref() {
         None if is_setup && is_empty => return Ok(Role::Setup(Kind::Install)),
-        Some(word @ ("install" | "uninstall" | "release")) => {
+        Some(word @ ("install" | "uninstall" | "release" | "instead-of-explorer")) => {
             let words: Vec<OsString> = arguments.by_ref().skip(1).collect();
             let known = match (word, words.iter().map(|word| word.to_str()).collect::<Vec<_>>().as_slice()) {
                 ("install", []) => Role::Setup(Kind::Install),
                 ("install", [Some("--update")]) => Role::Setup(Kind::Update),
                 ("uninstall", []) => Role::Setup(Kind::Uninstall),
+                ("instead-of-explorer", [Some("on")]) => Role::Instead(true),
+                ("instead-of-explorer", [Some("off")]) => Role::Instead(false),
                 ("release", [Some("keygen")]) => Role::Keygen,
                 ("release", [Some("sign"), _]) => Role::Sign((&words[1]).into()),
                 _ => return Err(format!("{word} does not know that")),
@@ -114,7 +121,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> R
         _ => {}
     }
     let (mut folder, mut config, mut exit_after_ms) = (None, None, None);
-    let (mut new_window, mut alone) = (false, false);
+    let (mut new_window, mut alone, mut instead) = (false, false, false);
     while let Some(argument) = arguments.next() {
         let shown = argument.to_string_lossy().into_owned();
         let mut value = || arguments.next().ok_or(format!("{shown} needs a value"));
@@ -122,16 +129,25 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> R
             "--config" => config = Some(value()?.into()),
             "--new-window" => new_window = true,
             "--alone" => alone = true,
+            files_fresh::instead::ARGUMENT => instead = true,
             "--exit-after-ms" => {
                 let ms = value()?.to_string_lossy().parse();
                 exit_after_ms = Some(ms.map_err(|_| "--exit-after-ms needs a number")?);
             }
             option if option.starts_with("--") => return Err(format!("there is no option {option}")),
             _ if folder.is_some() => return Err("one folder at a time".into()),
-            _ => folder = Some(argument.into()),
+            _ => folder = Some(whole(argument)),
         }
     }
-    Ok(Role::Window { folder, config, exit_after_ms, new_window, alone })
+    Ok(Role::Window { folder, config, exit_after_ms, new_window, alone, instead })
+}
+
+/// A drive in quotes, `"D:\\"`, comes as `D:"`: a backslash before a quote makes that a part of the name, where it cannot be.
+fn whole(folder: OsString) -> PathBuf {
+    match folder.to_str().and_then(|folder| folder.strip_suffix('"')) {
+        Some(folder) => format!(r"{folder}\").into(),
+        None => folder.into(),
+    }
 }
 
 #[cfg(test)]
@@ -159,12 +175,20 @@ mod tests {
 
     #[test]
     fn reads_folders_and_options() {
-        let window = |folder: &str, ms| {
+        let window = |folder: &str, ms: Option<u32>| {
             let folder = Some(folder.into());
-            Role::Window { folder, config: None, exit_after_ms: ms, new_window: ms.is_none(), alone: ms.is_some() }
+            let (new_window, alone) = (ms.is_none(), ms.is_some());
+            Role::Window { folder, config: None, exit_after_ms: ms, new_window, alone, instead: false }
         };
         assert_eq!(read(r"D:\x --exit-after-ms 5 --alone"), Ok(window(r"D:\x", Some(5))));
         assert_eq!(read(r"--new-window D:\x"), Ok(window(r"D:\x", None)));
+        let started = |folder: &str| parse(["--instead-of-explorer".into(), folder.into()], false);
+        for (given, meant) in [("D:\"", r"D:\"), (r"D:\a b", r"D:\a b"), ("\\\\server\\share\"", r"\\server\share\")] {
+            let Ok(Role::Window { folder, instead: true, .. }) = started(given) else { panic!("{given}") };
+            assert_eq!(folder, Some(meant.into()));
+        }
+        assert_eq!(read("instead-of-explorer off"), Ok(Role::Instead(false)));
+        assert!(read("instead-of-explorer").is_err());
         assert!(matches!(read(""), Ok(Role::Window { folder: None, .. })));
         assert!(matches!(read("render --scale 150 --light"), Ok(Role::Render(Render { light: true, scale: 1.5, .. }))));
         for wrong in ["a b", "--nope", "--config", "render --scale 5", "render x", "--exit-after-ms x"] {

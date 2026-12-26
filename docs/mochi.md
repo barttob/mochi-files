@@ -73,8 +73,9 @@ let reply = poke::read_reply(&pipe::send("run blob.peek Copied 3 files", Duratio
 | "Pin to Box" on programs and folders | `run box.pin <path>` | no |
 | A long copy shows in the Blob and peeks when it is done | a custom Bit with `file` and `live` reading `jobs.txt` (`docs/config.md`, `[shell]`); `run blob.peek <text>` | no |
 | Drag files to Pocket and out of it | `mochi_windows::dragdrop`, as with any program | no |
-| Pop opens folders here, and "Show in folder" | `shell.launch` follows Windows' default for folders (ROADMAP, phase 6). `shell.reveal` always starts Explorer | yes: `shell.reveal` should ask which program shows folders |
+| Pop opens folders here, and "Show in folder" | `shell.launch` follows Windows' default for folders ([0033](decisions/0033-instead-of-explorer.md)). `shell.reveal` always starts Explorer | yes: `shell.reveal` should ask which program shows folders |
 | Pop finds files with this program's index | the index answers on this program's pipe | yes: a source in `reference/services/pop/`, beside Everything |
+| Win+E without a window | newer builds of Windows do not ask the registry for it; the shell's keyboard hook always runs | yes: take Win+E and start the default for folders, when that is not Explorer |
 | Mochi Tiles tiles the window like any other | nothing to do: it is an ordinary resizable window. Dialogs must be owned windows so that they float | no |
 
 A native Files Bit (recent folders, running jobs) comes last, once the custom Bit has shown what is worth having.

@@ -22,6 +22,7 @@ name = "files-fresh"
 version = "0.1.0"
 dependencies = [
  "files-core",
+ "files-windows",
  "mochi-windows",
 ]
 

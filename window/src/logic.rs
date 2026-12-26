@@ -344,6 +344,8 @@ pub enum Ask {
     Stop(u64),
     /// Ask whether there is a newer version, and download this one.
     LookForUpdate,
+    /// Have folders opened with this program, or as before.
+    Instead(bool),
     Update(Box<Manifest>),
     /// Put these files into Mochi Shell's Pocket, or pin this one to its Box.
     Pocket(Vec<PathBuf>),

@@ -1947,7 +1947,7 @@ fn action_glyph(action: Action) -> char {
         Action::CloseTab => glyph::CLOSE,
         Action::ReopenTab => glyph::HISTORY,
         Action::PinTab => glyph::PIN,
-        Action::NewWindow => glyph::APP,
+        Action::NewWindow | Action::Instead => glyph::APP,
         Action::Jobs => glyph::CLOCK,
         Action::All => glyph::MORE,
     }

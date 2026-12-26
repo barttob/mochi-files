@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use args::Role;
-use files_fresh::{crash, install, release};
+use files_fresh::{crash, install, instead, release};
 use files_services::hand::{self, Start};
 use files_services::keep;
 use files_window::setup;
@@ -40,14 +40,20 @@ fn main() -> ExitCode {
         crash::install(name);
     }
     let done = match role {
-        Role::Window { folder, config, exit_after_ms, new_window, alone } => {
+        Role::Window { folder, config, exit_after_ms, new_window, alone, instead } => {
             let folder = folder.map(|folder| std::path::absolute(&folder).unwrap_or(folder));
             let beside = new_window || alone;
+            let name = hand::name(config.as_deref());
+            // Before the folder is handed over: whoever wants a file shown looks for the window at once.
+            let meant = folder.clone().filter(|_| instead).map(|folder| hand::listen(name.clone(), folder));
             let post = if beside {
                 None
             } else {
-                match hand::begin(&hand::name(config.as_deref()), folder.as_deref()) {
-                    Start::Handed => return ExitCode::SUCCESS,
+                match hand::begin(&name, folder.as_deref()) {
+                    Start::Handed => {
+                        meant.into_iter().for_each(|meant| drop(meant.join()));
+                        return ExitCode::SUCCESS;
+                    }
                     Start::First(post) => Some(post),
                     Start::Beside => None,
                 }
@@ -109,6 +115,7 @@ fn main() -> ExitCode {
             // The last thing done: it goes once this process has ended.
             if removed { install::remove_program() } else { Ok(()) }
         }),
+        Role::Instead(on) => instead::turn(on),
         Role::Keygen => release::keygen().map(|key| println!("{key}")),
         Role::Sign(manifest) => release::sign(&manifest).map(|signature| println!("{}", signature.display())),
         Role::Help => {

@@ -168,7 +168,11 @@ reports and the privacy page are there.
   - [ ] Tried: a hard disk, ejecting a drive, ReFS
 - [ ] The shell's Pop can ask it (a change in the shell)
 - [ ] Opening folders with this program instead of Explorer, Win+E too, back with one click and on uninstalling
-- [ ] `docs/system-changes.md`: every key it writes and what undoes it
+  - [x] "Show in folder" of other programs chooses the file; Win+E while a window is open
+  - [x] The switch, in keys made for its tests
+  - [ ] Tried in a virtual machine: switching it on and off, restarting Windows, removing the program while it is on
+  - [ ] Win+E without a window, on builds that do not ask the registry (a change in the shell)
+- [x] `docs/system-changes.md`: every key it writes and what undoes it
 - [ ] The shell's `shell.reveal` uses it (a change in the shell)
 
 ## Phase 7: made to fit

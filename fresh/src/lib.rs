@@ -4,6 +4,7 @@
 pub mod crash;
 mod hex;
 pub mod install;
+pub mod instead;
 pub mod release;
 pub mod update;
 

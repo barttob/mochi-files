@@ -6,6 +6,8 @@ use std::cell::RefCell;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -13,13 +15,14 @@ use files_core::favourites::Favourites;
 use files_core::session::Session;
 use files_core::stands::Stands;
 use files_core::views::Views;
-use files_services::hand::Post;
+use files_services::hand::{Post, Wish as Told};
 use files_services::keep::Keep;
 use files_services::shell::{Question, Wish};
 use files_services::{Desk, News};
 use files_windows::drag::{Effect, Hear, Over, Source, Starter};
 use files_windows::reader::{Act, Reader};
 use files_windows::strip::Strip;
+use files_windows::win_e::WinE;
 use files_windows::{dates, drag, place};
 use mochi_core::events::Picture;
 use mochi_glaze::{Scheme, TextSize, Theme};
@@ -30,7 +33,7 @@ use mochi_windows::paint::{Painter, Surface};
 use mochi_windows::window::{
     self, CAPTION_HEIGHT, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec,
 };
-use mochi_windows::{composition, process};
+use mochi_windows::{composition, process, toplevel};
 
 use crate::aloud::Aloud;
 use crate::frames::Frames;
@@ -130,6 +133,9 @@ struct Files {
     jobs_file: Option<PathBuf>,
     names: Option<PathBuf>,
     standing: Standing,
+    /// Win+E is taken from Windows, and was pressed since it was looked at last.
+    win_e: Option<WinE>,
+    called: Arc<AtomicBool>,
     /// Dropped after `keep`: whoever is the first window next reads what that has written.
     post: Option<Post>,
     again: Vec<OsString>,
@@ -244,6 +250,8 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         names: options.names,
         standing,
         post: options.post,
+        win_e: None,
+        called: Arc::default(),
         again: options.again,
         strip: Strip::start(window.id().raw()),
         reader,
@@ -288,6 +296,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     if let Some(files) = slot.borrow().as_ref() {
         files.desk.look_for_shell();
         files.desk.begun();
+        files.desk.look_whether_instead();
     }
     // After the first frame, which does not have to wait for it. Without them files are cut and pasted all the same.
     let _drags = (take_files(&slot, window.id().raw()), give_files(&slot, window.id().raw()));
@@ -375,6 +384,7 @@ impl Files {
                 self.desk.show(Question { wish, folder, paths: vec![path], at, more: false, window, program });
             }
             Some(Ask::LookForUpdate) => self.desk.look_for_update(true),
+            Some(Ask::Instead(on)) => self.desk.open_folders_here(on),
             Some(Ask::Update(new)) => self.desk.fetch(new),
             Some(Ask::Pocket(paths)) => self.desk.pocket(paths),
             Some(Ask::Pin(path)) => self.desk.pin(path),
@@ -499,10 +509,17 @@ impl Files {
             let ask = self.aloud.act(&mut self.state, id, act);
             self.ask(ask);
         }
-        let handed: Vec<PathBuf> = self.post.iter().flat_map(Post::handed).flatten().collect();
-        for folder in handed {
-            let ask = self.state.show_folder(folder);
+        let handed: Vec<Told> = self.post.iter().flat_map(Post::handed).collect();
+        for wish in handed {
+            let ask = match wish {
+                Told::Front => None,
+                Told::Folder(folder) => self.state.show_folder(folder),
+                Told::File(file) => self.state.show_file(&file),
+            };
             self.ask(ask);
+        }
+        if self.called.swap(false, Ordering::Relaxed) {
+            toplevel::force_to_front(self.window.id());
         }
         if let Some(theme) = self.themes.try_iter().last() {
             self.set_theme(theme);
@@ -593,6 +610,10 @@ impl Files {
                 }
                 News::Launched => self.closing = self.state.may_close(),
                 News::Shell(runs) => self.state.tabs.shell = runs,
+                News::Instead(instead) => {
+                    self.state.tabs.instead = instead;
+                    self.take_win_e(instead == Some(true));
+                }
                 News::Did(words) => self.state.did(words),
                 News::Clipped(files) => self.state.clipped(files),
                 News::Pasted { into, files } => self.state.pasted(into, files),
@@ -610,6 +631,21 @@ impl Files {
                 }
                 News::Settings(Err(problem)) | News::Failed(problem) => self.state.notice = Some(problem),
             }
+        }
+    }
+
+    /// Has Win+E bring this window to the front, or leaves it to Windows. Only the first window does.
+    fn take_win_e(&mut self, take: bool) {
+        if !take || self.post.is_none() {
+            self.win_e = None;
+        } else if self.win_e.is_none() {
+            let (called, waker) = (self.called.clone(), self.window.waker());
+            let pressed = move || {
+                called.store(true, Ordering::Relaxed);
+                waker.wake();
+            };
+            // Without it Win+E does what Windows has for it.
+            self.win_e = WinE::start(pressed).ok();
         }
     }
 
@@ -1168,6 +1204,7 @@ impl Files {
                     self.ask(Some(ask));
                     self.looks.refresh();
                     self.desk.look_for_shell();
+                    self.desk.look_whether_instead();
                     self.look_daily();
                     if let Some(file) = &self.favourites_file {
                         self.favourites_then = self.state.favourites();

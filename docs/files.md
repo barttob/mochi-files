@@ -104,9 +104,11 @@ write down what you find.
   semicolon.
 - Dropping moves within a drive and copies elsewhere, as Explorer does, and says which by word while dragging
   ([0024](decisions/0024-dragging.md)). Never tell another program that its files were moved: it would delete them.
-- **Opening folders instead of Explorer** is a few values under `HKCU\Software\Classes\Directory` and `Drive`. Keep what was
-  there before, put it back on switching off and on uninstalling, and list every key in `docs/system-changes.md`. A mistake here
-  can keep folders from opening at all: test it in a virtual machine first.
+- **Opening folders instead of Explorer** (`files_fresh::instead`, [0033](decisions/0033-instead-of-explorer.md)) is a few values under
+  `HKCU\Software\Classes\Directory` and `Drive`. What was there is kept, and put back on switching off and on uninstalling; every value is in
+  `docs/system-changes.md`. A mistake here can keep folders from opening at all: change it in a virtual machine first, never in the registry of the PC you
+  work on.
+- Windows ends a drive in quotes wrongly: `"D:\"` arrives as `D:"`. `app/src/args.rs` puts that right.
 
 ## Search
 

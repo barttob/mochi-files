@@ -40,7 +40,7 @@ use files_core::entry::{Entry, Order, sort};
 use files_core::favourites::Favourites;
 use files_core::names;
 use files_core::search::Query;
-use files_fresh::{crash, install, update};
+use files_fresh::{crash, install, instead, update};
 use files_windows::watch::Stop;
 use files_windows::{clip, open};
 use mochi_core::events::Picture;
@@ -173,6 +173,8 @@ pub enum News {
         crash: Option<PathBuf>,
         updates: bool,
     },
+    /// Whether folders are opened with this program instead of Explorer; None when that is not to be had in this copy.
+    Instead(Option<bool>),
     /// A newer version, or None when there is none.
     Newer(Option<Box<Manifest>>),
     /// Its setup program is there, and is what was signed.
@@ -586,6 +588,20 @@ impl Desk {
         self.work("files-fresh", move |tell| {
             open::let_front();
             tell(update::launch(&setup).map_or_else(News::Failed, |()| News::Launched));
+        });
+    }
+
+    /// Looks whether folders are opened with this program: `News::Instead`.
+    pub fn look_whether_instead(&self) {
+        self.work("files-fresh", |tell| tell(News::Instead(instead::here())));
+    }
+
+    /// Has folders opened with this program, or as before.
+    pub fn open_folders_here(&self, on: bool) {
+        self.work("files-fresh", move |tell| {
+            let words = if on { "Folders open with Mochi Files now" } else { "Folders open as they did before" };
+            tell(instead::turn(on).map_or_else(News::Failed, |()| News::Did(words.into())));
+            tell(News::Instead(instead::here()));
         });
     }
 

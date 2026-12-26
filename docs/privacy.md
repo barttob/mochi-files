@@ -65,6 +65,9 @@ gets the line that shows in its Blob, with the name of the file or how many ther
 "Do it as administrator" starts Mochi Files once more with those rights, after Windows has asked you, for that one job. The two talk through
 pipes with a name made up each time, which only programs of your own account and administrators on this PC could use, and only that one does.
 
+Only when folders are to open with Mochi Files instead of Explorer, and only while its first window is open: Windows tells it of each key that is pressed anywhere, so that it can take Win+E. It
+looks for that alone, and passes on and forgets everything else at once.
+
 A Mochi Files started while its window is open tells that window which folder to show, through a pipe that only programs of your own account
 on this PC can use.
 

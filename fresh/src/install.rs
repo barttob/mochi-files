@@ -14,6 +14,7 @@ use std::time::Duration;
 use files_core::config::TEMPLATE;
 use mochi_windows::{process, registry, shortcut};
 
+use crate::instead::{self, Keys};
 use crate::{REPO, VERSION, write_whole};
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\MochiFiles";
@@ -34,6 +35,8 @@ struct Places {
     /// The Start menu's folder for programs.
     programs: PathBuf,
     uninstall_key: String,
+    /// What opens folders.
+    openers: Keys,
     /// Settings, and what else is kept.
     data: [PathBuf; 2],
 }
@@ -43,7 +46,7 @@ impl Places {
         let programs = shortcut::programs_folder().map_err(|e| format!("The Start menu cannot be found: {e}"))?;
         let folder = |name: &str| std::env::var_os(name).map(PathBuf::from).ok_or(format!("{name} is not set"));
         let data = [folder("APPDATA")?.join("MochiFiles"), folder("LOCALAPPDATA")?.join("MochiFiles")];
-        Ok(Self { dir: install_dir()?, programs, uninstall_key: UNINSTALL_KEY.into(), data })
+        Ok(Self { dir: install_dir()?, programs, uninstall_key: UNINSTALL_KEY.into(), openers: Keys::real(), data })
     }
 
     fn exe(&self) -> PathBuf {
@@ -61,10 +64,15 @@ pub fn install_dir() -> Result<PathBuf, String> {
     Ok(PathBuf::from(local).join("Programs").join("MochiFiles"))
 }
 
+/// The installed program.
+pub(crate) fn exe() -> Result<PathBuf, String> {
+    Ok(install_dir()?.join(EXE))
+}
+
 /// Whether this process runs from the installed copy.
 pub fn is_installed_copy() -> bool {
     let here = std::env::current_exe();
-    here.is_ok_and(|here| install_dir().is_ok_and(|dir| same_file(&here, &dir.join(EXE))))
+    here.is_ok_and(|here| exe().is_ok_and(|exe| same_file(&here, &exe)))
 }
 
 /// Installs this program, or puts it in the place of an older one, once nobody runs that.
@@ -100,11 +108,15 @@ pub fn create_settings(path: &Path) -> io::Result<()> {
 /// Removes what `install` added, and unless `keep` the settings and what else this program has stored. Its folder is left
 /// for `remove_program`, since this may be the program in it.
 pub fn uninstall(keep: bool) -> Result<(), String> {
-    uninstall_from(&Places::real()?, keep, PATIENCE)
+    uninstall_from(&Places::real()?, keep, PATIENCE)?;
+    files_windows::registry::openers_changed();
+    Ok(())
 }
 
 fn uninstall_from(places: &Places, keep: bool, patience: Duration) -> Result<(), String> {
     wait_until_closed(&places.exe(), patience)?;
+    // First: folders must never be left to a program that is gone.
+    instead::turn_off(&places.openers, &places.exe())?;
     if !keep {
         for folder in &places.data {
             remove(fs::remove_dir_all(folder)).map_err(|e| format!("{} cannot be removed: {e}", folder.display()))?;
@@ -128,7 +140,7 @@ fn remove(done: io::Result<()>) -> io::Result<()> {
 
 /// Starts the installed program.
 pub fn launch() -> Result<(), String> {
-    let exe = install_dir()?.join(EXE);
+    let exe = exe()?;
     let started = Command::new(&exe).creation_flags(DETACHED_PROCESS).spawn();
     started.map(drop).map_err(|e| format!("{} cannot be started: {e}", exe.display()))
 }
@@ -208,6 +220,10 @@ mod tests {
             dir: root.join("Programs").join("MochiFiles"),
             programs: root.join("Start"),
             uninstall_key: format!(r"Software\MochiFilesTest-{test}-{}", std::process::id()),
+            openers: Keys {
+                classes: format!(r"Software\MochiFilesTest-{test}-{}\Classes", std::process::id()),
+                kept: format!(r"Software\MochiFilesTest-{test}-{}\Before", std::process::id()),
+            },
             data: [root.join("Roaming"), root.join("Local")],
         }
     }
@@ -237,7 +253,9 @@ mod tests {
         assert_eq!(fs::read_dir(&places.dir).unwrap().count(), 1);
         assert_eq!(fs::read_to_string(&settings).unwrap(), "[view]\nhidden = true", "the user's own stay");
 
+        instead::turn_on(&places.openers, &places.exe()).unwrap();
         uninstall_from(&places, true, Duration::ZERO).unwrap();
+        assert!(!instead::is_on(&places.openers, &places.exe()), "folders open in Explorer again");
         assert!(value("DisplayName").is_none() && !places.link().exists() && settings.exists());
         uninstall_from(&places, false, Duration::ZERO).unwrap();
         assert!(places.data.iter().all(|folder| !folder.exists()), "and a second time is no mistake");

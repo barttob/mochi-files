@@ -17,7 +17,7 @@ choose, move and widen) or a grid as each folder remembers it, or folders beside
 favourites and drives, shows icons of programs and shortcuts, counts what is in folders, shows what is in a file with Space or beside the list, and small pictures of that in a grid, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders
 and files, copies, moves and renames them, many at once too, and deletes them to the Recycle Bin, with undo, or for good after a question; it never
-replaces one without asking. Files are dragged within it, to other programs and from them. Everything it can do is in one list, on Ctrl+K and in short on a right click, with shortcuts the user can change. With Mochi Shell it adds to Pocket, pins to Box and tells of long jobs in the Blob. Everything else is in the ROADMAP.
+replaces one without asking. Files are dragged within it, to other programs and from them. Everything it can do is in one list, on Ctrl+K and in short on a right click, with shortcuts the user can change. Installed, it can open folders in place of Explorer. With Mochi Shell it adds to Pocket, pins to Box and tells of long jobs in the Blob. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 
@@ -69,7 +69,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 | `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the files of tabs, views, favourites and the window's place, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |
 | `window/` | `files-window`: `logic.rs` (state; tabs, panes, columns of folders, headings, places and actions in `logic/`), `view.rs` (drawing and hits), `shell.rs` (the window), `stand.rs` (where it is), `frames.rs` (motion), `aloud.rs` (the window in words) |
-| `fresh/` | `files-fresh`: the installer and uninstaller, signed updates, making releases, crash reports |
+| `fresh/` | `files-fresh`: the installer and uninstaller, opening folders instead of Explorer, signed updates, making releases, crash reports |
 | `look/` | `mochi-look`: Mochi's theme, live |
 | `mochi/`, `reference/` | From Mochi Shell. **Never edit**; see `docs/mochi.md` |
 | `assets/` | `make.py` makes the icon. Never edit its output |

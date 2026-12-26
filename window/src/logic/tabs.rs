@@ -1,7 +1,7 @@
 //! Tabs: folders open beside the one shown. The tab shown is the `State` itself; the others wait with theirs, and are
 //! read again when they are turned to.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use files_core::entry::{Entry, Order};
 use files_core::session::{self, Beside, Session};
@@ -43,6 +43,8 @@ pub struct Tabs {
     pub day: Day,
     /// This copy can be updated.
     pub updates: bool,
+    /// Folders are opened with this program instead of Explorer; None when this copy cannot do that.
+    pub instead: Option<bool>,
     /// Mochi Shell runs, as far as is known.
     pub shell: bool,
     /// What went well, as long as this is the notice shown.
@@ -329,6 +331,32 @@ impl State {
             Some(index) => self.turn_to(index),
             None => self.open_tab(folder, true),
         }
+    }
+
+    /// Shows the folder of a file that another program means, with that chosen.
+    pub fn show_file(&mut self, file: &Path) -> Option<Ask> {
+        let (folder, name) = (file.parent()?, file.file_name()?);
+        let ask = self.show_folder(folder.into());
+        if self.question.is_some() || self.many.is_some() || self.menu.is_some() {
+            // They are about what is chosen now.
+            return ask;
+        }
+        if self.search.is_some() {
+            let read = self.arrive(Some(name.into()));
+            return ask.or(Some(read));
+        }
+        match self.position(name).filter(|_| !self.arriving) {
+            Some(index) => {
+                self.choose_only(index);
+                self.show_row(index);
+            }
+            None => {
+                self.choose_none();
+                (self.cursor, self.anchor) = (None, None);
+                (self.wanted, self.bring) = (Some(name.into()), true);
+            }
+        }
+        ask
     }
 
     /// Closes the tab at `index`; the window with the last one.
@@ -655,6 +683,33 @@ mod tests {
         assert_eq!(tabs(&s), "X [a]");
         assert_eq!(s.show_folder(r"D:\new".into()), Some(Ask::Turn));
         assert_eq!(tabs(&s), "X a [new]");
+    }
+
+    #[test]
+    fn a_file_that_another_program_means_is_chosen_once_its_folder_is_there() {
+        let mut s = state();
+        let chosen = |s: &State| {
+            let name = |entry: &Entry| entry.name.clone();
+            s.entries.iter().filter(|entry| entry.chosen).map(name).collect::<Vec<_>>()
+        };
+        // In the folder shown, in place of what is chosen there.
+        s.press(&Target::Row(0), 1, NONE);
+        assert_eq!(s.show_file(Path::new(r"C:\work\b")), None);
+        assert_eq!((chosen(&s), s.cursor), (vec!["b".to_string()], Some(1)));
+        // One that is not there yet: downloads get their name last.
+        s.show_file(Path::new(r"C:\work\new"));
+        assert!(chosen(&s).is_empty());
+        s.listed(Ok(entries(&["a", "b", "new"])));
+        assert_eq!(chosen(&s), ["new"]);
+        // Elsewhere: the folder comes first, and the file is told while it is read.
+        assert_eq!(s.show_folder(r"D:\far".into()), Some(Ask::Turn));
+        assert_eq!(s.show_file(Path::new(r"D:\far\y")), None);
+        s.listed(Ok(entries(&["x", "y"])));
+        assert_eq!(chosen(&s), ["y"]);
+        // What a list of actions is about stays.
+        s.key(vk::K, CTRL);
+        s.show_file(Path::new(r"D:\far\x"));
+        assert_eq!(chosen(&s), ["y"]);
     }
 
     #[test]

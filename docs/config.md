@@ -132,6 +132,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `jobs` | `Ctrl+J` | what is going on |
 | `actions` | `Ctrl+K` | the list of everything |
 | `update` | none | look for a newer version |
+| `instead_of_explorer` | none | open folders with Mochi Files instead of Explorer, or as before (only in the installed program) |
 
 ## Finding files
 
