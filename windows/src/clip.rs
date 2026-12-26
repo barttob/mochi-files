@@ -1,9 +1,10 @@
-//! Files on the clipboard, the way Explorer has them there: their paths, and whether they are to be copied or moved.
+//! Files on the clipboard, the way Explorer has them there: their paths, and whether they are to be copied or moved. And
+//! paths as text.
 //!
 //! All but `sequence` may wait for another program: never on the interface thread. `mochi_windows::dragdrop` has the same for
 //! Pocket, but takes paths as text, which not all are, and does not say whether they were cut.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::mem::offset_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
@@ -18,7 +19,8 @@ use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, Glo
 use windows::Win32::UI::Shell::{CFSTR_PREFERREDDROPEFFECT, DROPFILES, DragQueryFileW, HDROP};
 use windows::core::{Error, Result};
 
-/// Windows' number for a list of paths.
+/// Windows' numbers for text and for a list of paths.
+const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 /// What is to be done with the files: `DROPEFFECT_COPY`, `_MOVE` and `_LINK`.
 const COPY: u32 = 1;
@@ -101,6 +103,14 @@ pub fn set(paths: &[PathBuf], cut: bool) -> Result<u32> {
     put(effect(), &(if cut { MOVE } else { COPY | LINK }).to_le_bytes())?;
     put(CF_HDROP, &list)?;
     Ok(sequence())
+}
+
+/// Puts `text` on the clipboard, letter for letter even where it is not valid Unicode.
+pub fn set_text(text: &OsStr) -> Result<()> {
+    let units: Vec<u8> = text.encode_wide().chain([0]).flat_map(u16::to_le_bytes).collect();
+    let _open = Opened::new()?;
+    unsafe { EmptyClipboard() }?;
+    put(CF_UNICODETEXT, &units)
 }
 
 fn effect() -> u32 {

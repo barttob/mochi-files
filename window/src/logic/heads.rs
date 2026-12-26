@@ -105,8 +105,8 @@ impl State {
         self.views.columns.widen(column, to, view::column_room(self.width));
     }
 
-    /// The right button came down on `target`: on a heading it shows which columns there are, on a favourite what can
-    /// be done with it.
+    /// The right button came down on `target` beside the entries: on a heading it shows which columns there are, on a
+    /// favourite what can be done with it.
     pub fn press_right(&mut self, target: Option<&Target>) {
         self.notice = None;
         self.question = None;

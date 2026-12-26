@@ -96,6 +96,8 @@ write down what you find.
 - `HICON`s and `HBITMAP`s cost handles, 10,000 for a process at most. Keep a limited number, and prefer `Picture`.
 - Files on the clipboard are in `files_windows::clip`, and work with Explorer both ways. After a cut and paste the clipboard is emptied:
   that is how whoever cut them hears of it. Drag and drop is in `mochi_windows::dragdrop`.
+- A terminal is started in its folder (`files_windows::open::terminal`), never given the path as words: Windows Terminal ends a command at a
+  semicolon.
 - Dropping offers copy by default. Moving within a drive is what Explorer does: show which it will be, by word, while dragging.
 - **Opening folders instead of Explorer** is a few values under `HKCU\Software\Classes\Directory` and `Drive`. Keep what was
   there before, put it back on switching off and on uninstalling, and list every key in `docs/system-changes.md`. A mistake here

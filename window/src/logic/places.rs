@@ -7,7 +7,7 @@ use files_core::favourites::{Favourite, Favourites, usual_name};
 use files_services::{Group, Place};
 use mochi_ui::edit::{Editor, Modifiers};
 
-use super::{DRAG, State, Target, vk};
+use super::{DRAG, Menu, State, Target, vk};
 
 /// A folder held by the pointer, which carries it once it has moved.
 #[derive(Clone, Debug)]
@@ -24,18 +24,8 @@ pub struct Carry {
     pub slot: Option<usize>,
 }
 
-/// What can be done with a favourite.
-#[derive(Clone, Debug)]
-pub struct Menu {
-    path: PathBuf,
-    /// The line with the keyboard on it.
-    pub line: usize,
-}
-
-impl Menu {
-    /// Each line with the key that does the same.
-    pub const LINES: [(&str, &str); 2] = [("Rename in the sidebar", "F2"), ("Remove from the sidebar", "Delete")];
-}
+/// What can be done with a favourite, each with the key that does the same.
+pub const FAVOURITE_LINES: [(&str, &str); 2] = [("Rename in the sidebar", "F2"), ("Remove from the sidebar", "Delete")];
 
 impl State {
     pub fn favourites(&self) -> Favourites {
@@ -157,14 +147,15 @@ impl State {
     /// Opens the menu of the place at `index`, when it is a favourite.
     pub(super) fn open_menu(&mut self, index: usize) {
         if self.favourite(index).is_some() {
-            self.menu = Some(Menu { path: self.places[index].path.clone(), line: 0 });
+            self.menu = Some(Menu::Favourite { path: self.places[index].path.clone(), line: 0 });
         }
     }
 
-    /// The place the menu is of.
-    pub fn menu_at(&self) -> Option<usize> {
-        let menu = self.menu.as_ref()?;
-        self.places.iter().position(|place| place.group == Group::Favourite && place.path == menu.path)
+    /// The place the menu is of, and the line of it with the keyboard.
+    pub fn menu_at(&self) -> Option<(usize, usize)> {
+        let Some(Menu::Favourite { path, line }) = &self.menu else { return None };
+        let found = self.places.iter().position(|place| place.group == Group::Favourite && place.path == *path);
+        found.map(|index| (index, *line))
     }
 
     /// Does what this line of the menu says.
@@ -172,24 +163,24 @@ impl State {
         let at = self.menu_at();
         self.menu = None;
         match (at, line) {
-            (Some(index), 0) => self.name_place(index),
-            (Some(index), 1) => self.remove_favourite(index),
+            (Some((index, _)), 0) => self.name_place(index),
+            (Some((index, _)), 1) => self.remove_favourite(index),
             _ => {}
         }
     }
 
     /// A key while the menu is open. False when it means what it always does.
     pub(super) fn menu_key(&mut self, key: u16, held: Modifiers) -> bool {
-        let Some(menu) = &mut self.menu else { return false };
+        let Some(Menu::Favourite { line, .. }) = &mut self.menu else { return false };
         match key {
             _ if held.ctrl || held.alt => {
                 self.menu = None;
                 return false;
             }
-            vk::UP => menu.line = menu.line.saturating_sub(1),
-            vk::DOWN => menu.line = (menu.line + 1).min(Menu::LINES.len() - 1),
+            vk::UP => *line = line.saturating_sub(1),
+            vk::DOWN => *line = (*line + 1).min(FAVOURITE_LINES.len() - 1),
             vk::ENTER => {
-                let line = menu.line;
+                let line = *line;
                 self.choose_line(line);
             }
             vk::F2 => self.choose_line(0),
@@ -382,12 +373,12 @@ mod tests {
         s.press_right(Some(&Target::Place(0)));
         assert!(s.menu_at().is_none());
         s.press_right(Some(&Target::Place(2)));
-        assert_eq!(s.menu_at(), Some(2));
+        assert_eq!(s.menu_at(), Some((2, 0)));
         // The drives are looked for again, and there is one more folder of the user's.
         let mut more = found();
         more.insert(1, Place { name: "Music".into(), path: r"C:\me\Music".into(), group: Group::Own });
         s.set_places(more);
-        assert_eq!(s.menu_at(), Some(3));
+        assert_eq!(s.menu_at(), Some((3, 0)));
         s.key(vk::DOWN, NONE);
         s.key(vk::ENTER, NONE);
         assert_eq!((all(&s).as_str(), s.menu.is_none()), ("Home Music a c Disk", true));

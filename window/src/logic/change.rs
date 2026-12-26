@@ -168,7 +168,8 @@ impl State {
 
     /// Chooses the entry with this path and nothing else, when its folder is the one in use.
     fn put_on(&mut self, path: &Path) -> bool {
-        if self.arriving || path.parent() != Some(self.here()) {
+        // Something else must not be chosen while the actions for what is chosen are shown.
+        if self.arriving || self.actions().is_some() || path.parent() != Some(self.here()) {
             return false;
         }
         let Some(index) = path.file_name().and_then(|name| self.position(name)) else { return false };

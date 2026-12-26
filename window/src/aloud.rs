@@ -14,7 +14,7 @@ use files_services::Group;
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
-use crate::logic::{Area, Ask, Menu, Question, State, Taken, Target};
+use crate::logic::{Action, Area, Ask, At, FAVOURITE_LINES, Question, State, Taken, Target};
 use crate::view::{self, Frame, Look, Pane};
 
 /// What a node stands for, by name rather than by place, since places change until a reader's wish arrives.
@@ -36,6 +36,10 @@ enum Subject {
     /// The menu of a favourite, and a line in it.
     Menu,
     Line(usize),
+    /// The list of actions, the field to find one in, and one in it.
+    Actions,
+    FindAction,
+    Act(Action),
     /// Whether to delete for good, and an answer.
     Question,
     Answer(usize),
@@ -419,16 +423,42 @@ impl Aloud {
         let mut line = None;
         draft.side = None;
         draft.there = false;
-        if let Some((menu, index)) = state.menu.as_ref().zip(state.menu_at()) {
+        if let Some((index, on)) = state.menu_at() {
             let list = draft.add(window, Role::List, Subject::Menu, state.places[index].name.clone());
             draft.nodes[list].rect = draft.hit(&Target::Menu);
-            for (i, (words, _)) in Menu::LINES.into_iter().enumerate() {
+            for (i, (words, _)) in FAVOURITE_LINES.into_iter().enumerate() {
                 let node = draft.add(list, Role::Item, Subject::Line(i), words);
                 draft.nodes[node].rect = draft.hit(&Target::Line(i));
                 draft.nodes[node].acts = true;
                 draft.nodes[node].focusable = true;
-                draft.nodes[node].place = Some((i + 1, Menu::LINES.len()));
-                if menu.line == i {
+                draft.nodes[node].place = Some((i + 1, FAVOURITE_LINES.len()));
+                if on == i {
+                    line = Some(node);
+                }
+            }
+        }
+
+        if let Some(actions) = state.actions() {
+            let name = format!("What to do with {}", state.subject());
+            let list = draft.add(window, Role::List, Subject::Actions, name);
+            draft.nodes[list].rect = draft.hit(&Target::Actions);
+            if actions.at == At::Middle {
+                let node = draft.add(list, Role::Field, Subject::FindAction, "Find an action");
+                draft.nodes[node].rect = draft.hit(&Target::Actions);
+                draft.nodes[node].focusable = true;
+                draft.nodes[node].text = Some(actions.text.to_string());
+                // Nothing is called what was typed, or else one in the list has the keyboard.
+                line = Some(node);
+            }
+            let all = state.listed_actions();
+            for (i, action) in all.iter().enumerate() {
+                let node = draft.add(list, Role::Item, Subject::Act(*action), state.action_words(*action));
+                draft.nodes[node].help = action.key_words();
+                draft.nodes[node].rect = draft.hit(&Target::Act(*action));
+                draft.nodes[node].acts = true;
+                draft.nodes[node].focusable = true;
+                draft.nodes[node].place = Some((i + 1, all.len()));
+                if state.action_on() == Some(*action) {
                     line = Some(node);
                 }
             }
@@ -547,12 +577,20 @@ impl Aloud {
                 return None;
             }
             Subject::Line(line) => {
-                if act == Act::Do && state.menu.is_some() {
+                if act == Act::Do && state.menu_at().is_some() {
                     return state.press(&Target::Line(*line), 1, Default::default());
                 }
                 return None;
             }
-            Subject::PlaceName | Subject::NewName => match act {
+            Subject::Act(action) => {
+                state.actions()?;
+                if act == Act::Focus {
+                    state.put_on_action(*action);
+                    return None;
+                }
+                Target::Act(*action)
+            }
+            Subject::PlaceName | Subject::NewName | Subject::FindAction => match act {
                 Act::Type(text) => return state.type_over(&text),
                 _ => return None,
             },
@@ -634,6 +672,7 @@ impl Aloud {
             | Subject::Picker
             | Subject::Jobs
             | Subject::Menu
+            | Subject::Actions
             | Subject::Question
             | Subject::Taken
             | Subject::Footer => {
@@ -906,6 +945,25 @@ mod tests {
         assert_eq!(state.title(), "Food");
         let (scene, _) = tell(&mut aloud, &mut state, true);
         assert_eq!(focused(&scene), "Ramen");
+    }
+
+    #[test]
+    fn actions_are_read_with_their_keys_and_found_by_typing() {
+        let mut state = sample("actions");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!((focused(&scene), node(&scene, "Rename").help.as_str()), ("Open", "F2"));
+        assert!(scene.nodes.iter().any(|node| node.name.starts_with("What to do with Fushimi")));
+        let field = node(&scene, "Find an action").id;
+        aloud.act(&mut state, field, Act::Type("zzz".into()));
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Find an action");
+        aloud.act(&mut state, field, Act::Type("second".into()));
+        aloud.act(&mut state, field, Act::Type("rename".into()));
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Rename");
+        aloud.act(&mut state, scene.focus.unwrap(), Act::Do);
+        assert!(state.menu.is_none() && state.renaming().is_some());
     }
 
     #[test]

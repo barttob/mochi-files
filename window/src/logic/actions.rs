@@ -1,0 +1,743 @@
+//! Everything that can be done, as a list to find it in by typing (Ctrl+K), and a short menu of it for the pointer.
+//! What an action does is what its key does, so the two cannot differ.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use files_core::entry::{Column, Entry};
+use files_core::history::Step;
+use files_core::views::Kind;
+use mochi_ui::edit::{Editor, Modifiers};
+
+use super::{Area, Ask, State, Target, vk};
+
+/// How far Page Up and Page Down go in the list.
+const PAGE: usize = 8;
+
+const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
+const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
+const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
+const BOTH: Modifiers = Modifiers { shift: true, ..CTRL };
+const ALT: Modifiers = Modifiers { alt: true, ..NONE };
+
+/// Something that can be done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    Open,
+    OpenTab,
+    Cut,
+    Copy,
+    CopyPath,
+    Rename,
+    Delete,
+    DeleteForGood,
+    Keep,
+    Count,
+    Terminal,
+    Paste,
+    NewFolder,
+    NewFile,
+    Undo,
+    Redo,
+    ChooseAll,
+    Refresh,
+    Path,
+    Up,
+    Back,
+    Forward,
+    Sort(Column),
+    Rows,
+    Grid,
+    InColumns,
+    Columns,
+    Split,
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    PinTab,
+    NameTab,
+    NewWindow,
+    Jobs,
+    /// The whole list, from the short menu.
+    All,
+}
+
+/// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
+const ALL: [Action; 38] = [
+    Action::Open,
+    Action::OpenTab,
+    Action::Cut,
+    Action::Copy,
+    Action::CopyPath,
+    Action::Rename,
+    Action::Delete,
+    Action::DeleteForGood,
+    Action::Keep,
+    Action::Count,
+    Action::Terminal,
+    Action::Paste,
+    Action::NewFolder,
+    Action::NewFile,
+    Action::Undo,
+    Action::Redo,
+    Action::ChooseAll,
+    Action::Refresh,
+    Action::Path,
+    Action::Up,
+    Action::Back,
+    Action::Forward,
+    Action::Sort(Column::Name),
+    Action::Sort(Column::Modified),
+    Action::Sort(Column::Kind),
+    Action::Sort(Column::Size),
+    Action::Rows,
+    Action::Grid,
+    Action::InColumns,
+    Action::Columns,
+    Action::Split,
+    Action::NewTab,
+    Action::CloseTab,
+    Action::ReopenTab,
+    Action::PinTab,
+    Action::NameTab,
+    Action::NewWindow,
+    Action::Jobs,
+];
+
+/// The short menu, when something is chosen and when nothing is.
+const FOR_CHOSEN: [Action; 10] = [
+    Action::Open,
+    Action::OpenTab,
+    Action::Cut,
+    Action::Copy,
+    Action::CopyPath,
+    Action::Rename,
+    Action::Delete,
+    Action::Keep,
+    Action::Terminal,
+    Action::All,
+];
+const FOR_FOLDER: [Action; 7] =
+    [Action::Paste, Action::NewFolder, Action::NewFile, Action::Undo, Action::CopyPath, Action::Terminal, Action::All];
+
+impl Action {
+    /// The key that does it, if there is one.
+    pub fn key(self) -> Option<(u16, Modifiers)> {
+        Some(match self {
+            Self::Open => (vk::ENTER, NONE),
+            Self::OpenTab => (vk::ENTER, CTRL),
+            Self::Cut => (vk::X, CTRL),
+            Self::Copy => (vk::C, CTRL),
+            Self::CopyPath => (vk::C, BOTH),
+            Self::Rename => (vk::F2, NONE),
+            Self::Delete => (vk::DELETE, NONE),
+            Self::DeleteForGood => (vk::DELETE, SHIFT),
+            Self::Keep => (vk::D, BOTH),
+            Self::Count => (vk::I, CTRL),
+            Self::Paste => (vk::V, CTRL),
+            Self::NewFolder => (vk::N, BOTH),
+            Self::NewFile => (vk::F, BOTH),
+            Self::Undo => (vk::Z, CTRL),
+            Self::Redo => (vk::Y, CTRL),
+            Self::ChooseAll => (vk::A, CTRL),
+            Self::Refresh => (vk::F5, NONE),
+            Self::Path => (vk::L, CTRL),
+            Self::Up => (vk::UP, ALT),
+            Self::Back => (vk::LEFT, ALT),
+            Self::Forward => (vk::RIGHT, ALT),
+            Self::Rows => (vk::SIX, BOTH),
+            Self::Grid => (vk::TWO, BOTH),
+            Self::InColumns => (vk::THREE, BOTH),
+            Self::Columns => (vk::H, BOTH),
+            Self::Split => (vk::S, BOTH),
+            Self::NewTab => (vk::T, CTRL),
+            Self::CloseTab => (vk::W, CTRL),
+            Self::ReopenTab => (vk::T, BOTH),
+            Self::PinTab => (vk::P, BOTH),
+            Self::NameTab => (vk::R, BOTH),
+            Self::NewWindow => (vk::N, CTRL),
+            Self::Jobs => (vk::J, CTRL),
+            Self::All => (vk::K, CTRL),
+            Self::Terminal | Self::Sort(_) => return None,
+        })
+    }
+
+    /// That key, for people.
+    pub fn key_words(self) -> String {
+        let Some((key, held)) = self.key() else { return String::new() };
+        let name = match key {
+            vk::ENTER => "Enter".into(),
+            vk::DELETE => "Delete".into(),
+            vk::UP => "Up".into(),
+            vk::LEFT => "Left".into(),
+            vk::RIGHT => "Right".into(),
+            vk::F2 => "F2".into(),
+            vk::F5 => "F5".into(),
+            // Digits and letters are numbered as they are written.
+            _ => char::from(key as u8).to_string(),
+        };
+        let with = [(held.ctrl, "Ctrl+"), (held.alt, "Alt+"), (held.shift, "Shift+")];
+        with.into_iter().filter(|(held, _)| *held).map(|(_, with)| with).collect::<String>() + &name
+    }
+
+    /// Other words that people look for it by.
+    fn also(self) -> &'static str {
+        match self {
+            Self::OpenTab => "beside",
+            Self::Cut => "move",
+            Self::Copy => "duplicate",
+            Self::CopyPath => "clipboard full name",
+            Self::Rename => "name",
+            Self::Delete => "recycle bin remove trash",
+            Self::DeleteForGood => "permanently remove erase",
+            Self::Keep => "favourite favorite pin bookmark",
+            Self::Count => "folder size properties how much",
+            Self::Terminal => "command prompt powershell console shell",
+            Self::Paste => "insert",
+            Self::NewFolder => "create make directory",
+            Self::NewFile => "create make document",
+            Self::Redo => "redo",
+            Self::ChooseAll => "select all",
+            Self::Refresh => "refresh reload",
+            Self::Path => "address location open folder",
+            Self::Up => "parent",
+            Self::Sort(Column::Modified) => "order date time newest oldest",
+            Self::Sort(Column::Kind) => "order type extension",
+            Self::Sort(Column::Size) => "order largest smallest",
+            Self::Sort(_) => "order alphabet",
+            Self::Rows => "view details list",
+            Self::Grid => "view icons tiles large",
+            Self::InColumns => "view miller",
+            Self::Columns => "headings width",
+            Self::Split => "side by side split pane dual",
+            Self::ReopenTab => "reopen undo closed",
+            Self::PinTab => "pinned",
+            Self::NameTab => "rename",
+            Self::NewWindow => "open",
+            Self::Jobs => "copying moving progress pause stop",
+            _ => "",
+        }
+    }
+}
+
+/// Where the list of actions is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum At {
+    /// In the middle, whole, with a field to find one by typing.
+    Middle,
+    /// The short one, where the pointer is, DIPs, or below the row with the cursor.
+    Pointer(f32, f32),
+    Cursor,
+}
+
+/// The list of actions, while it is shown.
+#[derive(Clone, Debug)]
+pub struct Actions {
+    pub at: At,
+    /// What is typed to find one.
+    pub text: Editor,
+    /// The one with the keyboard on it. It stays on that one when others come or go, and is on none when it goes itself:
+    /// Enter pressed just then was not meant for another.
+    on: Option<Action>,
+    /// How far a touchpad has scrolled towards the next line.
+    rolled: f64,
+}
+
+/// What a panel over the list has lines about.
+#[derive(Clone, Debug)]
+pub enum Menu {
+    /// A favourite, by its folder.
+    Favourite {
+        path: PathBuf,
+        line: usize,
+    },
+    Actions(Actions),
+}
+
+/// How well `words` and `also` fit what was typed: the better, the lower. None when they do not.
+fn fit(typed: &str, words: &str, also: &str) -> Option<u8> {
+    let (words, typed) = (words.to_lowercase(), typed.trim().to_lowercase());
+    if words.starts_with(&typed) {
+        return Some(0);
+    }
+    let starts = |text: &str, part: &str| text.split([' ', ',']).any(|word| word.starts_with(part));
+    if typed.split_whitespace().all(|part| starts(&words, part)) {
+        return Some(1);
+    }
+    typed.split_whitespace().all(|part| starts(&words, part) || starts(also, part)).then_some(2)
+}
+
+impl State {
+    /// The only entry that is chosen, with the cursor on it: what opens or gets another name.
+    fn only(&self) -> Option<&Entry> {
+        let entry = self.entries.get(self.cursor?)?;
+        (self.chosen.count == 1 && entry.chosen && !self.arriving).then_some(entry)
+    }
+
+    /// Whether `action` means something now.
+    fn can(&self, action: Action) -> bool {
+        let any = self.chosen.count > 0;
+        let folder = || self.entries.iter().any(|entry| entry.chosen && entry.folder);
+        match action {
+            Action::Open | Action::Rename => self.only().is_some(),
+            Action::OpenTab => self.only().is_some_and(|entry| entry.folder),
+            Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
+            Action::Keep => !any || folder(),
+            Action::Count => self.chosen.uncounted > 0,
+            Action::Up => self.can_go(Step::Up),
+            Action::Back => self.can_go(Step::Back),
+            Action::Forward => self.can_go(Step::Forward),
+            Action::ChooseAll => self.chosen.count < self.entries.len(),
+            Action::Rows => self.kind() != Kind::Details,
+            Action::Grid => self.kind() != Kind::Grid,
+            Action::InColumns => self.kind() != Kind::Columns,
+            Action::Split => self.wide || self.other().is_some(),
+            Action::ReopenTab => self.tabs.may_reopen(),
+            _ => true,
+        }
+    }
+
+    /// What `action` does now, in words.
+    pub fn action_words(&self, action: Action) -> String {
+        let several = self.chosen.count > 1;
+        match action {
+            Action::Open => "Open",
+            Action::OpenTab => "Open in a new tab",
+            Action::Cut => "Cut",
+            Action::Copy => "Copy",
+            Action::CopyPath if several => "Copy the paths",
+            Action::CopyPath => "Copy the path",
+            Action::Rename => "Rename",
+            Action::Delete => "Delete",
+            Action::DeleteForGood => "Delete for good…",
+            Action::Keep if self.chosen.count == 0 => "Keep this folder in the sidebar",
+            Action::Keep => "Keep in the sidebar",
+            Action::Count => "Count the size",
+            Action::Terminal if self.only().is_some_and(|entry| entry.folder) => "Open a terminal in it",
+            Action::Terminal => "Open a terminal here",
+            Action::Paste => "Paste",
+            Action::NewFolder => "New folder",
+            Action::NewFile => "New text file",
+            Action::Undo => "Undo",
+            Action::Redo => "Do again what was undone",
+            Action::ChooseAll => "Choose everything",
+            Action::Refresh => "Read the folder again",
+            Action::Path => "Go to a path…",
+            Action::Up => "Go to the folder above",
+            Action::Back => "Back",
+            Action::Forward => "Forward",
+            Action::Sort(column) => {
+                let turned = if self.order.column == column { ", the other way round" } else { "" };
+                return format!("Sort by {}{turned}", column.title().to_lowercase());
+            }
+            Action::Rows => "Show as rows",
+            Action::Grid => "Show as a grid",
+            Action::InColumns => "Show in columns",
+            Action::Columns => "Choose the columns of the list…",
+            Action::Split if self.other().is_some() => "One folder again",
+            Action::Split => "Two folders side by side",
+            Action::NewTab => "New tab",
+            Action::CloseTab => "Close this tab",
+            Action::ReopenTab => "Bring back the last closed tab",
+            Action::PinTab if self.tabs.is_pinned() => "Unpin this tab",
+            Action::PinTab => "Pin this tab",
+            Action::NameTab => "Name this tab",
+            Action::NewWindow => "New window on this folder",
+            Action::Jobs => "Show what is going on",
+            Action::All => "Everything else",
+        }
+        .into()
+    }
+
+    /// What the actions are about: what is chosen, or else the folder.
+    pub fn subject(&self) -> String {
+        match self.chosen.count {
+            0 => self.title(),
+            1 => {
+                let only = self.only().or_else(|| self.entries.iter().find(|entry| entry.chosen));
+                only.map_or(String::new(), |entry| entry.name.clone())
+            }
+            count => format!("{count} items"),
+        }
+    }
+
+    /// The list of actions, while it is shown.
+    pub fn actions(&self) -> Option<&Actions> {
+        if let Some(Menu::Actions(actions)) = &self.menu { Some(actions) } else { None }
+    }
+
+    pub(super) fn actions_mut(&mut self) -> Option<&mut Actions> {
+        if let Some(Menu::Actions(actions)) = &mut self.menu { Some(actions) } else { None }
+    }
+
+    /// The actions in it, the best first when something is typed.
+    pub fn listed_actions(&self) -> Vec<Action> {
+        let Some(actions) = self.actions() else { return Vec::new() };
+        let all: &[Action] = match actions.at {
+            At::Middle => &ALL,
+            _ if self.chosen.count > 0 => &FOR_CHOSEN,
+            _ => &FOR_FOLDER,
+        };
+        let can = all.iter().copied().filter(|action| self.can(*action));
+        if actions.text.trim().is_empty() {
+            return can.collect();
+        }
+        let fits = |action: Action| Some((fit(&actions.text, &self.action_words(action), action.also())?, action));
+        let mut found: Vec<(u8, Action)> = can.filter_map(fits).collect();
+        found.sort_by_key(|(fit, _)| *fit);
+        found.into_iter().map(|(_, action)| action).collect()
+    }
+
+    /// The one with the keyboard on it.
+    pub fn action_on(&self) -> Option<Action> {
+        self.actions()?.on
+    }
+
+    pub fn put_on_action(&mut self, action: Action) {
+        if let Some(actions) = self.actions_mut() {
+            actions.on = Some(action);
+        }
+    }
+
+    /// Shows the actions, with the keyboard on the first.
+    pub(super) fn show_actions(&mut self, at: At) {
+        self.end_naming();
+        self.let_go();
+        (self.typing, self.picking, self.question, self.tabs.looking) = (None, None, None, None);
+        if self.chosen.count == 1 && self.only().is_none() {
+            // The cursor was moved away from it with Ctrl. What is said to be done is done to the chosen one.
+            self.cursor = self.entries.iter().position(|entry| entry.chosen);
+        }
+        self.menu = Some(Menu::Actions(Actions { at, text: Editor::default(), on: None, rolled: 0.0 }));
+        self.first_action();
+    }
+
+    /// What is typed is another now: the best action has the keyboard.
+    pub(super) fn first_action(&mut self) {
+        let first = self.listed_actions().first().copied();
+        if let Some(actions) = self.actions_mut() {
+            actions.on = first;
+        }
+    }
+
+    /// Moves the keyboard by so many lines, as far as there are any.
+    fn move_action(&mut self, by: isize) {
+        let all = self.listed_actions();
+        let Some(last) = all.len().checked_sub(1) else { return };
+        let on = self.action_on().and_then(|on| all.iter().position(|action| *action == on));
+        let to = on.map_or(if by < 0 { last } else { 0 }, |on| on.saturating_add_signed(by).min(last));
+        self.put_on_action(all[to]);
+    }
+
+    /// The wheel turned by so many notches over the window, up when above 0.
+    pub fn roll_actions(&mut self, notches: f64) {
+        let Some(actions) = self.actions_mut() else { return };
+        actions.rolled -= notches * 2.0;
+        let whole = actions.rolled.trunc();
+        actions.rolled -= whole;
+        self.move_action(whole as isize);
+    }
+
+    /// Does it, if it still can be done, and closes the list.
+    pub(super) fn act(&mut self, action: Action) -> Option<Ask> {
+        self.menu = None;
+        if !self.can(action) {
+            return None;
+        }
+        self.area = Area::List;
+        match (action.key(), action) {
+            (Some((key, held)), _) => self.key(key, held),
+            (None, Action::Sort(column)) => self.press(&Target::Column(column), 1, NONE),
+            (None, _) => {
+                let folder = self.only().filter(|entry| entry.folder);
+                Some(Ask::Terminal(folder.map_or(self.here().into(), |entry| self.here().join(entry.file_name()))))
+            }
+        }
+    }
+
+    /// The paths of what is chosen, or that of the folder, each on a line.
+    pub(super) fn copy_path(&self) -> Ask {
+        let mut out = OsString::new();
+        for entry in self.entries.iter().filter(|entry| entry.chosen) {
+            if !out.is_empty() {
+                out.push("\r\n");
+            }
+            out.push(self.here().join(entry.file_name()));
+        }
+        Ask::Text(if out.is_empty() { self.here().into() } else { out })
+    }
+
+    /// The right button came down on `target` at `at`, DIPs: in a list, what can be done there is shown.
+    pub fn right_click(&mut self, target: Option<&Target>, at: (f32, f32)) -> Option<Ask> {
+        if self.tabs.taken.is_some() {
+            return None;
+        }
+        match target {
+            Some(Target::There(inner))
+                if matches!(inner.inner(), Target::Row(_) | Target::Space | Target::Near(..)) =>
+            {
+                return if self.switch() { self.right_click(Some(inner), at) } else { None };
+            }
+            Some(Target::Near(slot, inner)) => {
+                let ask = self.visit(*slot);
+                self.right_click(Some(inner), at);
+                return ask;
+            }
+            Some(Target::Row(index)) if !self.arriving => {
+                self.notice = None;
+                self.end_naming();
+                self.area = Area::List;
+                match self.entries.get(*index) {
+                    // All that is chosen is meant.
+                    Some(entry) if entry.chosen => self.cursor = Some(*index),
+                    _ => self.choose(*index, NONE),
+                }
+                self.show_actions(At::Pointer(at.0, at.1));
+            }
+            Some(Target::Space) => {
+                self.notice = None;
+                self.area = Area::List;
+                self.choose_none();
+                self.show_actions(At::Pointer(at.0, at.1));
+            }
+            Some(Target::Actions | Target::Act(_)) => {}
+            target => self.press_right(target),
+        }
+        None
+    }
+
+    /// A character typed while the actions are shown. In the short menu, it begins to look among all of them.
+    pub(super) fn type_action(&mut self, ch: char) -> Option<Ask> {
+        let on = self.action_on();
+        let actions = self.actions_mut()?;
+        let short = actions.at != At::Middle;
+        if short && ch == ' ' {
+            return on.and_then(|on| self.act(on));
+        }
+        if actions.text.type_char(ch) {
+            actions.at = At::Middle;
+            self.first_action();
+        }
+        None
+    }
+
+    /// A key while the actions are shown. None when it means what it always does.
+    pub(super) fn actions_key(&mut self, key: u16, held: Modifiers) -> Option<Option<Ask>> {
+        let short = self.actions()?.at != At::Middle;
+        match key {
+            vk::K if held.ctrl && short => self.show_actions(At::Middle),
+            vk::K if held.ctrl => self.menu = None,
+            vk::ESCAPE | vk::TAB | vk::MENU => self.menu = None,
+            _ if held.ctrl || held.alt => {
+                self.menu = None;
+                return None;
+            }
+            vk::UP => self.move_action(-1),
+            vk::DOWN => self.move_action(1),
+            vk::PAGE_UP => self.move_action(-(PAGE as isize)),
+            vk::PAGE_DOWN => self.move_action(PAGE as isize),
+            vk::HOME => self.move_action(-(ALL.len() as isize)),
+            vk::END => self.move_action(ALL.len() as isize),
+            vk::ENTER => {
+                let on = self.action_on().filter(|on| self.listed_actions().contains(on));
+                return Some(on.and_then(|on| self.act(on)));
+            }
+            // As the lines say.
+            vk::DELETE | vk::F1..=vk::F24 => {
+                self.menu = None;
+                return None;
+            }
+            _ => {}
+        }
+        Some(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use files_services::{Job, Told};
+    use mochi_ui::edit::{Edit, To};
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    fn state() -> State {
+        let mut state = State::new(r"C:\work".into());
+        state.fit(320.0);
+        state.widen(850.0);
+        let entry = |name: &str| Entry::new(name.into(), !name.contains('.'), 0, 0, false);
+        state.listed(Ok(["a", "b", "c.txt", "d.txt"].map(entry).into()));
+        state
+    }
+
+    fn write(s: &mut State, text: &str) -> Option<Ask> {
+        text.chars().filter_map(|ch| s.type_char(ch, Instant::now())).last()
+    }
+
+    fn at(name: &str) -> PathBuf {
+        PathBuf::from(r"C:\work").join(name)
+    }
+
+    #[test]
+    fn an_action_is_found_by_typing_and_done_as_by_its_key() {
+        let mut s = state();
+        s.press(&Target::Row(2), 1, NONE);
+        s.key(vk::K, CTRL);
+        assert_eq!((s.subject().as_str(), s.action_on()), ("c.txt", Some(Action::Open)));
+        write(&mut s, "trash");
+        assert_eq!(s.listed_actions(), [Action::Delete], "by what others call it");
+        s.key(vk::ENTER, NONE);
+        assert_eq!(s.jobs(), [Job::Delete { paths: vec![at("c.txt")], for_good: false }]);
+        assert!(s.menu.is_none());
+
+        s.key(vk::K, CTRL);
+        write(&mut s, "sort siz");
+        s.key(vk::ENTER, NONE);
+        assert_eq!(s.order.column, Column::Size);
+        s.key(vk::K, CTRL);
+        write(&mut s, "sort size");
+        assert_eq!(s.action_words(s.action_on().unwrap()), "Sort by size, the other way round");
+        s.edit(Edit::Erase(To::Start), &RefCell::default());
+        assert_eq!(s.action_on(), Some(Action::Open), "from the first again");
+        write(&mut s, "zzz");
+        assert_eq!((s.listed_actions().len(), s.key(vk::ENTER, NONE)), (0, None));
+        s.key(vk::ESCAPE, NONE);
+        assert!(s.menu.is_none() && s.chosen.count == 1);
+    }
+
+    #[test]
+    fn what_starts_with_the_letters_comes_first() {
+        let mut s = state();
+        s.press(&Target::Row(0), 1, NONE);
+        s.key(vk::K, CTRL);
+        write(&mut s, "re");
+        assert_eq!(s.listed_actions()[..2], [Action::Rename, Action::Refresh]);
+        assert!(s.listed_actions().contains(&Action::Delete), "recycle, remove");
+    }
+
+    #[test]
+    fn every_action_has_words_and_a_key_that_does_something() {
+        let s = state();
+        let mut words: Vec<String> = ALL.iter().map(|action| s.action_words(*action)).collect();
+        words.sort();
+        words.dedup();
+        assert_eq!(words.len(), ALL.len());
+        let mut keys: Vec<String> = ALL.iter().filter(|a| a.key().is_some()).map(|a| a.key_words()).collect();
+        assert!(keys.contains(&"Ctrl+Shift+N".into()) && keys.contains(&"Alt+Left".into()), "{keys:?}");
+        let count = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), count);
+    }
+
+    #[test]
+    fn a_right_click_chooses_what_it_is_on_unless_that_is_chosen() {
+        let mut s = state();
+        s.press(&Target::Row(0), 1, NONE);
+        s.press(&Target::Row(2), 1, CTRL);
+        s.right_click(Some(&Target::Row(0)), (300.0, 100.0));
+        assert_eq!((s.subject().as_str(), s.chosen.count), ("2 items", 2));
+        assert!(!s.listed_actions().contains(&Action::Rename), "of several");
+        s.right_click(Some(&Target::Row(3)), (300.0, 100.0));
+        assert_eq!((s.subject().as_str(), s.action_on()), ("d.txt", Some(Action::Open)));
+        assert!(!s.listed_actions().contains(&Action::OpenTab), "a file");
+        s.right_click(Some(&Target::Space), (300.0, 300.0));
+        assert_eq!((s.subject().as_str(), s.action_on()), ("work", Some(Action::Paste)));
+        s.press(&Target::Act(Action::NewFolder), 1, NONE);
+        assert_eq!((s.jobs(), s.menu.is_none()), (vec![Job::NewFolder(r"C:\work".into())], true));
+    }
+
+    #[test]
+    fn letters_in_the_short_menu_look_among_all_and_its_keys_work() {
+        let mut s = state();
+        s.right_click(Some(&Target::Row(1)), (300.0, 100.0));
+        write(&mut s, "pin");
+        assert_eq!((s.actions().unwrap().at, s.action_on()), (At::Middle, Some(Action::PinTab)));
+        s.right_click(Some(&Target::Row(1)), (300.0, 100.0));
+        s.key(vk::F2, NONE);
+        assert!(s.menu.is_none() && s.renaming().is_some());
+        s.key(vk::ESCAPE, NONE);
+        s.key(vk::MENU, NONE);
+        assert_eq!(s.actions().unwrap().at, At::Cursor);
+        s.key(vk::K, CTRL);
+        assert_eq!(s.actions().unwrap().at, At::Middle);
+        s.key(vk::K, CTRL);
+        assert!(s.menu.is_none());
+    }
+
+    #[test]
+    fn a_job_that_ends_meanwhile_does_not_change_what_the_actions_are_about() {
+        let mut s = state();
+        s.press(&Target::Row(2), 1, NONE);
+        s.key(vk::K, CTRL);
+        s.key(vk::DOWN, NONE);
+        let on = s.action_on();
+        let new = Entry::new("New folder".into(), true, 0, 0, false);
+        s.told(Told::Made { path: at("New folder"), entry: new.clone(), fresh: true });
+        s.told(Told::Restored {
+            back: vec![(at("x.txt"), Entry::new("x.txt".into(), false, 0, 0, false))],
+            problem: None,
+        });
+        assert_eq!((s.subject().as_str(), s.action_on(), s.renaming().is_none()), ("c.txt", on, true));
+        assert_eq!(s.entries.len(), 6);
+
+        s.changed(vec![files_core::changes::Change::Gone("c.txt".into())]);
+        assert_eq!(s.key(vk::ENTER, NONE), None, "what it was about is gone, and nothing takes its place");
+        assert!(s.jobs().is_empty());
+    }
+
+    #[test]
+    fn the_chosen_one_is_meant_wherever_the_cursor_is() {
+        let mut s = state();
+        s.press(&Target::Row(2), 1, NONE);
+        s.key(vk::UP, CTRL);
+        s.key(vk::K, CTRL);
+        assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Open(at("c.txt"))));
+    }
+
+    #[test]
+    fn paths_and_a_terminal_are_of_what_is_chosen_or_the_folder() {
+        let mut s = state();
+        assert_eq!(s.key(vk::C, BOTH), Some(Ask::Text(r"C:\work".into())));
+        s.press(&Target::Row(0), 1, NONE);
+        s.key(vk::K, CTRL);
+        write(&mut s, "terminal");
+        assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Terminal(at("a"))));
+        s.press(&Target::Row(2), 1, CTRL);
+        assert_eq!(s.key(vk::C, BOTH), Some(Ask::Text("C:\\work\\a\r\nC:\\work\\c.txt".into())));
+        s.key(vk::K, CTRL);
+        write(&mut s, "powershell");
+        assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Terminal(r"C:\work".into())));
+    }
+
+    #[test]
+    fn a_key_that_is_only_held_does_nothing_by_itself() {
+        // Windows sends Ctrl alone before every Ctrl with something.
+        let press = |s: &mut State, key: u16, held: Modifiers| {
+            for (is, alone, before) in [(held.ctrl, vk::CONTROL, CTRL), (held.shift, vk::SHIFT, held)] {
+                if is {
+                    s.key(alone, before);
+                }
+            }
+            s.key(key, held)
+        };
+        let mut s = state();
+        s.notice = Some("c.txt is open in Word".into());
+        let job = Job::Delete { paths: vec![at("c.txt")], for_good: false };
+        s.offer_again(Some(job.clone()));
+        press(&mut s, vk::R, CTRL);
+        assert_eq!(s.jobs(), [job], "it is still said, so it can be tried again");
+        press(&mut s, vk::H, BOTH);
+        press(&mut s, vk::DOWN, CTRL);
+        assert_eq!(s.picking, Some(1), "the panel stays");
+        s.key(vk::ESCAPE, NONE);
+        s.press(&Target::Row(2), 1, NONE);
+        s.key(vk::F2, NONE);
+        s.key(vk::CONTROL, CTRL);
+        assert!(s.renaming().is_some());
+        s.key(vk::ESCAPE, NONE);
+        press(&mut s, vk::K, CTRL);
+        press(&mut s, vk::K, CTRL);
+        assert!(s.menu.is_none(), "closed, not opened anew");
+    }
+}

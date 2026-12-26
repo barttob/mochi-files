@@ -109,6 +109,15 @@ impl Tabs {
         self.list.iter_mut().chain(closed).filter_map(|tab| tab.state.as_deref_mut())
     }
 
+    /// Whether the tab shown is pinned.
+    pub(super) fn is_pinned(&self) -> bool {
+        self.list[self.at].pinned
+    }
+
+    pub(super) fn may_reopen(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
     fn pinned(&self) -> usize {
         self.list.iter().filter(|tab| tab.pinned).count()
     }

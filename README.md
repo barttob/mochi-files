@@ -34,6 +34,9 @@ cargo run --release -- C:\Users
 | Ctrl+Shift+N, Ctrl+Shift+F | a new folder, a new text file |
 | Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
 | Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |
+| Ctrl+K | everything that can be done with what is chosen, or with the folder. Type to find it: "path", "sort size", "terminal" |
+| A right click, the menu key, Shift+F10 | the same in short. Letters look among everything |
+| Ctrl+Shift+C | copy the paths of what is chosen, or of the folder, as text |
 | Ctrl+J | everything that is going on, each to be paused or stopped |
 | Ctrl+R | when something did not go, as with a file open in another program: try again; without the rights: do it as administrator, after Windows has asked |
 | Delete | what is chosen goes to the Recycle Bin |

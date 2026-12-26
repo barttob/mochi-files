@@ -107,7 +107,9 @@ impl State {
         self.show_changes(&paths, |_| entries.next().map(|(_, entry)| Change::Is(entry)));
         let here = paths.iter().filter(|path| path.parent() == Some(self.here()));
         let here: Vec<usize> = here.filter_map(|path| self.position(path.file_name()?)).collect();
-        if let (Some(&first), false) = (here.iter().min(), self.arriving) {
+        // Not while the actions for what is chosen are shown: they would be about these from then on.
+        let busy = self.arriving || self.actions().is_some();
+        if let (Some(&first), false) = (here.iter().min(), busy) {
             self.area = Area::List;
             self.choose(first, Modifiers::default());
             here.into_iter().for_each(|index| self.entries[index].chosen = true);

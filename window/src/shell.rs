@@ -286,6 +286,8 @@ impl Files {
             }
             Some(Ask::Clip { paths, cut }) => self.desk.clip(paths, cut),
             Some(Ask::Paste(into)) => self.desk.paste(into),
+            Some(Ask::Text(text)) => self.desk.clip_text(text),
+            Some(Ask::Terminal(folder)) => self.desk.open_terminal(folder),
             Some(Ask::Reply(job, reply)) => self.desk.reply(job, reply),
             Some(Ask::Pause(job, paused)) => self.desk.pause(job, paused),
             Some(Ask::Stop(job)) => self.desk.stop(job),
@@ -791,7 +793,15 @@ impl Files {
             }
             WindowEvent::MouseDown { button: MouseButton::Right, x, y, .. } => {
                 let target = self.target(x, y);
-                self.state.press_right(target.as_ref());
+                let at = (x as f32 / self.scale(), y as f32 / self.scale());
+                let ask = self.state.right_click(target.as_ref(), at);
+                self.ask(ask);
+                self.pointer = Some((x, y));
+                self.paint();
+                self.point();
+            }
+            WindowEvent::Wheel { delta, x, y } if self.state.actions().is_some() => {
+                self.state.roll_actions(f64::from(delta) / f64::from(WHEEL_DELTA));
                 self.pointer = Some((x, y));
                 self.paint();
                 self.point();

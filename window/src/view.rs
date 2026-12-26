@@ -19,7 +19,7 @@ use mochi_ui::edit::{Editor, Modifiers};
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Area, Menu, Question, Shown, Spot, State, Taken, Target};
+use crate::logic::{Action, Area, At, FAVOURITE_LINES, Question, Shown, Spot, State, Taken, Target};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -76,6 +76,12 @@ const JOB_BUTTON: f32 = 30.0;
 /// How wide the menu of a favourite is, and at most what follows the pointer when it carries a folder.
 const MENU: f32 = 240.0;
 const CARRIED: f32 = 220.0;
+/// The list of actions: how wide it is, whole and short, how many are in sight at most, and what is above them: what
+/// they are about, and the field to find one in.
+const ACTIONS: (f32, f32) = (440.0, 280.0);
+const ACTIONS_SEEN: usize = 10;
+const ACTIONS_ABOUT: f32 = 26.0;
+const ACTIONS_FIELD: f32 = 34.0;
 /// How wide and high a question is, and what is around the words and answers in it.
 const QUESTION: (f32, f32) = (340.0, 148.0);
 const QUESTION_EDGE: f32 = 16.0;
@@ -484,6 +490,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.jobs(state, pane.footer);
         draw.picker(state, pane.columns);
         draw.menu(state);
+        draw.actions(state, pane.list);
         draw.carried(state);
         draw.question(state);
         draw.taken(state);
@@ -742,27 +749,102 @@ impl Draw<'_> {
 
     /// What can be done with a favourite, under it.
     fn menu(&mut self, state: &State) {
-        let Some((menu, index)) = state.menu.as_ref().zip(state.menu_at()) else { return };
-        let p = self.theme.palette;
+        let Some((index, on)) = state.menu_at() else { return };
         let size = (self.frame.width, self.frame.height);
         let place = places_seen(state, size).into_iter().find(|(i, _)| *i == index).filter(|_| size.0 >= SIDEBAR_FROM);
         let under = place.map_or(CAPTION_HEIGHT, |(_, rect)| rect.bottom());
-        let height = Menu::LINES.len() as f32 * OFFER + 2.0 * PANEL_EDGE;
+        let height = FAVOURITE_LINES.len() as f32 * OFFER + 2.0 * PANEL_EDGE;
         let y = (under + 2.0).min(self.frame.height - height - PANEL_EDGE);
         let panel = RectF::new(PAD, y, MENU, height);
         self.panel(panel);
         self.look.hits.push((panel, Target::Menu));
         let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, OFFER);
-        for (i, (words, key)) in Menu::LINES.into_iter().enumerate() {
-            let target = Target::Line(i);
-            let pointed = self.hovers(&target);
-            self.back(rect, false, menu.line == i, pointed);
-            let wide = self.measure.text(key, &self.font(TextSize::Caption)).0 + 2.0;
-            let after = RectF::new(rect.right() - INSET - wide, rect.y, wide, rect.h);
-            self.text(after, key, TextSize::Caption, p.text_muted);
-            let room = RectF::new(rect.x + INSET, rect.y, after.x - rect.x - 2.0 * INSET, rect.h);
-            self.text(room, words, TextSize::Body, p.text);
-            self.look.hits.push((rect, target));
+        for (i, (words, key)) in FAVOURITE_LINES.into_iter().enumerate() {
+            self.line(rect, rect.x + INSET, words, key, on == i, Target::Line(i));
+            rect.y += OFFER;
+        }
+    }
+
+    /// A line of a menu, its words from `x` on, with the key that does the same.
+    fn line(&mut self, rect: RectF, x: f32, words: &str, key: &str, keyboard: bool, target: Target) {
+        let p = self.theme.palette;
+        let pointed = self.hovers(&target);
+        self.back(rect, false, keyboard, pointed);
+        let wide = self.measure.text(key, &self.font(TextSize::Caption)).0 + 2.0;
+        let after = RectF::new(rect.right() - INSET - wide, rect.y, wide, rect.h);
+        self.text(after, key, TextSize::Caption, p.text_muted);
+        self.text(RectF::new(x, rect.y, after.x - x - INSET, rect.h), words, TextSize::Body, p.text);
+        self.look.hits.push((rect, target));
+    }
+
+    /// The list of actions: whole in the middle of the window with a field to find one in, or short beside the pointer or
+    /// the row with the cursor in `list`.
+    fn actions(&mut self, state: &State, list: RectF) {
+        let Some(actions) = state.actions() else { return };
+        let p = self.theme.palette;
+        let all = state.listed_actions();
+        let (width, height) = (self.frame.width, self.frame.height);
+        let whole = actions.at == At::Middle;
+        let head = if whole { ACTIONS_ABOUT + ACTIONS_FIELD + 4.0 } else { 0.0 };
+        // Where it begins, or in a window too low for that as far up as it has to.
+        let top = if whole { CAPTION_HEIGHT + (height * 0.08).round() } else { CAPTION_HEIGHT };
+        let room = height - top - PAD - 2.0 * PANEL_EDGE - head;
+        let fits = ((room / OFFER) as usize).max(1);
+        let fits = if whole { fits.min(ACTIONS_SEEN) } else { fits }.min(all.len());
+        let high = head + fits.max(usize::from(whole)) as f32 * OFFER + 2.0 * PANEL_EDGE;
+        let wide = if whole { ACTIONS.0 } else { ACTIONS.1 }.min(width - 2.0 * PAD);
+        let (x, y) = match actions.at {
+            At::Middle => (((width - wide) / 2.0).round(), top),
+            At::Pointer(x, y) => (x, y),
+            At::Cursor => {
+                let row = state.cursor.map(Target::Row);
+                let hit = self.look.hits.iter().find(|(_, target)| Some(target) == row.as_ref());
+                let row = hit.map(|(rect, _)| *rect).filter(|rect| rect.bottom() <= list.bottom());
+                row.map_or((list.x, list.y), |rect| (rect.x + NAME_FROM, rect.bottom()))
+            }
+        };
+        let x = x.min(width - wide - PANEL_EDGE).max(PANEL_EDGE);
+        let y = y.min(height - high - PANEL_EDGE).max(CAPTION_HEIGHT);
+        let panel = RectF::new(x.round(), y.round(), wide, high);
+        self.panel(panel);
+        self.look.hits.push((panel, Target::Actions));
+        let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, OFFER);
+        if whole {
+            let about = RectF { x: rect.x + INSET, w: rect.w - 2.0 * INSET, h: ACTIONS_ABOUT, ..rect };
+            self.text(about, state.subject(), TextSize::Caption, p.text_muted);
+            let field = RectF { y: rect.y + ACTIONS_ABOUT, h: ACTIONS_FIELD, ..rect };
+            // Without a ring: the line below has that, and shows what Enter does.
+            self.fill(field, (self.theme.radius * 0.6).round(), p.raised.with_alpha(16));
+            self.icon(RectF { x: field.x + INSET, w: ICON, ..field }, glyph::SEARCH, 14.0, p.text_muted);
+            let inside = RectF::new(field.x + NAME_FROM, field.y, field.w - NAME_FROM - INSET, field.h);
+            if actions.text.is_empty() {
+                // Clear of the caret.
+                let hint = RectF::new(inside.x + 5.0, inside.y, inside.w - 5.0, inside.h);
+                self.text(hint, "What to do", TextSize::Body, p.text_muted);
+            }
+            let font = self.font(TextSize::Body);
+            let caret = font.size * 1.4;
+            self.look.ops.extend(actions.text.draw(inside, caret, &font, p.accent, self.theme, self.measure));
+            rect.y += head;
+            if all.is_empty() {
+                let none = RectF { x: about.x, w: about.w, ..rect };
+                self.text(none, "Nothing is called that", TextSize::Body, p.text_muted);
+            }
+        }
+        let on = state.action_on().and_then(|on| all.iter().position(|action| *action == on));
+        // The one with the keyboard is in the middle of those in sight, as long as there are more on both sides.
+        let from = on.map_or(0, |on| on.saturating_sub(fits / 2)).min(all.len() - fits);
+        if fits < all.len() {
+            let (high, each) = (fits as f32 * OFFER, fits as f32 * OFFER / all.len() as f32);
+            let thumb = (each * fits as f32).max(24.0);
+            let down = (high - thumb) * from as f32 / (all.len() - fits) as f32;
+            self.fill(RectF::new(panel.right() - 4.0, rect.y + down, 2.0, thumb), 1.0, p.raised.with_alpha(60));
+        }
+        for (i, action) in all.into_iter().enumerate().skip(from).take(fits) {
+            let sign = RectF::new(rect.x + INSET, rect.y, ICON, rect.h);
+            let words = state.action_words(action);
+            self.line(rect, rect.x + NAME_FROM, &words, &action.key_words(), on == Some(i), Target::Act(action));
+            self.icon(sign, action_glyph(action), 14.0, p.text_muted);
             rect.y += OFFER;
         }
     }
@@ -1489,6 +1571,38 @@ fn place_glyph(place: &Place) -> char {
     }
 }
 
+fn action_glyph(action: Action) -> char {
+    match action {
+        Action::Open | Action::NewFile => glyph::FILE,
+        Action::Cut => '\u{E8C6}',
+        Action::Copy => glyph::COPY,
+        Action::CopyPath => glyph::LINK,
+        Action::Rename | Action::NameTab => glyph::EDIT,
+        Action::Delete | Action::DeleteForGood => glyph::DELETE,
+        Action::Keep => glyph::BOOKMARK,
+        Action::Count | Action::Path => glyph::SEARCH,
+        Action::Terminal => glyph::TERMINAL,
+        Action::Paste => glyph::PASTE,
+        Action::NewFolder => glyph::FOLDER,
+        Action::Undo => glyph::UNDO,
+        Action::Redo => glyph::REDO,
+        Action::ChooseAll => glyph::CHECKLIST,
+        Action::Refresh => glyph::REFRESH,
+        Action::Up => glyph::ARROW_UP,
+        Action::Back => glyph::CHEVRON_LEFT,
+        Action::Forward => glyph::CHEVRON_RIGHT,
+        Action::Sort(_) => glyph::ARROW_DOWN,
+        Action::Rows | Action::Grid | Action::InColumns | Action::Columns | Action::Split => glyph::ZONES,
+        Action::OpenTab | Action::NewTab => glyph::ADD,
+        Action::CloseTab => glyph::CLOSE,
+        Action::ReopenTab => glyph::HISTORY,
+        Action::PinTab => glyph::PIN,
+        Action::NewWindow => glyph::APP,
+        Action::Jobs => glyph::CLOCK,
+        Action::All => glyph::MORE,
+    }
+}
+
 fn glyph_of(entry: &Entry, theme: &Theme) -> (char, Rgba) {
     if entry.folder {
         return (glyph::FOLDER, theme.palette.accent);
@@ -1599,6 +1713,16 @@ pub fn samples() -> Vec<(&'static str, State)> {
     let mut question = list.clone();
     press(&mut question, 3, false);
     question.key(0x2E, Modifiers { shift: true, ..Modifiers::default() });
+    let mut actions = list.clone();
+    press(&mut actions, 3, false);
+    actions.key(0x4B, Modifiers { ctrl: true, ..Modifiers::default() });
+    let mut found = actions.clone();
+    "tab".chars().for_each(|ch| _ = found.type_char(ch, std::time::Instant::now()));
+    found.key(0x28, Modifiers::default());
+    let mut short = list.clone();
+    short.right_click(Some(&Target::Row(1)), (300.0, 130.0));
+    let mut around = list.clone();
+    around.right_click(Some(&Target::Space), (1000.0, 640.0));
     let mut taken = list.clone();
     let photo = |size, modified| Entry::new("kyoto 1.jpg".into(), false, size, modified, false);
     let clash = Clash {
@@ -1679,6 +1803,10 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("grid", grid),
         ("renaming", renaming),
         ("question", question),
+        ("actions", actions),
+        ("actions-found", found),
+        ("actions-short", short),
+        ("actions-folder", around),
         ("taken", taken),
         ("copying", copying),
         ("held", held),

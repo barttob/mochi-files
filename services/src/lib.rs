@@ -147,6 +147,7 @@ struct Pane {
 enum Clip {
     Put { paths: Vec<PathBuf>, cut: bool },
     Paste(PathBuf),
+    Text(OsString),
 }
 
 /// A job that is not over.
@@ -449,6 +450,11 @@ impl Desk {
         self.use_clipboard(Clip::Put { paths, cut });
     }
 
+    /// Puts `text` on the clipboard.
+    pub fn clip_text(&mut self, text: OsString) {
+        self.use_clipboard(Clip::Text(text));
+    }
+
     /// Asks for the files on the clipboard, for the folder `into`: `News::Pasted`.
     pub fn paste(&mut self, into: PathBuf) {
         self.use_clipboard(Clip::Paste(into));
@@ -456,24 +462,25 @@ impl Desk {
 
     /// One after another, so that pasting right after copying gets what was copied.
     fn use_clipboard(&mut self, clip: Clip) {
-        let clips =
-            self.clips.take().unwrap_or_else(|| {
-                let (tx, orders) = channel();
-                self.work("files-clipboard", move |tell| {
-                    while let Ok(order) = orders.recv() {
-                        let news = match order {
-                            Clip::Put { paths, cut } => {
-                                clip::set(&paths, cut).map(|sequence| News::Clipped(Files { paths, cut, sequence }))
-                            }
-                            Clip::Paste(into) => clip::get().map(|files| News::Pasted { into, files }),
-                        };
-                        tell(news.unwrap_or_else(|_| {
-                            News::Failed("Another program is using the clipboard. Try again".into())
-                        }));
+        let clips = self.clips.take().unwrap_or_else(|| {
+            let (tx, orders) = channel();
+            self.work("files-clipboard", move |tell| {
+                while let Ok(order) = orders.recv() {
+                    let news = match order {
+                        Clip::Put { paths, cut } => {
+                            clip::set(&paths, cut).map(|sequence| Some(News::Clipped(Files { paths, cut, sequence })))
+                        }
+                        Clip::Paste(into) => clip::get().map(|files| Some(News::Pasted { into, files })),
+                        Clip::Text(text) => clip::set_text(&text).map(|()| None),
+                    };
+                    let busy = || News::Failed("Another program is using the clipboard. Try again".into());
+                    if let Some(news) = news.unwrap_or_else(|_| Some(busy())) {
+                        tell(news);
                     }
-                });
-                tx
+                }
             });
+            tx
+        });
         let _ = clips.send(clip);
         self.clips = Some(clips);
     }
@@ -523,6 +530,15 @@ impl Desk {
         self.work("files-open", move |tell| {
             if let Err(error) = open::file(&path) {
                 tell(News::Failed(format!("Cannot open {}: {}", path.display(), error.message())));
+            }
+        });
+    }
+
+    /// Opens a terminal in `folder`.
+    pub fn open_terminal(&self, folder: PathBuf) {
+        self.work("files-open", move |tell| {
+            if let Err(error) = open::terminal(&folder) {
+                tell(News::Failed(format!("Cannot open a terminal in {}: {error}", folder.display())));
             }
         });
     }

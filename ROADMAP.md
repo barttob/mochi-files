@@ -117,11 +117,14 @@ reports and the privacy page are there.
 
 ## Phase 4: doing things
 
-- [ ] Ctrl+K: every action for what is chosen, found by typing (`reference/surfaces/pop/`)
-- [ ] A short context menu of its own; "More" has Windows' own, run in a helper process
+- [x] Ctrl+K: every action for what is chosen, found by typing (`reference/surfaces/pop/`)
+- [x] A short context menu of its own
+    - [ ] Both tried with a real mouse and keyboard, and listened to with Narrator
+- [ ] "More" in it has Windows' own, run in a helper process
 - [ ] Dragging within the window, to and from other programs, to tabs and places; folders open under a resting drag
 - [ ] Renaming many: find and replace, numbers, dates, letters; every new name shown before
-- [ ] Open with, open a terminal here, copy the path, properties
+- [x] Open a terminal here, copy the path
+- [ ] Open with, properties
 - [ ] With Mochi Shell: Add to Pocket, Pin to Box, long copies in the Blob (`docs/mochi.md`)
 - [ ] Shortcuts that can be changed, `[keys]` as in mochi.toml
 

@@ -1,6 +1,7 @@
 //! What the window shows and what keys, clicks and news do to it. Pure: anything to be done outside comes back as an
 //! `Ask`.
 
+mod actions;
 mod change;
 mod clash;
 mod clip;
@@ -29,9 +30,10 @@ use files_services::{Count, Found, Job, Place, Reply};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
+pub use actions::{Action, At, Menu};
 pub use clash::Taken;
 pub use going::Going;
-pub use places::{Carry, Menu};
+pub use places::{Carry, FAVOURITE_LINES};
 pub use question::Question;
 pub use tabs::{Shown, Tabs};
 
@@ -53,6 +55,9 @@ mod vk {
     pub const BACKSPACE: u16 = 0x08;
     pub const TAB: u16 = 0x09;
     pub const ENTER: u16 = 0x0D;
+    pub const SHIFT: u16 = 0x10;
+    pub const CONTROL: u16 = 0x11;
+    pub const ALT: u16 = 0x12;
     pub const ESCAPE: u16 = 0x1B;
     pub const PAGE_UP: u16 = 0x21;
     pub const PAGE_DOWN: u16 = 0x22;
@@ -73,6 +78,7 @@ mod vk {
     pub const H: u16 = 0x48;
     pub const I: u16 = 0x49;
     pub const J: u16 = 0x4A;
+    pub const K: u16 = 0x4B;
     pub const L: u16 = 0x4C;
     pub const N: u16 = 0x4E;
     pub const P: u16 = 0x50;
@@ -88,9 +94,12 @@ mod vk {
     pub const PERIOD: u16 = 0xBE;
     /// The key beside the right Ctrl that opens menus.
     pub const MENU: u16 = 0x5D;
+    pub const F1: u16 = 0x70;
     pub const F2: u16 = 0x71;
     pub const F5: u16 = 0x74;
     pub const F6: u16 = 0x75;
+    pub const F10: u16 = 0x79;
+    pub const F24: u16 = 0x87;
 }
 
 /// Which part the keyboard moves in.
@@ -116,6 +125,9 @@ pub enum Target {
     /// The menu of a favourite, and a line in it by its index.
     Menu,
     Line(usize),
+    /// The list of actions, and one in it.
+    Actions,
+    Act(Action),
     /// The question whether to delete for good, and an answer to it by its index.
     Question,
     Answer(usize),
@@ -278,6 +290,10 @@ pub enum Ask {
     Clip { paths: Vec<PathBuf>, cut: bool },
     /// Paste what is on the clipboard into this folder.
     Paste(PathBuf),
+    /// Put this text on the clipboard.
+    Text(OsString),
+    /// Open a terminal in this folder.
+    Terminal(PathBuf),
     /// What the job with this number is to do about the name that is taken; None when none of it is to be done.
     Reply(u64, Option<Reply>),
     /// Have this job wait, or go on.
@@ -374,7 +390,7 @@ pub struct State {
     naming_place: Option<(PathBuf, Editor)>,
     /// Another name for the entry that has this one is being typed.
     renaming: Option<(OsString, Editor)>,
-    /// The menu of a favourite.
+    /// The menu of a favourite, or the list of actions.
     pub menu: Option<Menu>,
     /// Whether to delete something for good.
     pub question: Option<Question>,
@@ -1042,12 +1058,16 @@ impl State {
         }
     }
 
-    /// The field that takes what is typed, if there is one: the name of a tab, a favourite or a file, or the path.
+    /// The field that takes what is typed, if there is one: the name of a tab, a favourite or a file, what an action is
+    /// looked for by, or the path.
     pub fn field(&mut self) -> Option<&mut Editor> {
-        if self.name_field().is_none() {
-            return self.typing.as_mut().map(|typing| &mut typing.text);
+        if self.name_field().is_some() {
+            return self.name_field();
         }
-        self.name_field()
+        if self.actions().is_some_and(|actions| actions.at == At::Middle) {
+            return self.actions_mut().map(|actions| &mut actions.text);
+        }
+        self.typing.as_mut().map(|typing| &mut typing.text)
     }
 
     /// The same, but only for a name.
@@ -1066,6 +1086,12 @@ impl State {
         self.notice = None;
         if let Some(name) = self.name_field() {
             name.apply(edit, clipboard);
+            return None;
+        }
+        if let Some(actions) = self.actions_mut() {
+            if actions.text.apply(edit, clipboard) == edit::Change::Text {
+                self.first_action();
+            }
             return None;
         }
         let typing = self.typing.as_mut()?;
@@ -1177,6 +1203,12 @@ impl State {
             name.set(text);
             return None;
         }
+        if let Some(actions) = self.actions_mut() {
+            if actions.text.set(text) {
+                self.first_action();
+            }
+            return None;
+        }
         let typing = self.typing.as_mut()?;
         typing.text.set(text).then(|| typing.changed()).flatten()
     }
@@ -1210,6 +1242,8 @@ impl State {
                 self.look_at(*line);
                 return None;
             }
+            Target::Actions => return None,
+            Target::Act(action) => return self.act(*action),
             Target::Question => return None,
             Target::Answer(line) => {
                 self.answer(*line);
@@ -1257,6 +1291,7 @@ impl State {
             Target::Picker | Target::Pick(_) | Target::Menu | Target::Line(_) => None,
             Target::Question | Target::Answer(_) | Target::Taken | Target::Settle(_) => None,
             Target::Pause(_) | Target::Stop(_) | Target::Again => None,
+            Target::Actions | Target::Act(_) => None,
             Target::ShowJobs | Target::Jobs | Target::Job(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
@@ -1304,6 +1339,10 @@ impl State {
     }
 
     pub fn key(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
+        // These come alone before what they are held for, and must not take away what that is about.
+        if matches!(key, vk::SHIFT | vk::CONTROL | vk::ALT) {
+            return None;
+        }
         if let Some(ask) = self.taken_key(key) {
             return ask;
         }
@@ -1316,6 +1355,9 @@ impl State {
             return None;
         }
         if let Some(ask) = self.looking_key(key, held) {
+            return ask;
+        }
+        if let Some(ask) = self.actions_key(key, held) {
             return ask;
         }
         if let (true, ask) = self.tabs_key(key, held) {
@@ -1376,6 +1418,11 @@ impl State {
                 self.ask_for(if key == vk::Z && !held.shift { Job::Undo } else { Job::Redo });
                 return None;
             }
+            (vk::K, _) if held.ctrl => {
+                self.show_actions(At::Middle);
+                return None;
+            }
+            (vk::C, _) if held.ctrl && held.shift => return Some(self.copy_path()),
             (vk::C | vk::X, _) if held.ctrl && !held.shift && self.area == Area::List => {
                 return self.clip(key == vk::X);
             }
@@ -1425,6 +1472,8 @@ impl State {
                 match (key, self.cursor) {
                     (vk::F2, _) => self.rename(),
                     (vk::DELETE, _) => self.delete(held.shift),
+                    (vk::MENU, _) => self.show_actions(At::Cursor),
+                    (vk::F10, _) if held.shift => self.show_actions(At::Cursor),
                     (vk::ENTER, Some(cursor)) if held.ctrl => return self.open_beside(cursor),
                     (vk::ENTER, Some(cursor)) => return self.open(cursor),
                     (vk::HOME, _) | (vk::UP | vk::DOWN | vk::PAGE_UP | vk::PAGE_DOWN, None) => self.put(0, held),
@@ -1475,11 +1524,15 @@ impl State {
             }
             return None;
         }
-        if let Some(menu) = &self.menu {
-            if ch == ' ' {
-                self.choose_line(menu.line);
+        match self.menu {
+            Some(Menu::Favourite { line, .. }) => {
+                if ch == ' ' {
+                    self.choose_line(line);
+                }
+                return None;
             }
-            return None;
+            Some(Menu::Actions(_)) => return self.type_action(ch),
+            None => {}
         }
         if ch.is_control() {
             return None;
