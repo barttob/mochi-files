@@ -8,6 +8,7 @@ pub mod clip;
 mod com;
 pub mod copy;
 pub mod dates;
+pub mod holders;
 pub mod icon;
 pub mod job;
 pub mod known;

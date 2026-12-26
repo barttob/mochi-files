@@ -60,7 +60,7 @@ pub fn exact(path: &Path) -> PathBuf {
 }
 
 /// Opens the file, folder or link itself, never what a link points to, and reads nothing of it.
-fn open(path: &Path, share: u32) -> io::Result<File> {
+pub(crate) fn open(path: &Path, share: u32) -> io::Result<File> {
     OpenOptions::new()
         .access_mode((DELETE | FILE_READ_ATTRIBUTES).0)
         .share_mode(share)
@@ -68,7 +68,7 @@ fn open(path: &Path, share: u32) -> io::Result<File> {
         .open(exact(path))
 }
 
-fn all() -> u32 {
+pub(crate) fn all() -> u32 {
     (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0
 }
 

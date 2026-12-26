@@ -65,6 +65,7 @@ enum Subject {
     Count,
     Pause,
     Stop,
+    Again,
     Kind,
     Split,
     ClosePane,
@@ -243,9 +244,11 @@ impl Draft<'_> {
             self.nodes[node].acts = true;
         }
         let pause = if state.is_paused() { "Go on" } else { "Pause" };
-        for (target, subject, words) in
-            [(Target::Pause, Subject::Pause, pause), (Target::Stop, Subject::Stop, "Stop copying")]
-        {
+        for (target, subject, words) in [
+            (Target::Pause, Subject::Pause, pause),
+            (Target::Stop, Subject::Stop, "Stop copying"),
+            (Target::Again, Subject::Again, "Try again"),
+        ] {
             if let Some(rect) = self.hit(&target) {
                 let node = self.add(window, Role::Button, subject, words);
                 self.nodes[node].rect = Some(rect);
@@ -567,6 +570,7 @@ impl Aloud {
             Subject::Column(column) => Target::Column(*column),
             Subject::Count => Target::Count,
             Subject::Pause => Target::Pause,
+            Subject::Again => Target::Again,
             Subject::Stop => Target::Stop,
             Subject::Kind => Target::Kind,
             Subject::Split => Target::Split,
@@ -642,7 +646,8 @@ fn remark(state: &State, frame: &Frame) -> Option<String> {
         return Some(format!("{} {}. {}", Question::TITLE, question.what, question.more));
     }
     if let Some(notice) = &state.notice {
-        return Some(notice.clone());
+        let more = if state.may_try_again() { ". Ctrl+R tries again" } else { "" };
+        return Some(format!("{notice}{more}"));
     }
     if let Some(typing) = &state.typing {
         return typing.offers.get(typing.offer?).cloned();

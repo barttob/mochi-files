@@ -47,6 +47,8 @@ pub struct Tabs {
     pub(super) step: Option<Step>,
     pub(super) late: bool,
     pub(super) paused: bool,
+    /// What may go well when it is tried again, as long as this notice about it is shown.
+    pub(super) again: Option<(String, Job)>,
     /// The first waits to hear what to do where a name is taken.
     pub taken: Option<Taken>,
     /// The window was to close meanwhile, and does when asked again.

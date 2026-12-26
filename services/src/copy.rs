@@ -97,9 +97,12 @@ impl Plan {
             }
             let (folder, below) = (item.of(from), item.below.clone());
             for found in fs::read_dir(exact(&folder)).map_err(at(&folder))? {
-                let found = found.map_err(at(&folder))?;
-                let data = found.metadata().map_err(at(&folder))?;
-                items.push(Item::new(below.join(found.file_name()), &data));
+                let name = found.map_err(at(&folder))?.file_name();
+                // Asked for each: a folder is behind with the dates and sizes that it tells, until a while after a file is
+                // closed. What was written since would go unnoticed, and with the original.
+                let path = folder.join(&name);
+                let data = fs::symlink_metadata(exact(&path)).map_err(at(&path))?;
+                items.push(Item::new(below.join(name), &data));
             }
         }
         // Drives give names in orders of their own, and two lists are to be compared.
@@ -173,12 +176,11 @@ impl Plan {
     /// Whether everything is at `to`, with as many bytes when `sized`: a file that a program writes to may have grown.
     fn is_whole(&self, to: &Path, sized: bool) -> bool {
         let Ok(copy) = Self::new(to, &|| false) else { return false };
-        let size = |base: &Path, item: &Item| fs::symlink_metadata(exact(&item.of(base))).map(|data| data.len()).ok();
+        let size = |item: &Item| fs::symlink_metadata(exact(&item.of(&self.from))).map(|data| data.len()).ok();
         copy.items.len() == self.items.len()
             && copy.items.iter().zip(&self.items).all(|(copy, item)| {
                 (&copy.below, copy.kind) == (&item.below, item.kind)
-                    // Asked for each: a folder may be behind with the sizes it tells.
-                    && !(sized && item.kind == Kind::File && size(to, copy) != size(&self.from, item))
+                    && !(sized && item.kind == Kind::File && Some(copy.size) != size(item))
             })
     }
 }
@@ -539,6 +541,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         fs::write(folder.at("dir").join("a"), "y").unwrap();
         assert!(!plan.still(&|| false), "as long as before, but not the same");
+        let plan = Plan::new(&folder.at("dir"), &|| false).unwrap();
+        // Of a file that is not closed yet its folder tells the old size.
+        let mut open = fs::OpenOptions::new().append(true).open(folder.at("dir").join("a")).unwrap();
+        std::io::Write::write_all(&mut open, b"more").unwrap();
+        assert!(!plan.still(&|| false), "still being written");
     }
 
     #[test]

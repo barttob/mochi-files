@@ -3,6 +3,8 @@
 //! The rules are in docs/decisions/0015-changing-files.md. Nothing is ever replaced without having asked.
 
 mod bring;
+#[cfg(test)]
+mod torn;
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -14,6 +16,7 @@ use std::time::{Duration, Instant};
 use files_core::entry::Entry;
 use files_windows::bin::{self, Fate};
 use files_windows::change::{self, Id, Refused, exact};
+use files_windows::holders::{self, Why};
 
 use bring::Pair;
 pub use bring::{Answer, Clash, Replace, Reply};
@@ -161,12 +164,66 @@ pub(crate) struct Changer<'a> {
     /// The last is the last one done, or undone.
     undo: Vec<Done>,
     redo: Vec<Done>,
+    /// What of the last job may go well when it is tried again.
+    again: Option<Job>,
 }
 
-/// What went wrong with which file, and whether it may go well another time.
+/// What went wrong with which file.
 struct Problem {
+    /// What else is to be said, before the reason.
+    before: String,
     words: String,
+    /// Whether it may go well another time.
     passing: bool,
+    /// The user wanted it so.
+    stopped: bool,
+    /// Whether to find out who has this file open, or whose it is. That takes a moment, so only for what is said.
+    look: Option<PathBuf>,
+}
+
+impl Problem {
+    fn new(words: impl Into<String>, passing: bool) -> Self {
+        Self { before: String::new(), words: words.into(), passing, stopped: false, look: None }
+    }
+
+    fn after(self, before: &str) -> Self {
+        Self { before: format!("{before}{}", self.before), ..self }
+    }
+
+    /// The whole of it, for people.
+    fn said(&self) -> String {
+        let found = self.look.as_deref().and_then(|path| because(path, holders::why(path)));
+        format!("{}{}", self.before, found.as_ref().unwrap_or(&self.words))
+    }
+}
+
+/// Why the file or folder at `path` stays as it is, for people, when that is known.
+fn because(path: &Path, why: Why) -> Option<String> {
+    let name = |what: &Path| match what == path {
+        true => shown(path),
+        false => format!("{} in {}", shown(what), shown(path)),
+    };
+    Some(match why {
+        Why::Open { what, by } => {
+            let by = match &by[..] {
+                [] => return None,
+                [one] => one.clone(),
+                [one, other] => format!("{one} and {other}"),
+                [one, other, more @ ..] => format!("{one}, {other} and {} more", more.len()),
+            };
+            format!("{} is open in {by}", name(&what))
+        }
+        Why::NoRight { what, owner: Some(owner) } => {
+            format!("{} belongs to {owner}, and you have no right to change it", name(&what))
+        }
+        Why::NoRight { what, owner: None } => format!("You have no right to change {}", name(&what)),
+        Why::Unknown => return None,
+    })
+}
+
+/// ", which belongs to …" when `path` is not the user's.
+fn whose(path: &Path) -> String {
+    files_windows::access::other_owner(path).map_or(String::new(), |owner| format!(", which belongs to {owner}"))
 }
 
 impl<'a> Changer<'a> {
@@ -177,11 +234,17 @@ impl<'a> Changer<'a> {
         stopped: &'a dyn Fn() -> bool,
         ask: &'a dyn Fn(Clash) -> Option<Reply>,
     ) -> Self {
-        Self { bin, rename, step, stopped, ask, undo: Vec::new(), redo: Vec::new() }
+        Self { bin, rename, step, stopped, ask, undo: Vec::new(), redo: Vec::new(), again: None }
+    }
+
+    /// What of the last job did not go, but may when it is tried again.
+    pub(crate) fn again(&mut self) -> Option<Job> {
+        self.again.take()
     }
 
     /// Does `job`. `let_go` has the window stop watching what is below a folder, and says whether it did.
     pub(crate) fn run(&mut self, job: Job, let_go: &dyn Fn(&Path) -> bool) -> Told {
+        self.again = None;
         let done = match &job {
             Job::NewFolder(folder) => self.new_one(folder, true),
             Job::NewFile(folder) => self.new_one(folder, false),
@@ -191,19 +254,28 @@ impl<'a> Changer<'a> {
                 if let Some(done) = done {
                     self.did(done);
                 }
+                self.again = still(paths, &told, false);
                 Ok(told)
             }
             Job::Delete { paths, for_good: true } => {
                 // What was undone before may have been about these.
                 self.redo.clear();
-                Ok(erase_all(paths))
+                let told = erase_all(paths);
+                self.again = still(paths, &told, true);
+                Ok(told)
             }
             Job::Copy { paths, into } => Ok(self.bring_all(paths, into, false, let_go)),
-            Job::Move { paths, into, .. } => Ok(self.bring_all(paths, into, true, let_go)),
+            Job::Move { paths, into, cut } => {
+                let told = self.bring_all(paths, into, true, let_go);
+                if let Some(Job::Move { cut: again, .. }) = &mut self.again {
+                    *again = *cut;
+                }
+                Ok(told)
+            }
             Job::Undo => self.undo(let_go),
             Job::Redo => self.redo(let_go),
         };
-        done.unwrap_or_else(|problem| Told::Refused { job, problem: problem.words })
+        done.unwrap_or_else(|problem| Told::Refused { job, problem: problem.said() })
     }
 
     /// The file that was `old` is `new`: made again, or numbered anew by its drive. All steps that are about it are now
@@ -239,7 +311,7 @@ impl<'a> Changer<'a> {
         let same =
             |(path, expected): &(PathBuf, Option<Id>)| expected.is_none_or(|id| change::id(path).ok() == Some(id));
         let (files, others): (Vec<_>, Vec<_>) = files.into_iter().partition(same);
-        problems.extend(others.iter().map(|(path, _)| problem(path, None, Refused::Another).words));
+        problems.extend(others.iter().map(|(path, _)| problem(path, None, Refused::Another)));
         let paths: Vec<PathBuf> = files.into_iter().map(|(path, _)| path).collect();
         let before: Vec<Option<Id>> = paths.iter().map(|path| change::id(path).ok()).collect();
         let fates = self.bin_all(&paths, let_go);
@@ -259,11 +331,11 @@ impl<'a> Changer<'a> {
                 Fate::NoBin => no_bin.push(path),
                 Fate::Failed(code) => {
                     let error = io::Error::from_raw_os_error(code);
-                    problems.push(problem(&path, None, error.into()).words);
+                    problems.push(problem(&path, None, error.into()));
                 }
             }
         }
-        let problem = several(count, problems, "deleted");
+        let problem = several(count, &problems, "deleted");
         let told = Told::Deleted { gone, no_bin, back: Vec::new(), problem };
         (told, (!all.is_empty()).then_some(Done::Binned(all)))
     }
@@ -279,7 +351,8 @@ impl<'a> Changer<'a> {
                     self.became(kept.id, id);
                     kept.id = id;
                     if !whole {
-                        problems.push(format!("{} is back, but may have lost permissions", shown(&kept.path)));
+                        let words = format!("{} is back, but may have lost permissions", shown(&kept.path));
+                        problems.push(Problem::new(words, false));
                     }
                     if let Ok(entry) = entry(&kept.path) {
                         back.push((kept.path.clone(), entry));
@@ -287,20 +360,21 @@ impl<'a> Changer<'a> {
                     done.push(kept);
                 }
                 Err(problem) => {
-                    problems.push(problem.words);
                     if problem.passing {
                         left.push(kept);
                     }
+                    problems.push(problem);
                 }
             }
         }
         if !left.is_empty() {
             self.undo.push(Done::Binned(left));
+            self.again = Some(Job::Undo);
         }
         if !done.is_empty() {
             self.redo.push(Done::Binned(done));
         }
-        Ok(Told::Restored { back, problem: several(count, problems, "brought back whole") })
+        Ok(Told::Restored { back, problem: several(count, &problems, "brought back whole") })
     }
 
     /// Gives a file another path on its drive. A folder that this program watches something in is let go of first.
@@ -339,7 +413,12 @@ impl<'a> Changer<'a> {
             match make(&path, is_folder) {
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Err(Problem { words: "This folder is gone".into(), passing: false });
+                    return Err(Problem::new("This folder is gone", false));
+                }
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    let folder = shown(folder) + &whose(folder);
+                    let words = format!("Windows does not let you make anything in {folder}");
+                    return Err(Problem::new(words, true));
                 }
                 Err(error) => return Err(problem(folder, None, error.into())),
                 Ok(()) => {
@@ -352,7 +431,7 @@ impl<'a> Changer<'a> {
                 }
             }
         }
-        Err(Problem { words: format!("There are too many called {stem} here"), passing: false })
+        Err(Problem::new(format!("There are too many called {stem} here"), false))
     }
 
     fn name(&mut self, from: &Path, to: &Path, let_go: &dyn Fn(&Path) -> bool) -> Result<Told, Problem> {
@@ -379,7 +458,7 @@ impl<'a> Changer<'a> {
     }
 
     fn undo(&mut self, let_go: &dyn Fn(&Path) -> bool) -> Result<Told, Problem> {
-        let nothing = || Problem { words: "There is nothing to undo".into(), passing: false };
+        let nothing = || Problem::new("There is nothing to undo", false);
         let done = self.undo.pop().ok_or_else(nothing)?;
         let (before, undone) = match &done {
             Done::Binned(all) => return self.bring_back(all.clone()),
@@ -408,19 +487,23 @@ impl<'a> Changer<'a> {
                 // What can never be undone must not stand in the way of what was done before it.
                 if problem.passing {
                     self.undo.push(done);
+                    self.again = Some(Job::Undo);
                 }
-                Err(Problem { words: format!("Not undone: {}", problem.words), ..problem })
+                Err(problem.after("Not undone: "))
             }
         }
     }
 
     fn redo(&mut self, let_go: &dyn Fn(&Path) -> bool) -> Result<Told, Problem> {
-        let nothing = || Problem { words: "There is nothing to do again".into(), passing: false };
+        let nothing = || Problem::new("There is nothing to do again", false);
         let done = self.redo.pop().ok_or_else(nothing)?;
         let (before, again) = match &done {
             Done::Binned(all) => {
                 let files = all.iter().map(|kept| (kept.path.clone(), Some(kept.id))).collect();
                 let (told, done) = self.recycle(files, let_go);
+                // Not those that are others by now.
+                let same = all.iter().filter(|kept| change::id(&kept.path).ok() == Some(kept.id));
+                self.again = still(&same.map(|kept| kept.path.clone()).collect::<Vec<_>>(), &told, false);
                 self.undo.extend(done);
                 return Ok(told);
             }
@@ -452,11 +535,20 @@ impl<'a> Changer<'a> {
             Err(problem) => {
                 if problem.passing {
                     self.redo.push(done);
+                    self.again = Some(Job::Redo);
                 }
-                Err(Problem { words: format!("Not done again: {}", problem.words), ..problem })
+                Err(problem.after("Not done again: "))
             }
         }
     }
+}
+
+/// Deleting those of `paths` that `told` says are not deleted and that are there, unless they are asked about.
+fn still(paths: &[PathBuf], told: &Told, for_good: bool) -> Option<Job> {
+    let Told::Deleted { gone, no_bin, problem: Some(_), .. } = told else { return None };
+    let there = |path: &&PathBuf| !gone.contains(path) && !no_bin.contains(path) && entry(path).is_ok();
+    let paths: Vec<PathBuf> = paths.iter().filter(there).cloned().collect();
+    (!paths.is_empty()).then_some(Job::Delete { paths, for_good })
 }
 
 /// Deletes files for good, folders with all that is in them. Links go, not what they point to.
@@ -469,21 +561,23 @@ fn erase_all(paths: &[PathBuf]) -> Told {
                 gone.push(path.clone());
             }
             Err(error) => {
+                let problem = problem(path, None, error.into());
                 let folder = entry(path).is_ok_and(|entry| entry.folder);
-                let words = problem(path, None, error.into()).words;
                 // Some of what was in it is gone by now, and that must not go unsaid.
-                problems.push(if folder { format!("{} is not deleted whole. {words}", shown(path)) } else { words });
+                let before = if folder { format!("{} is not deleted whole. ", shown(path)) } else { String::new() };
+                problems.push(problem.after(&before));
             }
         }
     }
-    let problem = several(paths.len(), problems, "deleted");
+    let problem = several(paths.len(), &problems, "deleted");
     Told::Deleted { gone, no_bin: Vec::new(), back: Vec::new(), problem }
 }
 
 /// What to say when some of `count` files had `problems`.
-fn several(count: usize, problems: Vec<String>, done: &str) -> Option<String> {
-    let first = problems.first()?;
-    Some(if count == 1 { first.clone() } else { format!("{} of {count} are not {done}. {first}", problems.len()) })
+fn several<'a>(count: usize, problems: impl IntoIterator<Item = &'a Problem>, done: &str) -> Option<String> {
+    let mut problems = problems.into_iter();
+    let first = problems.next()?.said();
+    Some(if count == 1 { first } else { format!("{} of {count} are not {done}. {first}", 1 + problems.count()) })
 }
 
 /// Makes a new, empty one. Never over one that is there.
@@ -517,30 +611,30 @@ fn from_bin_problem(path: &Path, refused: Refused) -> Problem {
             let words =
                 if gone { format!("the folder of {name} is gone") } else { format!("{name} is no longer in the bin") };
             // It can still come back once there is such a folder again.
-            Problem { words, passing: gone }
+            Problem::new(words, gone)
         }
         refused => problem(path, Some(path), refused),
     }
 }
 
 /// Why `path` could not be changed, or get the name of `to`, for people.
-fn problem(path: &Path, to: Option<&Path>, refused: Refused) -> Problem {
-    let (path, to) = (shown(path), to.map(shown));
+fn problem(at: &Path, to: Option<&Path>, refused: Refused) -> Problem {
+    let (path, to) = (shown(at), to.map(shown));
     let error = match refused {
         Refused::Another => {
-            return Problem { words: format!("{path} is another file by now"), passing: false };
+            return Problem::new(format!("{path} is another file by now"), false);
         }
         Refused::NotEmpty => {
-            return Problem { words: format!("there is something in {path} by now"), passing: false };
+            return Problem::new(format!("there is something in {path} by now"), false);
         }
         Refused::Windows(error) => error,
     };
+    let held = matches!(error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION));
+    let look = (held || error.kind() == io::ErrorKind::PermissionDenied).then(|| at.to_path_buf());
     let (words, passing) = match (error.kind(), error.raw_os_error()) {
         (io::ErrorKind::AlreadyExists, _) => (format!("{} is here already", to.unwrap_or(path)), true),
         (io::ErrorKind::NotFound, _) => (format!("{path} is gone"), false),
-        (_, Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION)) => {
-            (format!("{path} is open in another program"), true)
-        }
+        _ if held => (format!("{path} is open in another program"), true),
         (io::ErrorKind::PermissionDenied, _) => (
             format!(
                 "Windows does not let you change {path}. A program may be using it, or it belongs to somebody else"
@@ -550,9 +644,11 @@ fn problem(path: &Path, to: Option<&Path>, refused: Refused) -> Problem {
         (_, Some(ERROR_NOT_SAME_DEVICE)) => (format!("{path} is on another drive"), false),
         (io::ErrorKind::StorageFull, _) => ("The drive is full".into(), true),
         (io::ErrorKind::ReadOnlyFilesystem, _) => ("Nothing can be changed on this drive".into(), true),
+        // One of the shell's own, for which Windows has no words.
+        (_, Some(code)) if code < 0 => (format!("{path} cannot be changed. Windows says only 0x{code:08X}"), true),
         _ => (format!("{path} cannot be changed: {error}"), true),
     };
-    Problem { words, passing }
+    Problem { look, ..Problem::new(words, passing) }
 }
 
 #[cfg(test)]
@@ -589,23 +685,32 @@ pub(crate) mod tests {
     impl Drop for Folder {
         /// Takes out of the user's bin too what came there from this folder, and nothing else.
         fn drop(&mut self) {
-            use std::os::windows::ffi::OsStrExt;
             let _ = fs::remove_dir_all(exact(&self.0));
-            let ours: Vec<u8> =
-                self.0.as_os_str().encode_wide().chain([u16::from(b'\\')]).flat_map(u16::to_le_bytes).collect();
-            let Some(drive) = self.0.ancestors().last() else { return };
-            for bin in fs::read_dir(drive.join("$Recycle.Bin")).into_iter().flatten().flatten() {
-                for note in fs::read_dir(bin.path()).into_iter().flatten().flatten() {
-                    let name = note.file_name().to_string_lossy().into_owned();
-                    let Some(rest) = name.strip_prefix("$I") else { continue };
-                    let what = fs::read(note.path()).unwrap_or_default();
-                    if what.windows(ours.len()).any(|part| part == ours) {
-                        let _ = erase(&bin.path().join(format!("$R{rest}")));
-                        let _ = erase(&note.path());
-                    }
+            for (kept, note) in in_bin(&self.0) {
+                let _ = erase(&kept);
+                let _ = erase(&note);
+            }
+        }
+    }
+
+    /// What is in the user's bin from below `folder`, each with its note.
+    pub(super) fn in_bin(folder: &Path) -> Vec<(PathBuf, PathBuf)> {
+        use std::os::windows::ffi::OsStrExt;
+        let ours: Vec<u8> =
+            folder.as_os_str().encode_wide().chain([u16::from(b'\\')]).flat_map(u16::to_le_bytes).collect();
+        let mut out = Vec::new();
+        let Some(drive) = folder.ancestors().last() else { return out };
+        for bin in fs::read_dir(drive.join("$Recycle.Bin")).into_iter().flatten().flatten() {
+            for note in fs::read_dir(bin.path()).into_iter().flatten().flatten() {
+                let name = note.file_name().to_string_lossy().into_owned();
+                let Some(rest) = name.strip_prefix("$I") else { continue };
+                let what = fs::read(note.path()).unwrap_or_default();
+                if what.windows(ours.len()).any(|part| part == ours) {
+                    out.push((bin.path().join(format!("$R{rest}")), note.path()));
                 }
             }
         }
+        out
     }
 
     pub(super) fn never(_: &Path) -> bool {
@@ -947,6 +1052,66 @@ pub(crate) mod tests {
         drop(open);
         assert!(matches!(run("a", "A"), Told::Renamed { entry, .. } if entry.name == "A"));
         assert_eq!((folder.names().as_str(), fs::read(folder.at("b")).unwrap()), ("A, b", b"2".to_vec()));
+    }
+
+    #[test]
+    fn what_another_program_holds_is_said_with_its_name_and_goes_another_time() {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+        let folder = Folder::new("holder");
+        fs::create_dir(folder.at("dir")).unwrap();
+        fs::create_dir(folder.at("to")).unwrap();
+        let file = folder.at("dir").join("held.txt");
+        fs::write(&file, "x").unwrap();
+        fs::write(folder.at("free.txt"), "x").unwrap();
+        let mut all = changer();
+        let paths = vec![folder.at("dir"), folder.at("free.txt")];
+        let jobs = [
+            (Job::Move { paths: paths.clone(), into: folder.at("to"), cut: Some(7) }, "moved"),
+            (Job::Delete { paths: paths.clone(), for_good: false }, "deleted"),
+        ];
+        for (job, done) in jobs {
+            let open = format!("$f=[IO.File]::Open('{}','Open','Read','None');'o';Read-Host", file.display());
+            let mut other = Command::new("powershell");
+            other.args(["-NoProfile", "-Command", &open]).stdin(Stdio::piped()).stdout(Stdio::piped());
+            let mut other = other.spawn().unwrap();
+            other.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
+            let told = all.run(job.clone(), &never);
+            let _ = other.kill();
+            let _ = other.wait();
+            let (Told::Brought { problem, .. } | Told::Deleted { problem, .. }) = told else { panic!("{told:?}") };
+            let problem = problem.unwrap();
+            assert!(problem.starts_with(&format!("1 of 2 are not {done}. held.txt in dir is open in ")), "{problem}");
+            assert!(problem.contains("PowerShell"), "{problem}");
+            let again = all.again().unwrap();
+            match (&again, &job) {
+                (Job::Move { paths, cut, .. }, Job::Move { .. }) => assert_eq!((paths.len(), *cut), (1, Some(7))),
+                (Job::Delete { paths, for_good: false }, Job::Delete { .. }) => assert_eq!(paths, &[folder.at("dir")]),
+                other => panic!("{other:?}"),
+            }
+            all.run(again, &never);
+            assert_eq!((folder.names().as_str(), all.again()), ("to", None), "{done}");
+            all.run(Job::Undo, &never);
+            all.run(Job::Undo, &never);
+            assert_eq!(folder.names(), "dir, free.txt, to");
+        }
+    }
+
+    #[test]
+    fn why_is_said_in_words() {
+        let dir = Path::new(r"C:\x\dir");
+        let open = |by: &[&str]| Why::Open { what: dir.join("a"), by: by.iter().map(|by| by.to_string()).collect() };
+        let right = |owner: Option<&str>| Why::NoRight { what: dir.into(), owner: owner.map(Into::into) };
+        for (why, words) in [
+            (open(&["Word"]), Some("a in dir is open in Word")),
+            (open(&["Word", "Paint"]), Some("a in dir is open in Word and Paint")),
+            (open(&["Word", "Paint", "x", "y"]), Some("a in dir is open in Word, Paint and 2 more")),
+            (open(&[]), None),
+            (right(Some("SYSTEM")), Some("dir belongs to SYSTEM, and you have no right to change it")),
+            (right(None), Some("You have no right to change dir")),
+        ] {
+            assert_eq!(because(dir, why).as_deref(), words);
+        }
     }
 
     #[test]

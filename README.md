@@ -34,6 +34,7 @@ cargo run --release -- C:\Users
 | Ctrl+Shift+N, Ctrl+Shift+F | a new folder, a new text file |
 | Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
 | Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |
+| Ctrl+R | when something did not go, as with a file open in another program: try again |
 | Delete | what is chosen goes to the Recycle Bin |
 | Shift+Delete | delete it for good, after a question. This cannot be undone |
 | Ctrl+Z, Ctrl+Y | undo the last of these changes, do it again. What was deleted for good stays gone |

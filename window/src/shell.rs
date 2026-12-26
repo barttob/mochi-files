@@ -405,8 +405,9 @@ impl Files {
                     self.let_go |= any;
                     let _ = answer.send(any);
                 }
-                News::Told(told) => {
+                News::Told(told, again) => {
                     let ask = self.state.told(told);
+                    self.state.offer_again(again);
                     let ask = if std::mem::take(&mut self.let_go) { Some(self.state.refresh_all()) } else { ask };
                     self.ask(ask);
                 }

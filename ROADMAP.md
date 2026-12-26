@@ -100,13 +100,16 @@ reports and the privacy page are there.
 - [x] Clashes: keep both, replace, skip, for this one or all, with sizes and dates side by side
     - [ ] Merging folders, if it is missed
 - [x] Undo and redo of all of these
-- [ ] "In use by" and "not enough rights" say who and what next
+- [x] "In use by" and "not enough rights" say who, and what is left can be tried again
+    - [ ] Tried with Office and on a server
+- [ ] What is left for lack of rights done as administrator, in a process started for just that
 - [ ] Many small files at the same time, on drives that gain by it
 
 ### Tests that must pass, automatically
 - [ ] Every operation with every name in `docs/files.md`
-- [ ] Cancelled at a random moment, 1,000 times: each file is whole at one end or the other
-- [ ] The process killed at a random moment, 100 times: the same
+- [x] Cancelled at every moment that it can be, 1,000 times: each file is whole at one end or the other
+- [x] The process killed at a moment all through it, 100 times: the same
+    - [ ] Both between two real drives (so far on one, as if it were two)
 - [ ] The target full, unplugged, read-only, FAT32 with a 5 GB file
 - [ ] Copies equal their originals in contents, dates, attributes and streams
 

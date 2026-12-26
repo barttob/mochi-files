@@ -41,6 +41,32 @@ impl State {
         self.tabs.jobs.push(job);
     }
 
+    /// `job` is what the last one left undone, and may go well when it is tried again.
+    pub fn offer_again(&mut self, job: Option<Job>) {
+        // Undoing would be about something else after the jobs that still wait.
+        let job = job.filter(|_| self.tabs.doing.is_empty());
+        self.tabs.again = self.notice.clone().zip(job);
+    }
+
+    /// Whether what is said to have gone wrong can be tried again.
+    pub fn may_try_again(&self) -> bool {
+        self.question.is_none()
+            && self.tabs.again.as_ref().is_some_and(|(notice, _)| self.notice.as_ref() == Some(notice))
+    }
+
+    pub(super) fn try_again(&mut self) {
+        if !self.may_try_again() {
+            return;
+        }
+        let Some((_, job)) = self.tabs.again.take() else { return };
+        self.notice = None;
+        match job {
+            // There may be others with these names by now.
+            Job::Delete { paths, for_good: true } => self.delete_for_good(paths),
+            job => self.ask_for(job),
+        }
+    }
+
     /// Jobs have been going on for a while: `doing` says so until they are done.
     pub fn say_doing(&mut self) {
         self.tabs.late = !self.tabs.doing.is_empty();
@@ -251,6 +277,43 @@ mod tests {
         let Job::Rename { from, to } = rename(from, to) else { unreachable!() };
         let entry = entry(to.file_name().unwrap().to_str().unwrap());
         Told::Renamed { from, to, entry }
+    }
+
+    #[test]
+    fn what_did_not_go_can_be_tried_again_as_long_as_it_is_said() {
+        let path = PathBuf::from(r"C:\work\d.txt");
+        let failed = |s: &mut State, for_good| {
+            let job = Job::Delete { paths: vec![path.clone()], for_good };
+            s.ask_for(job.clone());
+            s.jobs();
+            let problem = Some("d.txt is open in Word".into());
+            s.told(Told::Deleted { gone: vec![], no_bin: vec![], back: vec![], problem });
+            s.offer_again(Some(job.clone()));
+            job
+        };
+        let mut s = state();
+        let job = failed(&mut s, false);
+        assert!(s.may_try_again());
+        s.key(vk::R, CTRL);
+        assert_eq!((s.jobs(), s.notice.is_none(), s.may_try_again()), (vec![job], true, false));
+        s.told(Told::Deleted { gone: vec![path.clone()], no_bin: vec![], back: vec![], problem: None });
+
+        failed(&mut s, false);
+        s.key(vk::DOWN, NONE);
+        s.notice = Some("something else".into());
+        s.key(vk::R, CTRL);
+        assert!(s.jobs().is_empty(), "nobody knows by now what that would do");
+
+        let job = failed(&mut s, true);
+        s.press(&Target::Again, 1, NONE);
+        assert!(s.jobs().is_empty() && s.question.is_some(), "for good only after another yes");
+        s.key(vk::RIGHT, NONE);
+        s.key(vk::ENTER, NONE);
+        assert_eq!(s.jobs(), [job]);
+
+        s.ask_for(Job::Undo);
+        s.offer_again(Some(Job::Undo));
+        assert!(!s.may_try_again(), "another job is still to come");
     }
 
     fn on(s: &State) -> &str {

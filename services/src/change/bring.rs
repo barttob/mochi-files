@@ -14,7 +14,7 @@ use files_windows::change::{self, Id, Refused, exact};
 
 use super::{
     Brought, Changer, Done, ERROR_ACCESS_DENIED, ERROR_FILE_TOO_LARGE, ERROR_NOT_SAME_DEVICE, ERROR_PRIVILEGE_NOT_HELD,
-    ERROR_REQUEST_ABORTED, Kept, Problem, Told, entry, from_bin_problem, problem, several, shown,
+    ERROR_REQUEST_ABORTED, Job, Kept, Problem, Told, entry, from_bin_problem, problem, several, shown, whose,
 };
 use crate::copy::{self, Meter, Plan, Trouble, erase};
 
@@ -127,8 +127,13 @@ impl Changer<'_> {
         let Some(wanted) = self.ask_first(paths, into, moves) else {
             return Told::Brought { files: Vec::new(), problem: None };
         };
+        let froms: Vec<PathBuf> = wanted.iter().map(|one| one.from.clone()).collect();
         let mut passed = self.bring(wanted, moves, let_go);
         let problem = passed.problem(paths.len(), moves);
+        if passed.may_go() {
+            let (paths, into) = (passed.left(&froms), into.to_path_buf());
+            self.again = Some(if moves { Job::Move { paths, into, cut: None } } else { Job::Copy { paths, into } });
+        }
         // Something can only be copied of what was to be moved when the original would not go.
         for (list, done) in [(passed.copied, Done::Copied as fn(_) -> _), (passed.moved, Done::Moved)] {
             if !list.is_empty() {
@@ -203,7 +208,7 @@ impl Changer<'_> {
                 continue;
             }
             if let Some(words) = nowhere(&one.from, &one.to, moves) {
-                out.problems.push((i, Problem { words, passing: false }));
+                out.problems.push((i, Problem::new(words, false)));
                 continue;
             }
             if moves {
@@ -251,14 +256,16 @@ impl Changer<'_> {
             let from = one.from;
             let gone = if !moves {
                 false
-            } else if !plan.still(self.stopped) {
+            // Too late to stop: the copy is there, and with the original gone there is again one of it.
+            } else if !plan.still(&|| false) {
                 let words = format!("{} was changed meanwhile: there is a copy, and the original stays", shown(&from));
-                out.problems.push((i, Problem { words, passing: false }));
+                out.problems.push((i, Problem::new(words, false)));
                 false
             } else if let Err(error) = erase(&from) {
-                let why = problem(&from, None, error.into()).words;
-                let words = format!("{} is copied whole, but the original could not be deleted. {why}", shown(&from));
-                out.problems.push((i, Problem { words, passing: false }));
+                let before = format!("{} is copied whole, but the original could not be deleted. ", shown(&from));
+                let why = problem(&from, None, error.into()).after(&before);
+                // Trying again would make another copy.
+                out.problems.push((i, Problem { passing: false, ..why }));
                 false
             } else {
                 true
@@ -307,7 +314,7 @@ impl Changer<'_> {
                     }
                     let words =
                         format!("{} could not go back, and is called {} now", shown(&one.from), shown(&waiting));
-                    Not::Problem(Problem { words, passing: false })
+                    Not::Problem(Problem::new(words, false))
                 })
             }
         }
@@ -381,7 +388,7 @@ impl Changer<'_> {
                     _ => "is in the Recycle Bin".into(),
                 };
                 let words = format!("{} could not be replaced, and {at}", shown(to));
-                Err(Not::Problem(Problem { words, passing: false }))
+                Err(Not::Problem(Problem::new(words, false)))
             }
         }
     }
@@ -445,7 +452,7 @@ impl Changer<'_> {
                 Some(kept)
             }
             Err(refused) => {
-                let why = from_bin_problem(&kept.path, refused).words;
+                let why = from_bin_problem(&kept.path, refused).said();
                 words.push(format!("What was replaced did not come back: {why}"));
                 None
             }
@@ -463,6 +470,7 @@ impl Changer<'_> {
         let mut problem = passed.problem(all.len(), true);
         // What can never be moved must not stand in the way of what was done before it.
         let left = passed.left(&all);
+        self.again = passed.may_go().then_some(if back { Job::Undo } else { Job::Redo });
         let (mut returned, mut words) = (Vec::new(), Vec::new());
         let mut moved = Vec::new();
         for (i, pair) in passed.moved {
@@ -505,6 +513,7 @@ impl Changer<'_> {
             *problem = problem.take().or(words.into_iter().next());
             if !left.is_empty() {
                 self.undo.push(Done::Copied(left));
+                self.again = Some(Job::Undo);
             }
             if !away.is_empty() {
                 self.redo.push(Done::Copied(away));
@@ -525,6 +534,7 @@ impl Changer<'_> {
             self.became(all[*i].id, pair.id);
         }
         let left = passed.left(&all);
+        self.again = passed.may_go().then_some(Job::Redo);
         if !left.is_empty() {
             self.redo.push(Done::Copied(left));
         }
@@ -556,14 +566,20 @@ impl Passed {
     }
 
     fn problem(&mut self, count: usize, moves: bool) -> Option<String> {
-        let words = self.problems.iter().map(|(_, problem)| problem.words.clone()).collect();
-        several(count, words, if moves { "moved" } else { "copied" }).or(self.remark.take())
+        let problems = self.problems.iter().map(|(_, problem)| problem);
+        several(count, problems, if moves { "moved" } else { "copied" }).or(self.remark.take())
     }
 
     /// Those of `all` that may still go another time.
-    fn left(&self, all: &[Pair]) -> Vec<Pair> {
+    fn left<T: Clone>(&self, all: &[T]) -> Vec<T> {
         let passing = self.problems.iter().filter(|(_, problem)| problem.passing);
         passing.map(|(i, _)| all[*i].clone()).collect()
+    }
+
+    /// Whether it makes sense to offer another try, which nobody wants of what was stopped.
+    fn may_go(&self) -> bool {
+        self.problems.iter().any(|(_, problem)| problem.passing)
+            && !self.problems.iter().any(|(_, problem)| problem.stopped)
     }
 }
 
@@ -585,7 +601,7 @@ fn nowhere(from: &Path, to: &Path, moves: bool) -> Option<String> {
 }
 
 fn stopped(from: &Path) -> Problem {
-    Problem { words: format!("{} was stopped on its way", shown(from)), passing: true }
+    Problem { stopped: true, ..Problem::new(format!("{} was stopped on its way", shown(from)), true) }
 }
 
 /// Why `from` could not be copied to `to`, for people.
@@ -604,11 +620,19 @@ fn copy_problem(from: &Path, to: &Path, trouble: Trouble) -> Problem {
             (format!("{name} is a link that Windows lets only administrators make"), false)
         }
         (io::ErrorKind::PermissionDenied, Some(ERROR_ACCESS_DENIED)) => {
-            (format!("Windows does not let you read {name}, or write into {}", shown(into)), true)
+            let readable = match fs::metadata(exact(&path)) {
+                Ok(data) if data.is_dir() => fs::read_dir(exact(&path)).is_ok(),
+                _ => fs::File::open(exact(&path)).is_ok(),
+            };
+            let words = match readable {
+                true => format!("write into {}{}", shown(into), whose(into)),
+                false => format!("read {name}{}", whose(&path)),
+            };
+            (format!("Windows does not let you {words}"), true)
         }
         _ => return problem(&path, Some(to), error.into()),
     };
-    Problem { words, passing }
+    Problem::new(words, passing)
 }
 
 #[cfg(test)]
@@ -674,7 +698,7 @@ mod tests {
                     asked.borrow_mut().push((clash.here.name.clone(), clash.others, clash.replace));
                     reply(Answer::Replace, true)
                 };
-                let mut all_of = Changer { ask: &ask, undo: Vec::new(), redo: Vec::new(), ..base };
+                let mut all_of = Changer { ask: &ask, undo: Vec::new(), redo: Vec::new(), again: None, ..base };
                 let (files, problem) = brought(all_of.run(job(&folder, moves), &never));
                 assert_eq!((files.len(), problem), (3, None), "{kind} {moves}");
                 assert_eq!(asked.borrow()[..], [("a".into(), 2, Replace::ToBin)], "once for all");
@@ -733,7 +757,7 @@ mod tests {
                     _ => reply(Answer::Replace, true),
                 };
                 let bin = |paths: &[PathBuf]| paths.iter().map(|_| Fate::NoBin).collect();
-                let mut changer = Changer { ask: &ask, bin, undo: Vec::new(), redo: Vec::new(), ..base };
+                let mut changer = Changer { ask: &ask, bin, undo: Vec::new(), redo: Vec::new(), again: None, ..base };
                 let (_, problem) = brought(changer.run(job(&folder, true), &never));
                 assert_eq!(all(&folder, "to"), there, "{kind} {answer:?}");
                 let stays = matches!(answer, None | Some(Answer::Skip));

@@ -99,8 +99,8 @@ pub enum News {
     Favourites(Favourites),
     /// files.toml as it is now, or what is wrong with it.
     Settings(Result<Config, String>),
-    /// What came of a job that changes files.
-    Told(Told),
+    /// What came of a job that changes files, and what of it may go well when it is tried again.
+    Told(Told, Option<Job>),
     /// How far the copy going on is.
     Step(Step),
     /// A name is taken: the job waits for `Desk::reply`.
@@ -365,7 +365,7 @@ impl Desk {
                         // Another program may hold it; then it only offers files that are gone.
                         let _ = clip::forget(sequence);
                     }
-                    tell(News::Told(told));
+                    tell(News::Told(told, all.again()));
                 }
             });
             Changes { jobs, flow, replies, ended }

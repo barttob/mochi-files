@@ -1282,6 +1282,8 @@ impl Draw<'_> {
             self.fill(RectF { w: line.w * done as f32 / 100.0, ..line }, 1.0, p.accent);
             self.link(&mut room, "Stop", "Ctrl+.", Target::Stop, FOOT);
             self.link(&mut room, if state.is_paused() { "Go on" } else { "Pause" }, "Ctrl+P", Target::Pause, FOOT);
+        } else if state.may_try_again() {
+            self.link(&mut room, "Try again", "Ctrl+R", Target::Again, FOOT);
         } else if state.notice.is_none() && state.chosen.uncounted > 0 {
             // Only where the words leave room for it.
             let words = if state.chosen.count == 1 { "Count its size" } else { "Count their size" };
@@ -1544,6 +1546,9 @@ pub fn samples() -> Vec<(&'static str, State)> {
     copying.pasted(r"C:\".into(), Some(Files { paths: vec![r"D:\x".into()], cut: false, sequence: 0 }));
     copying.say_doing();
     copying.gone_on(files_services::Step { hundredths: 40, speed: 320 << 20 });
+    let mut held = list.clone();
+    held.notice = Some("train.mp4 is open in Films & TV".into());
+    held.offer_again(Some(files_services::Job::Undo));
     let mut near = list.clone();
     near.widen(852.0);
     near.key(0x33, Modifiers { ctrl: true, shift: true, alt: false });
@@ -1594,6 +1599,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("question", question),
         ("taken", taken),
         ("copying", copying),
+        ("held", held),
         ("in-columns", near),
         ("columns", columns),
         ("menu", menu),

@@ -40,9 +40,9 @@ pub enum Fate {
 /// The code of Windows in what the shell gives, which has some of its own for the same.
 fn code(result: HRESULT) -> i32 {
     match result.0 as u32 {
-        // COPYENGINE_E_ACCESS_DENIED_SRC and COPYENGINE_E_SHARING_VIOLATION_SRC.
-        0x8027_0021 => ERROR_ACCESS_DENIED.0 as i32,
-        0x8027_0027 => ERROR_SHARING_VIOLATION.0 as i32,
+        // COPYENGINE_E_ACCESS_DENIED_… and COPYENGINE_E_SHARING_VIOLATION_…, each _SRC and _DEST, and either comes.
+        0x8027_0021 | 0x8027_0022 => ERROR_ACCESS_DENIED.0 as i32,
+        0x8027_0027 | 0x8027_0028 => ERROR_SHARING_VIOLATION.0 as i32,
         code if code >> 16 == 0x8007 => (code & 0xFFFF) as i32,
         code => code as i32,
     }

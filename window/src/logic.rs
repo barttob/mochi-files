@@ -122,6 +122,8 @@ pub enum Target {
     /// Have the copy going on wait or go on, or end it.
     Pause,
     Stop,
+    /// Try again what went wrong.
+    Again,
     /// By its index in `State::places`.
     Place(usize),
     /// By its index in `State::entries`.
@@ -1184,6 +1186,10 @@ impl State {
         if self.tabs.taken.is_some() {
             return if let Target::Settle(line) = target { self.choose_answer(*line) } else { None };
         }
+        if *target == Target::Again {
+            self.try_again();
+            return None;
+        }
         self.notice = None;
         match target {
             Target::Pause => return self.pause(),
@@ -1235,7 +1241,7 @@ impl State {
             Target::Offer(_) | Target::There(_) | Target::Near(..) => None,
             Target::Picker | Target::Pick(_) | Target::Menu | Target::Line(_) => None,
             Target::Question | Target::Answer(_) | Target::Taken | Target::Settle(_) => None,
-            Target::Pause | Target::Stop => None,
+            Target::Pause | Target::Stop | Target::Again => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
             Target::Row(index) => {
@@ -1284,6 +1290,10 @@ impl State {
     pub fn key(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
         if let Some(ask) = self.taken_key(key) {
             return ask;
+        }
+        if key == vk::R && held.ctrl && !held.shift && self.may_try_again() {
+            self.try_again();
+            return None;
         }
         self.notice = None;
         if self.question_key(key) {

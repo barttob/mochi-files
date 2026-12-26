@@ -46,10 +46,15 @@ impl State {
         if paths.is_empty() {
             self.notice = Some("Nothing is chosen".into());
         } else if for_good {
-            self.ask_about(paths, "This cannot be undone.");
+            self.delete_for_good(paths);
         } else {
             self.ask_for(Job::Delete { paths, for_good: false });
         }
+    }
+
+    /// Deletes these for good, once the user has said so.
+    pub(super) fn delete_for_good(&mut self, paths: Vec<PathBuf>) {
+        self.ask_about(paths, "This cannot be undone.");
     }
 
     /// Asks whether these are to be deleted for good.

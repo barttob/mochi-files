@@ -73,7 +73,9 @@ write down what you find.
 - **Undo** keeps what was done, item by item, and checks that a file is still the one it left before undoing.
 - Not enough rights: do the rest, then offer to do what is left as administrator, in a process started for just that. The window
   itself never runs as administrator.
-- "In use by another program": the Restart Manager (`RmGetList`) says which. Say its name.
+- "In use by another program": `holders::why` says which, or whose the file is. Folders give "access denied" for both.
+- A folder is behind with the dates and sizes of its files until a while after they are closed. Before deciding by them, ask the
+  file itself (`symlink_metadata`, not `DirEntry::metadata`).
 
 ## Windows' shell
 
