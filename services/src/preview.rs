@@ -115,6 +115,23 @@ fn look(eyes: &Eyes, path: &Path, most: (u32, u32)) -> io::Result<Told> {
     Ok(eyes.thumbnail(path, side).map_or(Told::Nothing, |image| Told::Image(image, None)))
 }
 
+/// A small picture of what is in the file at `path`, as `side` rows of `side` pixels.
+pub(crate) fn small(eyes: &Eyes, path: &Path, side: u32) -> Option<Vec<u8>> {
+    // It may have gone online since the folder was read.
+    let about = fs::symlink_metadata(exact(path)).ok()?;
+    if about.is_dir() || about.file_attributes() & ONLINE_ONLY != 0 {
+        return None;
+    }
+    let most = (side, side);
+    // Windows keeps those it has made once.
+    let image = eyes.small(path, side).or_else(|| eyes.picture(path, most).ok()).or_else(|| {
+        let pdf = path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("pdf")) && !tidied(path);
+        pdf.then(|| eyes.pdf(path, most).ok()).flatten().map(|(image, _)| image)
+    })?;
+    (image.width > 0 && image.height > 0 && image.width.max(image.height) <= side)
+        .then(|| squared(image.pixels, image.width, image.height, side))
+}
+
 /// `bytes`, perhaps cut off, as text; None when they are something else.
 fn text(bytes: &[u8]) -> Option<String> {
     let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
@@ -229,18 +246,18 @@ fn seen(told: Told) -> Seen {
         Told::Image(image, _) if image.width == 0 || image.height == 0 => Seen::Nothing,
         Told::Image(Image { width, height, pixels, whole }, pages) => {
             let side = width.max(height);
-            let picture = Picture::new(side, squared(pixels, width, height), None);
+            let picture = Picture::new(side, squared(pixels, width, height, side), None);
             Seen::Picture { picture, size: (width, height), whole, pages }
         }
     }
 }
 
-/// A picture in the middle of a square with nothing around it.
-fn squared(pixels: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
-    if width == height {
+/// A picture in the middle of a square `side` wide with nothing around it.
+fn squared(pixels: Vec<u8>, width: u32, height: u32, side: u32) -> Vec<u8> {
+    if (width, height) == (side, side) {
         return pixels;
     }
-    let (row, side) = (width as usize * 4, width.max(height) as usize);
+    let (row, side) = (width as usize * 4, side as usize);
     let (left, top) = ((side - width as usize) / 2, (side - height as usize) / 2);
     let mut out = vec![0; side * side * 4];
     for (y, from) in pixels.chunks_exact(row).enumerate() {
@@ -333,8 +350,8 @@ mod tests {
     #[test]
     fn a_picture_lies_in_the_middle_of_a_square() {
         let row = |values: &[u8]| values.iter().flat_map(|v| [*v; 4]).collect::<Vec<u8>>();
-        assert_eq!(squared(row(&[1, 2, 3]), 3, 1), row(&[0, 0, 0, 1, 2, 3, 0, 0, 0]));
-        assert_eq!(squared(row(&[1, 2, 3]), 1, 3), row(&[0, 1, 0, 0, 2, 0, 0, 3, 0]));
+        assert_eq!(squared(row(&[1, 2, 3]), 3, 1, 3), row(&[0, 0, 0, 1, 2, 3, 0, 0, 0]));
+        assert_eq!(squared(row(&[1, 2, 3]), 1, 3, 3), row(&[0, 1, 0, 0, 2, 0, 0, 3, 0]));
     }
 
     #[test]

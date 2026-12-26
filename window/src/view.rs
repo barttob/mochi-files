@@ -68,7 +68,9 @@ const OFFERS_WIDE: f32 = 520.0;
 const STEP: f32 = 32.0;
 /// How wide and high icons are, in rows and in tiles.
 const ICON: f32 = 18.0;
-const TILE_ICON: f32 = 48.0;
+const TILE_ICON: f32 = 56.0;
+/// The same for a picture of what is in a file.
+pub const THUMBNAIL: f32 = 96.0;
 /// Where names begin in a row, and what is between them and the first column.
 const NAME_FROM: f32 = INSET + ICON + 10.0;
 const NAME_GAP: f32 = 12.0;
@@ -198,9 +200,15 @@ fn lists(width: f32, height: f32) -> RectF {
     RectF::new(x, y, (width - x - PAD).max(0.0), (height - y - FOOTER).max(0.0))
 }
 
+/// The same without what the preview takes beside them.
+fn lists_left(state: &State, width: f32, height: f32) -> RectF {
+    let all = lists(width, height);
+    RectF { w: (all.w - preview::beside(state, width)).max(0.0), ..all }
+}
+
 /// Whether two folders have room side by side.
-pub fn room_for_two(width: f32) -> bool {
-    lists(width, 0.0).w >= 2.0 * PANE_LEAST + PANE_GAP
+pub fn room_for_two(state: &State, width: f32) -> bool {
+    lists_left(state, width, 0.0).w >= 2.0 * PANE_LEAST + PANE_GAP
 }
 
 /// How many columns have room in a list this wide, and how wide each is.
@@ -240,8 +248,8 @@ fn panes(state: &State, size: (f32, f32)) -> (RectF, Option<RectF>) {
 
 /// The same with the other columns.
 fn lists_of(state: &State, (width, height): (f32, f32)) -> (RectF, Option<RectF>) {
-    let all = lists(width, height);
-    if state.other().is_none() || !room_for_two(width) {
+    let all = lists_left(state, width, height);
+    if state.other().is_none() || !room_for_two(state, width) {
         return (all, None);
     }
     let wide = ((all.w - PANE_GAP) / 2.0).floor();
@@ -557,8 +565,13 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         pane
     });
     let pane = draw.pane(state, list);
-    draw.look.over = draw.apart(|draw| {
+    if !state.looks_over() {
         draw.preview(state);
+    }
+    draw.look.over = draw.apart(|draw| {
+        if state.looks_over() {
+            draw.preview(state);
+        }
         draw.offers(state, pane.path);
         draw.jobs(state, pane.footer);
         draw.picker(state, pane.columns);
@@ -1230,7 +1243,7 @@ impl Draw<'_> {
         let p = self.theme.palette;
         let mut x = rect.x;
         let place = |rect: RectF| RectF::new(rect.right(), rect.y + (rect.h - STEP) / 2.0, STEP, STEP);
-        if room_for_two(self.frame.width) {
+        if room_for_two(state, self.frame.width) {
             rect.w -= STEP;
             let button = place(rect);
             let target = if self.two { Target::ClosePane } else { Target::Split };
@@ -1383,12 +1396,13 @@ impl Draw<'_> {
         if keyboard && self.frame.active && !self.there {
             self.look.ops.push(DrawOp::Stroke { rect: tile.inset(1.0), radius, colour: p.focus, width: 2.0 });
         }
-        const TOP: f32 = 10.0;
-        self.entry_icon(state, entry, RectF::new(tile.x, tile.y + TOP, tile.w, TILE_ICON), TILE_ICON);
+        const TOP: f32 = 8.0;
+        let side = if state.is_pictured(entry) && state.icon(entry).is_some() { THUMBNAIL } else { TILE_ICON };
+        self.entry_icon(state, entry, RectF::new(tile.x, tile.y + TOP, tile.w, THUMBNAIL), side);
         let font = self.font(TextSize::Body);
         let colour = if state.is_faint(entry) { p.text_muted } else { p.text };
         let high = 18.0;
-        let line = RectF::new(tile.x + 6.0, tile.y + TOP + TILE_ICON + 6.0, tile.w - 12.0, high);
+        let line = RectF::new(tile.x + 6.0, tile.y + TOP + THUMBNAIL + 6.0, tile.w - 12.0, high);
         if let Some((_, name)) = state.renaming().filter(|(at, _)| keyboard && *entry == state.entries[*at]) {
             self.name_field(name, RectF::new(tile.x + 2.0, line.y - 3.0, tile.w - 4.0, 24.0));
             return;
@@ -1849,7 +1863,7 @@ fn action_glyph(action: Action) -> char {
         Action::CopyPath => glyph::LINK,
         Action::Rename | Action::NameTab => glyph::EDIT,
         Action::Delete | Action::DeleteForGood => glyph::DELETE,
-        Action::Preview => glyph::PICTURE,
+        Action::Preview | Action::PreviewBeside => glyph::PICTURE,
         Action::Update => glyph::DOWNLOAD,
         Action::Pocket => glyph::POCKET,
         Action::Pin => glyph::PIN,
@@ -2105,7 +2119,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         press(&mut state, row, false);
         state.type_char(' ', now);
         if let Some((path, modified)) = state.follow_preview() {
-            state.previewed(&path, modified, seen);
+            state.previewed(path, modified, seen);
         }
         state
     };
@@ -2129,7 +2143,21 @@ pub fn samples() -> Vec<(&'static str, State)> {
         if (150..750).contains(&y) { hills(x, y - 150) } else { [0; 4] }
     });
     let picture = Picture::new(wide as u32, pixels.collect(), None);
-    let photo = Seen::Picture { picture, size: (wide as u32, high as u32), whole: (6000, 4000), pages: None };
+    let photo =
+        Seen::Picture { picture: picture.clone(), size: (wide as u32, high as u32), whole: (6000, 4000), pages: None };
+    let mut beside = grid.clone();
+    beside.config.view.preview = true;
+    beside.beside_fits = true;
+    beside.entries.iter_mut().for_each(|entry| entry.pictured = entry.name.ends_with(".jpg"));
+    beside.fit(384.0);
+    press(&mut beside, 3, false);
+    let here = beside.here().to_path_buf();
+    for (name, modified) in beside.icons_to_find()[1].clone() {
+        beside.icon_found(&here, &name, modified, Some(picture.clone()));
+    }
+    if let Some((path, modified)) = beside.follow_preview() {
+        beside.previewed(path, modified, photo.clone());
+    }
     let photo = look_at(3, photo);
     let words =
         "Packing list\n\n[ ] Passport\n[ ] Rail pass, both parts\n[x] Camera, two batteries\n[ ] A small towel\n\n";
@@ -2153,6 +2181,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("renaming", renaming),
         ("question", question),
         ("photo", photo),
+        ("beside", beside),
         ("text", text),
         ("online", nothing),
         ("many", many),
@@ -2439,7 +2468,7 @@ mod tests {
             state.let_go();
             seen += 1;
         }
-        assert!(seen > 20);
+        assert!(seen > 15, "{seen}");
     }
 
     #[test]

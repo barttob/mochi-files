@@ -17,7 +17,7 @@ mod programs;
 mod question;
 mod tabs;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -57,8 +57,10 @@ const OFFERS: usize = 6;
 /// Icons kept for the folder shown, in rows and in a grid, where they are larger.
 const ICONS: usize = 2000;
 const TILE_ICONS: usize = 300;
+/// Pictures of files take more: bytes kept beside those in sight.
+const THUMBNAILS: usize = 4 << 20;
 /// How wide a tile of the grid is at least, and how high, DIPs.
-pub const TILE: (f32, f32) = (112.0, 112.0);
+pub const TILE: (f32, f32) = (124.0, 156.0);
 
 mod vk {
     pub const BACKSPACE: u16 = 0x08;
@@ -437,6 +439,8 @@ pub struct State {
     pub menu: Option<Menu>,
     /// What is in the file under the cursor is shown.
     pub preview: Option<Preview>,
+    /// The window has room for it beside the list.
+    pub beside_fits: bool,
     /// Many files are to get other names.
     pub many: Option<Many>,
     /// Whether to delete something for good.
@@ -510,6 +514,7 @@ impl State {
             renaming: None,
             menu: None,
             preview: None,
+            beside_fits: false,
             many: None,
             question: None,
             cut: None,
@@ -595,7 +600,7 @@ impl State {
         self.renaming = None;
         self.picking = None;
         self.menu = None;
-        self.preview = None;
+        self.close_preview();
         self.many = None;
         self.question = None;
         self.grip = None;
@@ -752,17 +757,33 @@ impl State {
         self.chosen = Chosen::among(&self.entries);
     }
 
-    /// The files in sight whose icons are to be looked for, with their dates. Each is given once.
-    pub fn icons_to_find(&mut self) -> Vec<(OsString, i64)> {
+    /// Whether a picture of what is in `entry` is shown in place of an icon.
+    pub fn is_pictured(&self, entry: &Entry) -> bool {
+        entry.pictured && self.kind == Kind::Grid && self.config.view.thumbnails
+    }
+
+    /// The files in sight whose icons are to be looked for, with their dates, and those of whose contents a picture is. Each is
+    /// given once.
+    pub fn icons_to_find(&mut self) -> [Vec<(OsString, i64)>; 2] {
+        let mut out = [Vec::new(), Vec::new()];
         if self.arriving {
-            return Vec::new();
+            return out;
         }
-        let most = if self.kind == Kind::Grid { TILE_ICONS.max(2 * self.in_view().len()) } else { ICONS };
-        if self.icons.len() > most {
-            self.icons.clear();
+        let grid = self.kind == Kind::Grid;
+        let seen = self.in_view();
+        let bytes = |icon: &Icon| icon.picture.as_ref().map_or(0, |picture| picture.pixels().len());
+        if self.icons.len() > if grid { TILE_ICONS.max(2 * seen.len()) } else { ICONS }
+            || grid && self.icons.len() > seen.len() && self.icons.values().map(bytes).sum::<usize>() > THUMBNAILS
+        {
+            // Those in sight stay, or they would flash.
+            let shown: HashSet<&OsStr> = self.entries[seen.clone()].iter().map(Entry::file_name).collect();
+            self.icons.retain(|name, _| shown.contains(name.as_os_str()));
         }
-        let mut out = Vec::new();
-        for entry in self.entries[self.in_view()].iter().filter(|entry| entry.own_icon) {
+        for entry in &self.entries[seen] {
+            let pictured = self.is_pictured(entry);
+            if !pictured && !entry.own_icon {
+                continue;
+            }
             let known = self.icons.get_mut(entry.file_name());
             if known.as_ref().is_some_and(|icon| icon.modified == entry.modified) {
                 continue;
@@ -770,7 +791,7 @@ impl State {
             // Of a file that has changed, the old one stays until the new one is there.
             let picture = known.and_then(|icon| icon.picture.take());
             self.icons.insert(entry.file_name().to_os_string(), Icon { modified: entry.modified, picture });
-            out.push((entry.file_name().to_os_string(), entry.modified));
+            out[usize::from(pictured)].push((entry.file_name().to_os_string(), entry.modified));
         }
         out
     }
@@ -798,7 +819,7 @@ impl State {
     }
 
     pub fn icon(&self, entry: &Entry) -> Option<&Picture> {
-        self.icons.get(entry.file_name()).filter(|_| entry.own_icon)?.picture.as_ref()
+        self.icons.get(entry.file_name()).filter(|_| entry.own_icon || self.is_pictured(entry))?.picture.as_ref()
     }
 
     /// Counts the folders that are chosen and not counted yet. Those of an earlier count that did not get to its end
@@ -1342,7 +1363,11 @@ impl State {
             Target::Preview => return None,
             Target::PreviewOpen => return self.cursor.and_then(|cursor| self.open(cursor)),
             Target::PreviewClose => {
-                self.preview = None;
+                if self.looks_over() {
+                    self.close_preview();
+                } else {
+                    self.turn_beside();
+                }
                 return None;
             }
             Target::Actions => return None,
@@ -1358,7 +1383,7 @@ impl State {
             _ => self.question = None,
         }
         self.end_naming();
-        self.preview = None;
+        self.close_preview();
         if let Target::There(inner) = target {
             if **inner == Target::ClosePane {
                 return self.close_other();
@@ -1486,6 +1511,10 @@ impl State {
         match (key, held.alt) {
             (vk::D, true) => {
                 self.type_path();
+                return None;
+            }
+            (vk::P, true) => {
+                self.turn_beside();
                 return None;
             }
             (vk::L, false) if held.ctrl => {
@@ -1661,10 +1690,10 @@ impl State {
         if self.typed_at.is_none_or(|at| now.duration_since(at) > TYPING) {
             self.typed.clear();
         }
-        if ch == ' ' && (self.typed.is_empty() || self.preview.is_some()) {
+        if ch == ' ' && (self.typed.is_empty() || self.looks_over()) {
             match (self.area, self.cursor) {
                 (Area::List, Some(cursor)) if self.entries[cursor].chosen => self.turn_preview(),
-                _ if self.preview.is_some() => self.preview = None,
+                _ if self.looks_over() => self.close_preview(),
                 (Area::List, Some(cursor)) => self.toggle(cursor),
                 _ => {}
             }
@@ -2051,6 +2080,31 @@ mod tests {
     }
 
     #[test]
+    fn pictures_of_files_are_for_the_grid_and_those_in_sight_stay_when_there_are_many() {
+        let mut s = state(&["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.exe"]);
+        s.entries
+            .iter_mut()
+            .for_each(|entry| (entry.pictured, entry.own_icon) = (entry.name != "e.exe", entry.name == "e.exe"));
+        s.widen(2.0 * TILE.0);
+        s.fit(2.0 * TILE.1);
+        assert_eq!(s.icons_to_find()[1], [], "rows have none");
+        s.press(&Target::Kind, 1, NONE);
+        let count = |s: &mut State| s.icons_to_find().map(|names| names.len());
+        assert_eq!(count(&mut s), [0, 4]);
+        let large = Picture::new(1024, vec![1; 4 << 20], None);
+        for name in ["a.jpg", "b.jpg", "c.jpg", "d.jpg"] {
+            s.icon_found(Path::new(r"C:\work"), name.as_ref(), s.entries[0].modified, Some(large.clone()));
+        }
+        assert_eq!(count(&mut s), [0, 0], "too much, but all of it is seen");
+        s.key(vk::END, NONE);
+        s.scroll_to(s.end());
+        assert_eq!(count(&mut s), [1, 0]);
+        assert!(s.icon(&s.entries[2]).is_some() && !s.icons.contains_key(OsStr::new("a.jpg")));
+        s.config.view.thumbnails = false;
+        assert!(s.icon(&s.entries[2]).is_none());
+    }
+
+    #[test]
     fn icons_are_looked_for_once_and_only_in_sight() {
         let mut s = State::new(r"C:\work".into());
         s.fit(2.0 * ROW as f32);
@@ -2059,7 +2113,7 @@ mod tests {
             entry.own_icon = true;
             entry
         };
-        let names = |s: &mut State| s.icons_to_find().into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+        let names = |s: &mut State| s.icons_to_find()[0].iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
         s.listed(Ok(["a", "b", "c", "d"].map(|name| program(name, 1)).into()));
         assert_eq!(names(&mut s), ["a", "b"]);
         assert!(names(&mut s).is_empty());

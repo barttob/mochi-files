@@ -52,6 +52,7 @@ as a tag's, use `palette.on_surface(colour)`.
 | Chosen, a row | `accent` at 34, with a 3 DIP bar in the accent at its left, half the row tall |
 | Chosen, a tile or preview | `accent` at 40, with a 2 DIP ring in `focus` |
 | What is in a file | a panel over the lists, 14 from its edges, the name and facts in 46 at the top; text in Consolas at 93% of the body size |
+| The same beside the lists | 26% of the window, 240 to 480; the name and facts in 66; the picture right under them |
 | The keyboard is here | a 2 DIP ring in `focus`, 1 DIP inside. A list whose chosen row shows it already needs none |
 | Cannot be used | the same place, its text at alpha 90; never removed, so nothing jumps |
 | A frame dragged to choose | `accent` at 24, with a 1 DIP line in the accent, corners 4 |
@@ -90,7 +91,7 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | Title strip of a window | 32, its three buttons 46 wide each |
 | Corners | `theme.radius` (16) for panels, 0.8 of it for rows in small panels, 0.6 in large windows |
 | Lines | 1, in `border` |
-| Tiles in the grid | at least 112 wide, 112 high, 2 apart from the next on each side; icon 48, the name in two lines of 18, corners 0.6 of `theme.radius` |
+| Tiles in the grid | at least 124 wide, 156 high, 2 apart from the next on each side; a picture of what is in it 96 or an icon 56, the name in two lines of 18, corners 0.6 of `theme.radius` |
 | Tabs in the title strip | 28 high, 200 wide at most, 120 pinned, corners 8; the one shown with `raised` at 28 |
 | Two folders side by side | the same width each, at least 260, with a line of 1 between them; the one in use has the line under its columns in `accent` |
 | Tabs in the sidebar | the same, one below another, 2 apart and 12 below the places |

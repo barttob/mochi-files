@@ -863,7 +863,8 @@ fn remark(state: &State, frame: &Frame) -> Option<String> {
         let more = if state.may_try_again() { format!(". {}: Ctrl+R", state.again_words()) } else { String::new() };
         return Some(format!("{notice}{more}"));
     }
-    if let Some(words) = state.preview_words() {
+    // Beside the list it can be read, but is not said at each step.
+    if let Some(words) = state.preview_words().filter(|_| state.looks_over()) {
         return Some(words);
     }
     if let Some(many) = &state.many {

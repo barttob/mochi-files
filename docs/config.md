@@ -13,6 +13,8 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 | `hidden` | `false` | `true` shows hidden files and folders, paler. Files marked as both hidden and the system's never show |
 | `row_height` | `32` | 24 to 64 DIPs |
 | `remember` | `true` | each folder is shown as it was the last time: as rows or a grid, and in its order; and the columns are as you made them. `false` forgets that when the window closes, and deletes what was remembered |
+| `thumbnails` | `true` | in a grid, pictures, films, PDFs and songs with a cover show that instead of an icon |
+| `preview` | `false` | what is in the file under the cursor is shown beside the list from the start. Alt+P does it for one window |
 
 ## [tabs]
 
@@ -110,6 +112,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `in_columns` | `Ctrl+Shift+3` | show in columns |
 | `columns` | `Ctrl+Shift+H` | choose the columns of the list |
 | `split` | `Ctrl+Shift+S` | two folders side by side, or one again |
+| `preview_beside` | `Alt+P` | show what is in the file under the cursor beside the list, or no longer |
 | `new_tab` | `Ctrl+T` | new tab |
 | `close_tab` | `Ctrl+W` | close the tab |
 | `reopen_tab` | `Ctrl+Shift+T` | bring back the last closed tab |

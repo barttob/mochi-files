@@ -244,6 +244,8 @@ pub struct Desk {
     icons: Option<Sender<icons::Wanted>>,
     /// To the thread that looks into files, once one was to be seen.
     previews: Option<Sender<preview::Wanted>>,
+    /// The same for small pictures of what is in files.
+    thumbs: Option<Sender<icons::Wanted>>,
     changes: Changes,
     /// To the thread that uses the clipboard, once something was copied or pasted.
     clips: Option<Sender<Clip>>,
@@ -275,6 +277,7 @@ impl Desk {
             count: Arc::default(),
             icons: None,
             previews: None,
+            thumbs: None,
             changes: Changes::default(),
             clips: None,
             _settings: None,
@@ -368,13 +371,16 @@ impl Desk {
         });
     }
 
-    /// Asks for the icons, `side` pixels each way, of the files with these names and dates in `folder`:
+    /// Asks for the icons, `side` pixels each way, of the files with these names and dates in `folder`, or for pictures of what is
+    /// in them:
     /// `News::Icon` for each. The last ones asked for come first, and those of a folder the pane 0 or 1 has left never.
-    pub fn find_icons(&mut self, pane: usize, folder: PathBuf, names: Vec<(OsString, i64)>, side: u32) {
-        let orders = self.icons.take().unwrap_or_else(|| {
+    pub fn find_icons(&mut self, pane: usize, folder: PathBuf, names: Vec<(OsString, i64)>, side: u32, inside: bool) {
+        let (thread, role) = if inside { ("files-thumbs", icons::PICTURES) } else { ("files-icons", icons::ROLE) };
+        let known = if inside { self.thumbs.take() } else { self.icons.take() };
+        let orders = known.unwrap_or_else(|| {
             let (tx, orders) = channel();
-            self.work("files-icons", move |tell| {
-                icons::run(&orders, &|folder, name, modified, picture| {
+            self.work(thread, move |tell| {
+                icons::run(role, &orders, &|folder, name, modified, picture| {
                     tell(News::Icon { folder, name, modified, picture });
                 });
             });
@@ -382,7 +388,7 @@ impl Desk {
         });
         // Without the thread there are the icons by kind.
         let _ = orders.send(icons::Wanted { pane, folder, names: names.into(), side });
-        self.icons = Some(orders);
+        *(if inside { &mut self.thumbs } else { &mut self.icons }) = Some(orders);
     }
 
     /// Asks what is in a file, which was changed at `modified`, as a picture of no more than `most` pixels: `News::Seen`, unless

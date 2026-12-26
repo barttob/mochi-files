@@ -37,6 +37,9 @@ A file is read to show what is in it only when you press Space on it or choose "
 it is kept by Mochi Files. Of a film, and other files it does not know, it asks Windows for the thumbnail, which Windows may keep, as for Explorer. Files that are only online are
 not opened for it.
 
+With the preview beside the list (Alt+P) each file the cursor goes to is read in this way. In a grid the pictures, films, PDFs and songs in sight are too, for
+their thumbnails; `[view] thumbnails = false` ends that.
+
 ## What it keeps on your PC
 
 | Where | What |

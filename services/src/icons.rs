@@ -1,6 +1,7 @@
 //! Icons of programs, shortcuts and folders with their own. Other programs' code draws some of them, so a helper asks
 //! for them: this program again, in a role of its own, one question at a time over its standard input and output. When
-//! it does not answer it is ended, and when nobody has asked for a while too.
+//! it does not answer it is ended, and when nobody has asked for a while too. Small pictures of what is in files are found in the
+//! same way by a helper of their own, so that a slow film holds up no icon.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
@@ -11,13 +12,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use files_windows::icon;
+use files_windows::preview::Eyes;
 use mochi_core::events::Picture;
 
 use crate::helper;
 use crate::pipe::{read_path, read_upto, write, write_path};
+use crate::preview;
 
 /// The first argument that makes this program the helper.
 pub const ROLE: &str = "icons-helper";
+/// The same for pictures of what is in files.
+pub const PICTURES: &str = "thumbs-helper";
 /// How long one icon may take, the start of the helper included.
 const PATIENCE: Duration = Duration::from_secs(3);
 /// How long the helper stays without a question.
@@ -26,8 +31,10 @@ const IDLE: Duration = Duration::from_secs(10);
 const STRIKES: usize = 3;
 /// Bytes of icons kept, for going back to a folder: a thousand small ones or some hundred large ones.
 const KEPT: usize = 4 << 20;
+/// Fewer of pictures of what is in files: Windows keeps those itself, and they are large.
+const PICTURES_KEPT: usize = 1 << 20;
 /// The largest icon, pixels each way: more is not a question of ours.
-const LARGEST: u32 = 256;
+const LARGEST: u32 = 512;
 
 /// Icons to find in a folder, those in sight first.
 pub(crate) struct Wanted {
@@ -81,6 +88,12 @@ pub fn help() -> io::Result<()> {
     answer(io::stdin().lock(), io::stdout().lock(), |path, side| icons.of(path, side))
 }
 
+/// The whole life of the one for pictures of what is in files.
+pub fn help_pictures() -> io::Result<()> {
+    let eyes = Eyes::start().map_err(io::Error::other)?;
+    answer(io::stdin().lock(), io::stdout().lock(), |path, side| preview::small(&eyes, path, side))
+}
+
 /// The helper as seen from here. Dropping it ends it.
 pub struct Helper(helper::Helper<Option<Picture>>);
 
@@ -96,13 +109,14 @@ impl Helper {
     }
 }
 
-/// Finds what is wanted until the window is gone. The folder asked for last comes first, and those shown before in the
+/// Finds what is wanted until the window is gone, by the helper called `role`. The folder asked for last comes first, and those shown before in the
 /// same pane are given up: nobody sees them any more.
-pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(PathBuf, OsString, i64, Option<Picture>)) {
+pub(crate) fn run(role: &str, orders: &Receiver<Wanted>, tell: &dyn Fn(PathBuf, OsString, i64, Option<Picture>)) {
     let mut helper: Option<Helper> = None;
     let mut strikes = 0;
     let mut known: HashMap<(PathBuf, i64, u32), Option<Picture>> = HashMap::new();
     let mut kept = 0;
+    let most = if role == PICTURES { PICTURES_KEPT } else { KEPT };
     let mut waiting: Vec<Wanted> = Vec::new();
     loop {
         if waiting.is_empty() {
@@ -134,7 +148,7 @@ pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(PathBuf, OsString, i6
             continue;
         }
         if helper.is_none() && strikes < STRIKES {
-            helper = start().ok();
+            helper = start(role).ok();
             strikes += usize::from(helper.is_none());
         }
         let found = helper.as_mut().map(|helper| helper.icon(&key.0, key.2, PATIENCE));
@@ -152,7 +166,7 @@ pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(PathBuf, OsString, i6
         };
         // One without a picture takes some room too.
         kept += picture.as_ref().map_or(0, |picture| picture.pixels().len()) + 256;
-        if kept > KEPT {
+        if kept > most {
             known.clear();
             kept = 0;
         }
@@ -168,9 +182,9 @@ fn give_up(waiting: &mut Vec<Wanted>) {
     waiting.retain(|order| shown[order.pane].as_ref() == Some(&order.folder));
 }
 
-fn start() -> io::Result<Helper> {
+fn start(role: &str) -> io::Result<Helper> {
     let mut command = Command::new(std::env::current_exe()?);
-    command.arg(ROLE);
+    command.arg(role);
     Helper::start(command)
 }
 

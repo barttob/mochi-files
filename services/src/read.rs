@@ -16,6 +16,12 @@ const FOLDER: u32 = 0x10;
 pub(crate) const ONLINE_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 /// Kinds of files that bring an icon.
 const OWN_ICON: [&str; 9] = ["exe", "lnk", "ico", "url", "scr", "msc", "cpl", "appref-ms", "website"];
+/// Kinds of files with a picture of what is in them: pictures, pages, films and the covers of songs.
+const PICTURED: [&str; 34] = [
+    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "webp", "heic", "heif", "avif", "jxl",
+    "dng", "cr2", "cr3", "nef", "arw", "pdf", "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "mpg", "mp3", "m4a",
+    "flac", "wma", "psd",
+];
 /// Entries between two looks at whether anybody still wants them.
 const LOOK_UP: usize = 512;
 /// When the first part of a folder that takes long is given.
@@ -70,7 +76,9 @@ pub(crate) fn entry(name: OsString, attributes: u32, size: u64, written: u64, hi
     let mut entry = Entry::new(name, folder, if folder { 0 } else { size }, modified, is_hidden);
     // Windows looks for a folder's own icon only when it has one of these marks, and so does this.
     let own = if folder { attributes & (READ_ONLY | SYSTEM) != 0 } else { OWN_ICON.contains(&entry.extension()) };
-    entry.own_icon = own && attributes & ONLINE_ONLY == 0;
+    let here = attributes & ONLINE_ONLY == 0;
+    entry.own_icon = own && here;
+    entry.pictured = !folder && here && PICTURED.contains(&entry.extension());
     Some(entry)
 }
 

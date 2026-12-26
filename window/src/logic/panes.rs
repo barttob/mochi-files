@@ -39,6 +39,8 @@ impl State {
         self.place = last.place;
         self.above = last.above;
         self.wide = last.wide;
+        self.beside_fits = last.beside_fits;
+        self.preview = last.preview.take();
         self.set_glides(last.glides);
     }
 
@@ -57,7 +59,7 @@ impl State {
         self.renaming = None;
         self.picking = None;
         self.menu = None;
-        self.preview = None;
+        self.close_preview();
         self.question = None;
         self.notice = None;
         self.let_go();

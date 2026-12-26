@@ -18,7 +18,7 @@ use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantToU
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode};
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY,
 };
 use windows::core::{HSTRING, w};
 
@@ -106,13 +106,22 @@ impl Eyes {
 
     /// What Windows shows of a file in place of its icon, if anything: a frame of a film, the cover of a song.
     pub fn thumbnail(&self, path: &Path, side: u32) -> Option<Image> {
+        self.shown(path, side, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK)
+    }
+
+    /// The same no larger than `side`, for which Windows has to shrink some.
+    pub fn small(&self, path: &Path, side: u32) -> Option<Image> {
+        self.shown(path, side, SIIGBF_THUMBNAILONLY)
+    }
+
+    fn shown(&self, path: &Path, side: u32, how: SIIGBF) -> Option<Image> {
         // Windows would show another file.
         if tidied(path) {
             return None;
         }
         let item: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) }.ok()?;
         let size = SIZE { cx: side as i32, cy: side as i32 };
-        let bitmap = unsafe { item.GetImage(size, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK) }.ok()?;
+        let bitmap = unsafe { item.GetImage(size, how) }.ok()?;
         let mut about = BITMAP::default();
         let length = size_of::<BITMAP>() as i32;
         let told = unsafe { GetObjectW(bitmap.into(), length, Some((&raw mut about).cast())) };

@@ -399,10 +399,12 @@ impl Files {
         let scale = self.scale();
         for right in [false, true] {
             let Some(state) = self.state.pane(right) else { continue };
-            let names = state.icons_to_find();
-            if !names.is_empty() {
-                let side = (view::icon(state.kind()) * scale).round() as u32;
-                self.desk.find_icons(usize::from(right), state.here().to_path_buf(), names, side);
+            for (names, inside) in state.icons_to_find().into_iter().zip([false, true]) {
+                if !names.is_empty() {
+                    let side = if inside { view::THUMBNAIL } else { view::icon(state.kind()) };
+                    let (folder, side) = (state.here().to_path_buf(), (side * scale).round() as u32);
+                    self.desk.find_icons(usize::from(right), folder, names, side, inside);
+                }
             }
         }
     }
@@ -526,7 +528,7 @@ impl Files {
                 }
                 News::Seen { path, modified, seen } => {
                     self.window.kill_timer(PREVIEW_TIMER);
-                    self.state.previewed(&path, modified, seen);
+                    self.state.previewed(path, modified, seen);
                 }
                 News::Counted { folder, name, count, done } => self.state.counted(&folder, &name, count, done),
                 News::Places(places) => self.state.set_places(places),
@@ -644,7 +646,9 @@ impl Files {
     fn fit(&mut self) {
         let (width, height) = self.size();
         self.state.fit(view::strip(width, height).h);
-        self.state.wide = view::room_for_two(width);
+        if let Some(preview) = &mut self.state.preview {
+            preview.look_again();
+        }
     }
 
     /// The window apart from its state.
@@ -674,6 +678,8 @@ impl Files {
         }
         self.state.above = view::places_above(&self.state, self.size());
         self.state.bring_place = false;
+        self.state.beside_fits = view::preview::fits_beside(self.size().0);
+        self.state.wide = view::room_for_two(&self.state, self.size().0);
         self.follow_preview();
         let fits = view::many_fits(&self.state, self.size());
         if let Some(many) = &mut self.state.many {
@@ -709,7 +715,7 @@ impl Files {
             self.rows.resize(strip_size.0, strip_size.1)?;
         }
         let mut look = view::look(&self.state, &frame, &self.theme, self.painter.measurer());
-        let large = look.over.iter().find_map(|op| match op {
+        let large = look.over.iter().chain(&look.ops).find_map(|op| match op {
             DrawOp::Picture { picture, .. } if picture.side() > LARGE => Some(picture.id()),
             _ => None,
         });
@@ -737,11 +743,11 @@ impl Files {
     fn follow_preview(&mut self) {
         let (size, scale) = (self.size(), self.scale());
         if let Some((path, modified)) = self.state.follow_preview() {
-            let body = view::preview::body(size);
+            let body = view::preview::body(&self.state, size);
             self.desk.preview(path, modified, ((body.w * scale) as u32, (body.h * scale) as u32));
             self.window.set_timer(PREVIEW_TIMER, PREVIEW_MS);
         }
-        let lines = view::preview::lines(size, self.theme.text_size(TextSize::Body) * 0.93);
+        let lines = view::preview::lines(&self.state, size, self.theme.text_size(TextSize::Body) * 0.93);
         if let Some(preview) = &mut self.state.preview {
             preview.fit(lines);
         }

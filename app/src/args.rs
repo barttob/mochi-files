@@ -39,6 +39,8 @@ pub enum Role {
     Bin,
     /// The same (`files_services::shell`).
     Shell,
+    /// The same for pictures of what is in files.
+    Thumbs,
     /// The same (`files_services::preview`).
     Preview,
     /// The same with an administrator's rights (`files_services::help_admin`), and the name of its pipes.
@@ -81,6 +83,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> R
         Some(files_services::icons::ROLE) => return Ok(Role::Icons),
         Some(files_services::bin::ROLE) => return Ok(Role::Bin),
         Some(files_services::shell::ROLE) => return Ok(Role::Shell),
+        Some(files_services::icons::PICTURES) => return Ok(Role::Thumbs),
         Some(files_services::preview::ROLE) => return Ok(Role::Preview),
         Some(files_services::ADMIN) => {
             let name = arguments.nth(1).and_then(|name| name.into_string().ok());

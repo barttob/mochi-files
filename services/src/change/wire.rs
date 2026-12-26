@@ -153,14 +153,18 @@ impl Wire for Entry {
     fn put(&self, out: &mut dyn Write) -> io::Result<()> {
         PathBuf::from(self.file_name()).put(out)?;
         (self.folder, self.size).put(out)?;
-        (self.modified as u64, (self.hidden, self.own_icon)).put(out)
+        (self.modified as u64, self.hidden).put(out)?;
+        (self.own_icon, self.pictured).put(out)
     }
 
     fn take(from: &mut dyn Read) -> io::Result<Self> {
         let name = PathBuf::take(from)?.into_os_string();
-        let ((folder, size), (modified, (hidden, own_icon))): ((bool, u64), (u64, (bool, bool))) = Wire::take(from)?;
+        let (folder, size) = Wire::take(from)?;
+        let (modified, hidden): (u64, bool) = Wire::take(from)?;
+        let (own_icon, pictured) = Wire::take(from)?;
         let mut entry = Self::new(name, folder, size, modified as i64, hidden);
         entry.own_icon = own_icon;
+        entry.pictured = pictured;
         Ok(entry)
     }
 }
@@ -268,6 +272,7 @@ mod tests {
         let half = PathBuf::from(OsString::from_wide(&[0xD83C, u16::from(b'x')]));
         let mut entry = Entry::new(half.clone().into(), false, u64::MAX, -5, true);
         entry.own_icon = true;
+        entry.pictured = true;
         let id = Id::from_parts((7, u64::MAX - 1));
         let kept = Kept { path: half.clone(), kept: r"C:\$R".into(), id };
         let job = Job::Move { paths: vec![half.clone(), "b".into()], into: "c".into(), cut: Some(3) };

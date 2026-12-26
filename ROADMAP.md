@@ -151,10 +151,12 @@ reports and the privacy page are there.
   - [ ] Sound and video play
   - [ ] The other pages of a PDF
   - [ ] Tried: HEIC and raw photos, a PDF with a password, Narrator
-- [ ] A preview beside the list
-- [ ] Thumbnails in the grid, for what is in sight first, kept within a limit
+- [x] A preview beside the list
+  - [ ] Its width by dragging
+- [x] Thumbnails in the grid, for what is in sight first, kept within a limit
+  - [ ] Tried at 150 and 200% on a large screen, where more is in sight: memory
 - [ ] Online-only files are never downloaded for any of this
-  - [x] For the preview, with files marked so
+  - [x] For the preview and thumbnails, with files marked so
   - [ ] Tried in a real cloud drive
 
 ## Phase 6: finding, and being the one that opens

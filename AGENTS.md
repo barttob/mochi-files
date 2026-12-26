@@ -14,7 +14,7 @@ they are.
 after a restart, each with one folder or two side by side. It reads folders off the interface thread, follows their changes in
 place, sorts, goes back, forward and up, goes to typed paths, shows rows (with columns to
 choose, move and widen) or a grid as each folder remembers it, or folders beside those that hold them, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders,
-favourites and drives, shows icons of programs and shortcuts, counts what is in folders, shows what is in a file with Space, tells screen readers what it shows, follows Mochi's look live, and
+favourites and drives, shows icons of programs and shortcuts, counts what is in folders, shows what is in a file with Space or beside the list, and small pictures of that in a grid, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders
 and files, copies, moves and renames them, many at once too, and deletes them to the Recycle Bin, with undo, or for good after a question; it never
 replaces one without asking. Files are dragged within it, to other programs and from them. Everything it can do is in one list, on Ctrl+K and in short on a right click, with shortcuts the user can change. With Mochi Shell it adds to Pocket, pins to Box and tells of long jobs in the Blob. Everything else is in the ROADMAP.
@@ -62,7 +62,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 
 | Path | What |
 | --- | --- |
-| `app/` | `mochi-files.exe`: arguments, `render`, the roles of the helpers (`icons-`, `bin-`, `shell-`, `preview-` and `admin-helper`), icon and manifest |
+| `app/` | `mochi-files.exe`: arguments, `render`, the roles of the helpers (`icons-`, `bin-`, `shell-`, `preview-`, `thumbs-` and `admin-helper`), icon and manifest |
 | `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
 | `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the files of tabs, views, favourites and the window's place, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |

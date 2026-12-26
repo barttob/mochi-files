@@ -62,6 +62,7 @@ pub enum Action {
     InColumns,
     Columns,
     Split,
+    PreviewBeside,
     NewTab,
     CloseTab,
     ReopenTab,
@@ -75,7 +76,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 45] = [
+const ALL: [Action; 46] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -113,6 +114,7 @@ const ALL: [Action; 45] = [
     Action::InColumns,
     Action::Columns,
     Action::Split,
+    Action::PreviewBeside,
     Action::NewTab,
     Action::CloseTab,
     Action::ReopenTab,
@@ -193,6 +195,7 @@ impl Action {
             Self::InColumns => "in_columns",
             Self::Columns => "columns",
             Self::Split => "split",
+            Self::PreviewBeside => "preview_beside",
             Self::NewTab => "new_tab",
             Self::CloseTab => "close_tab",
             Self::ReopenTab => "reopen_tab",
@@ -251,6 +254,7 @@ impl Action {
             Self::Grid => "view icons tiles large",
             Self::InColumns => "view miller",
             Self::Columns => "headings width",
+            Self::PreviewBeside => "pane panel quick look inside right",
             Self::Split => "side by side split pane dual",
             Self::ReopenTab => "reopen undo closed",
             Self::PinTab => "pinned",
@@ -395,6 +399,8 @@ impl State {
             Action::Columns => "Choose the columns of the list…",
             Action::Split if self.other().is_some() => "One folder again",
             Action::Split => "Two folders side by side",
+            Action::PreviewBeside if self.config.view.preview => "No preview beside the list",
+            Action::PreviewBeside => "Preview beside the list",
             Action::NewTab => "New tab",
             Action::CloseTab => "Close this tab",
             Action::ReopenTab => "Bring back the last closed tab",
@@ -521,7 +527,7 @@ impl State {
         self.end_naming();
         self.let_go();
         (self.typing, self.picking, self.question, self.tabs.looking) = (None, None, None, None);
-        self.preview = None;
+        self.close_preview();
         if self.chosen.count == 1 && self.only().is_none() {
             // The cursor was moved away from it with Ctrl. What is said to be done is done to the chosen one.
             self.cursor = self.entries.iter().position(|entry| entry.chosen);

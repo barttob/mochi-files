@@ -1,4 +1,4 @@
-//! What is in a file, over the lists: its name and what is known of it, then the picture or the text.
+//! What is in a file, over the lists or beside them: its name and what is known of it, then the picture or the text.
 
 use files_core::sizes;
 use files_services::Seen;
@@ -6,7 +6,7 @@ use mochi_glaze::TextSize;
 use mochi_ui::{DrawOp, Font, RectF, glyph};
 use mochi_windows::window::CAPTION_HEIGHT;
 
-use super::{Draw, FOOTER, INSET, PLACE, glyph_of, lists};
+use super::{Draw, FOOTER, INSET, PAD, PLACE, glyph_of, lists};
 use crate::logic::{Action, State, Target};
 
 /// The line with the name.
@@ -18,31 +18,63 @@ const MONO: &str = "Consolas";
 const LINE: f32 = 1.45;
 const SIGN: f32 = 56.0;
 
-fn panel(width: f32, height: f32) -> RectF {
-    let list = lists(width, height);
+/// Beside the lists: how much of the window it takes, and from how much to how much; and how much has to be left for them.
+const SHARE: f32 = 0.26;
+const WIDE: (f32, f32) = (240.0, 480.0);
+const LEFT: f32 = 260.0;
+/// The name and the lines about it when it is beside them.
+const HEAD_ASIDE: f32 = 66.0;
+
+fn width_beside(width: f32) -> f32 {
+    (width * SHARE).clamp(WIDE.0, WIDE.1).round()
+}
+
+/// Whether a window so wide has room for it beside the lists.
+pub fn fits_beside(width: f32) -> bool {
+    lists(width, 0.0).w - width_beside(width) - PAD >= LEFT
+}
+
+/// What it takes from the lists when it is beside them.
+pub(super) fn beside(state: &State, width: f32) -> f32 {
+    if state.looks_beside() && fits_beside(width) { width_beside(width) + PAD } else { 0.0 }
+}
+
+fn panel(state: &State, (width, height): (f32, f32)) -> RectF {
     let y = CAPTION_HEIGHT + 4.0;
-    RectF::new(list.x, y, list.w, (height - FOOTER - y).max(0.0))
+    if state.looks_over() {
+        let list = lists(width, height);
+        return RectF::new(list.x, y, list.w, (height - FOOTER - y).max(0.0));
+    }
+    let wide = width_beside(width);
+    RectF::new(width - PAD - wide, y, wide, (height - PAD - y).max(0.0))
+}
+
+fn head(state: &State) -> f32 {
+    if state.looks_over() { HEAD } else { HEAD_ASIDE }
 }
 
 /// Where the picture or the text goes in a window of this size.
-pub fn body((width, height): (f32, f32)) -> RectF {
-    let panel = panel(width, height);
-    let (w, h) = ((panel.w - 2.0 * EDGE).max(1.0), (panel.h - HEAD - EDGE).max(1.0));
-    RectF::new(panel.x + EDGE, panel.y + HEAD, w, h)
+pub fn body(state: &State, size: (f32, f32)) -> RectF {
+    let (panel, head) = (panel(state, size), head(state));
+    let (w, h) = ((panel.w - 2.0 * EDGE).max(1.0), (panel.h - head - EDGE).max(1.0));
+    RectF::new(panel.x + EDGE, panel.y + head, w, h)
 }
 
 /// How many lines of a text there is room for, when letters are so large.
-pub fn lines(size: (f32, f32), letters: f32) -> usize {
-    ((body(size).h / (letters * LINE)) as usize).max(1)
+pub fn lines(state: &State, size: (f32, f32), letters: f32) -> usize {
+    ((body(state, size).h / (letters * LINE)) as usize).max(1)
 }
 
 impl Draw<'_> {
     pub(super) fn preview(&mut self, state: &State) {
         let Some(preview) = &state.preview else { return };
-        let Some(front) = preview.front() else { return };
-        let p = self.theme.palette;
         let size = (self.frame.width, self.frame.height);
-        let (panel, body) = (panel(size.0, size.1), body(size));
+        let over = state.looks_over();
+        if over && preview.front().is_none() || !over && beside(state, size.0) == 0.0 {
+            return;
+        }
+        let p = self.theme.palette;
+        let (panel, body) = (panel(state, size), body(state, size));
         self.panel(panel);
         self.look.hits.push((panel, Target::Preview));
 
@@ -52,7 +84,15 @@ impl Draw<'_> {
         self.icon(close, glyph::CLOSE, 12.0, if pointed { p.text } else { p.text_muted });
         self.look.hits.push((close, Target::PreviewClose));
         let mut head = RectF::new(panel.x + EDGE, panel.y, close.x - panel.x - EDGE - INSET, HEAD);
-        self.link(&mut head, "Open", &state.key_words(Action::Open), Target::PreviewOpen, 160.0);
+        let Some(front) = preview.front() else {
+            let rect = RectF::new(body.x, panel.y, body.w, panel.h);
+            let (text, font) = ("Nothing under the cursor".into(), self.font(TextSize::Body));
+            self.look.ops.push(DrawOp::Text { rect, text, font, colour: p.text_muted, centre: true });
+            return;
+        };
+        if over {
+            self.link(&mut head, "Open", &state.key_words(Action::Open), Target::PreviewOpen, 160.0);
+        }
         let entry = &front.entry;
         let mut about = vec![entry.kind()];
         if !entry.folder {
@@ -61,9 +101,15 @@ impl Draw<'_> {
         about.extend(state.preview_words());
         about.push((self.frame.date)(entry.modified));
         about.retain(|words| !words.is_empty());
+        // The date has a line of its own where there is less room.
+        let last = if over { None } else { about.pop() };
         let half = |y: f32, h: f32| RectF::new(head.x, panel.y + y, head.w, h);
         self.text(half(6.0, 19.0), entry.name.clone(), TextSize::Body, p.text);
-        self.text(half(24.0, 16.0), about.join("   ·   "), TextSize::Caption, p.text_muted);
+        let wide = |y: f32| if over { half(y, 16.0) } else { RectF::new(body.x, panel.y + y, body.w, 16.0) };
+        self.text(wide(24.0), about.join("   ·   "), TextSize::Caption, p.text_muted);
+        if let Some(date) = last {
+            self.text(wide(40.0), date, TextSize::Caption, p.text_muted);
+        }
 
         match &front.seen {
             Some(Seen::Picture { picture, size: (w, h), .. }) => {
@@ -73,7 +119,9 @@ impl Draw<'_> {
                 let side = w.max(h) * less;
                 // On whole pixels, or it would be blurred.
                 let whole = |at: f32| (at * self.frame.scale).round() / self.frame.scale;
-                let (x, y) = (body.x + (body.w - side) / 2.0, body.y + (body.h - side) / 2.0);
+                let x = body.x + (body.w - side) / 2.0;
+                // Beside the lists it is under its name: the panel is much higher than most pictures.
+                let y = if over { (body.h - side) / 2.0 } else { 6.0 - (side - h * less) / 2.0 } + body.y;
                 let rect = RectF::new(whole(x), whole(y), side, side);
                 self.look.ops.push(DrawOp::Picture { rect, radius: 0.0, picture: picture.clone() });
             }
@@ -81,7 +129,7 @@ impl Draw<'_> {
                 let size = self.theme.text_size(TextSize::Body) * 0.93;
                 let font = Font { family: MONO.into(), size, bold: false };
                 let line = size * LINE;
-                let fits = self::lines((self.frame.width, self.frame.height), size);
+                let fits = self::lines(state, (self.frame.width, self.frame.height), size);
                 let from = preview.first().min(lines.len().saturating_sub(fits));
                 for (i, text) in lines.iter().skip(from).take(fits).enumerate() {
                     let rect = RectF::new(body.x, body.y + i as f32 * line, body.w, line);
@@ -108,12 +156,29 @@ impl Draw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::{lists_of, samples};
 
     #[test]
     fn there_is_room_in_the_smallest_window_and_below_it() {
-        let (small, less) = (body((360.0, 240.0)), body((100.0, 60.0)));
+        let mut state = State::new("C:".into());
+        state.preview = samples().into_iter().find(|(name, _)| *name == "photo").unwrap().1.preview;
+        let (small, less) = (body(&state, (360.0, 240.0)), body(&state, (100.0, 60.0)));
         assert!(small.w > 200.0 && small.h > 80.0 && small.right() < 360.0 && small.bottom() < 240.0, "{small:?}");
         assert!(less.w >= 1.0 && less.h >= 1.0);
-        assert!(lines((360.0, 240.0), 13.0) >= 4 && lines((100.0, 60.0), 13.0) == 1);
+        assert!(lines(&state, (360.0, 240.0), 13.0) >= 4 && lines(&state, (100.0, 60.0), 13.0) == 1);
+    }
+
+    #[test]
+    fn beside_the_lists_it_leaves_them_room_and_covers_nothing() {
+        let (_, state) = samples().into_iter().find(|(name, _)| *name == "beside").unwrap();
+        for width in [360.0, 559.0, 560.0, 700.0, 900.0, 1064.0, 3000.0] {
+            let (size, list) = ((width, 600.0), lists_of(&state, (width, 600.0)).0);
+            if fits_beside(width) {
+                assert!(list.w >= LEFT && list.right() + PAD <= panel(&state, size).x, "{width}");
+            } else {
+                assert_eq!(list, lists(width, 600.0));
+            }
+        }
+        assert!(!fits_beside(500.0) && !fits_beside(700.0) && fits_beside(800.0));
     }
 }

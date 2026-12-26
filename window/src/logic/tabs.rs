@@ -272,7 +272,7 @@ impl State {
         self.typing = None;
         self.picking = None;
         self.menu = None;
-        self.preview = None;
+        self.close_preview();
         self.question = None;
         self.notice = None;
         self.let_go();

@@ -66,11 +66,15 @@ pub struct View {
     pub row_height: Spanned<f32>,
     /// Folders are shown the next time as they were shown last, and with the same columns.
     pub remember: bool,
+    /// Pictures of what is in files, in a grid.
+    pub thumbnails: bool,
+    /// What is in the file under the cursor is shown beside the list.
+    pub preview: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { hidden: false, row_height: Spanned::new(0..0, 32.0), remember: true }
+        Self { hidden: false, row_height: Spanned::new(0..0, 32.0), remember: true, thumbnails: true, preview: false }
     }
 }
 
@@ -99,6 +103,8 @@ pub const TEMPLATE: &str = "\
 # hidden = false                # show hidden files and folders
 # row_height = 32               # 24 to 64 DIPs
 # remember = true               # each folder's own view and order, and the columns, also after a restart
+# thumbnails = true             # in a grid, pictures, films and PDFs show what is in them
+# preview = false               # what is in the file under the cursor, beside the list; Alt+P does it for one window
 
 # [tabs]
 # restore = true                # open the tabs of the last window again
@@ -136,6 +142,8 @@ mod tests {
             .replace("# hidden", "hidden")
             .replace("# row", "row")
             .replace("# remember", "remember")
+            .replace("# thumbnails", "thumbnails")
+            .replace("# preview", "preview")
             .replace("# restore", "restore")
             .replace("# sidebar", "sidebar")
             .replace("# peek", "peek")
@@ -146,6 +154,7 @@ mod tests {
         let (written, default) = (Config::parse(&on).unwrap(), Config::default());
         assert_eq!((written.view.hidden, &written.tabs), (default.view.hidden, &default.tabs));
         assert_eq!(written.view.remember, default.view.remember);
+        assert_eq!((written.view.thumbnails, written.view.preview), (true, false));
         assert_eq!((&written.shell, &written.updates), (&default.shell, &default.updates));
         assert!(crate::keys::COMMANDS.iter().all(|(name, _)| written.keys.of(name) == default.keys.of(name)));
         assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());

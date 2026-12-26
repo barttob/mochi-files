@@ -24,6 +24,8 @@ pub struct Entry {
     pub kept: bool,
     /// Whether Windows may know an icon for it alone, as for programs and some folders.
     pub own_icon: bool,
+    /// Whether it is likely to have a picture of what is in it, and can be looked into without downloading it.
+    pub pictured: bool,
     /// For a folder: whether `size` says how much is in it.
     pub counted: Counted,
 }
@@ -57,6 +59,7 @@ impl Entry {
             chosen: false,
             kept: false,
             own_icon: false,
+            pictured: false,
             counted: Counted::No,
         }
     }
