@@ -74,6 +74,7 @@ pub enum Action {
     NewWindow,
     Jobs,
     Update,
+    Settings,
     /// This program opens folders, and not Explorer.
     Instead,
     /// The whole list, from the short menu.
@@ -81,7 +82,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 49] = [
+const ALL: [Action; 50] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -129,6 +130,7 @@ const ALL: [Action; 49] = [
     Action::NameTab,
     Action::NewWindow,
     Action::Jobs,
+    Action::Settings,
     Action::Update,
     Action::Instead,
 ];
@@ -215,6 +217,7 @@ impl Action {
             Self::NewWindow => "new_window",
             Self::Jobs => "jobs",
             Self::Update => "update",
+            Self::Settings => "settings",
             Self::Instead => "instead_of_explorer",
             Self::All => "actions",
         }
@@ -275,6 +278,7 @@ impl Action {
             Self::NameTab => "rename",
             Self::NewWindow => "open",
             Self::Update => "upgrade release online",
+            Self::Settings => "options preferences configure shortcuts keys toml",
             Self::Instead => "default file manager explorer replace win+e windows",
             Self::Jobs => "copying moving progress pause stop",
             _ => "",
@@ -328,6 +332,16 @@ fn fit(typed: &str, words: &str, also: &str) -> Option<u8> {
         return Some(1);
     }
     typed.split_whitespace().all(|part| starts(&words, part) || starts(also, part)).then_some(2)
+}
+
+/// What a command of files.toml does, as it is called in the list of actions.
+pub(crate) fn command_words(name: &str) -> String {
+    match Action::of_name(name) {
+        // There it is at the end of the short menu.
+        Some(Action::All) => "Everything that can be done".into(),
+        Some(action) => State::new(PathBuf::new()).action_words(action),
+        None => name.into(),
+    }
 }
 
 impl State {
@@ -451,6 +465,7 @@ impl State {
             Action::NewWindow => "New window on this folder",
             Action::Jobs => "Show what is going on",
             Action::Update => "Look for a newer version",
+            Action::Settings => "Settings",
             Action::Instead if self.tabs.instead == Some(true) => "Open folders as before, not with Mochi Files",
             Action::Instead => "Open folders with Mochi Files, not Explorer",
             Action::All => "Everything else",

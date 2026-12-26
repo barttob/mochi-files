@@ -383,6 +383,11 @@ impl Files {
                 let at = place::on_screen(window, (0, 0));
                 self.desk.show(Question { wish, folder, paths: vec![path], at, more: false, window, program });
             }
+            Some(Ask::Settings) => {
+                // Those of this window, and not what makes another one of it.
+                let settings = self.again.iter().skip_while(|word| *word != "--config").cloned();
+                self.desk.open_window(std::iter::once("settings".into()).chain(settings).collect());
+            }
             Some(Ask::LookForUpdate) => self.desk.look_for_update(true),
             Some(Ask::Instead(on)) => self.desk.open_folders_here(on),
             Some(Ask::Update(new)) => self.desk.fetch(new),

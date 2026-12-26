@@ -12,7 +12,7 @@ they are.
 
 **What works now:** one window for all folders, which opens where it was on the screens there are, with tabs in the title strip or the sidebar that come back
 after a restart, each with one folder or two side by side. It reads folders off the interface thread, follows their changes in
-place, sorts, goes back, forward and up, goes to typed paths, opens ZIP files like folders, finds files here and below, at once with an index if the user wants one, shows rows (with columns to
+place, sorts, goes back, forward and up, goes to typed paths, opens ZIP files like folders, has a window for its settings, finds files here and below, at once with an index if the user wants one, shows rows (with columns to
 choose, move and widen) or a grid as each folder remembers it, or folders beside those that hold them, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders,
 favourites and drives, shows icons of programs and shortcuts, counts what is in folders, shows what is in a file with Space or beside the list, and small pictures of that in a grid, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders
@@ -68,7 +68,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 | `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
 | `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, ZIP files (`archive/`), places, the icon helper, counting, the files of tabs, views, favourites and the window's place, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |
-| `window/` | `files-window`: `logic.rs` (state; tabs, panes, columns of folders, headings, places and actions in `logic/`), `view.rs` (drawing and hits), `shell.rs` (the window), `stand.rs` (where it is), `frames.rs` (motion), `aloud.rs` (the window in words) |
+| `window/` | `files-window`: `logic.rs` (state; tabs, panes, columns of folders, headings, places and actions in `logic/`), `view.rs` (drawing and hits), `shell.rs` (the window), `stand.rs` (where it is), `frames.rs` (motion), `aloud.rs` (the window in words), `settings/` (the settings window, `mochi-files settings`) |
 | `fresh/` | `files-fresh`: the installer and uninstaller, opening folders instead of Explorer, signed updates, making releases, crash reports |
 | `look/` | `mochi-look`: Mochi's theme, live |
 | `mochi/`, `reference/` | From Mochi Shell. **Never edit**; see `docs/mochi.md` |
@@ -143,6 +143,6 @@ The shell's, unchanged (`reference/mochi-guidelines.md` has them at length):
 - it works at 100, 150 and 200% and on two screens with different scales;
 - it works with the keyboard alone and with animations off;
 - what is new in the window is in `aloud.rs` too, with a name that says enough when heard;
-- a new setting has a default, a check that names its line, a test, and its place in `TEMPLATE` and `docs/config.md`;
+- a new setting has a default, a check that names its line, a test, and its place in `TEMPLATE`, `core/src/settings.rs` and `docs/config.md`;
 - whatever goes online or is stored is in `docs/privacy.md`, in the same change;
 - no budget is broken, and the ROADMAP's box is ticked only for what was tried.

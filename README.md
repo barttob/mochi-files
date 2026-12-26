@@ -49,6 +49,7 @@ There is no release to download yet.
 | Ctrl+Shift+N, Ctrl+Shift+F | a new folder, a new text file |
 | Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
 | Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |
+| Ctrl+, | settings, and the shortcuts for all of this |
 | Ctrl+K | everything that can be done with what is chosen, or with the folder. Type to find it: "path", "sort size", "terminal" |
 | Enter on a ZIP file | look into it like a folder: Space, Ctrl+F and Ctrl+C work in it, nothing in it is ever changed. Ctrl+K, then "unpack" unpacks it beside itself |
 | Ctrl+K, then "pocket" or "box" | while Mochi Shell runs: put files into Pocket, pin a program or folder to Box |
@@ -85,7 +86,7 @@ There is no release to download yet.
 | Ctrl+I | count how much is in the chosen folders |
 | F5 | read the folder again |
 
-Its settings are in `%APPDATA%\MochiFiles\files.toml` ([docs/config.md](docs/config.md)): among them another
+Ctrl+, opens its settings. They are kept in `%APPDATA%\MochiFiles\files.toml` ([docs/config.md](docs/config.md)): among them another
 shortcut for whatever you like. Colours, corners, fonts and motion
 are Mochi Shell's: change them there and this window follows at once.
 

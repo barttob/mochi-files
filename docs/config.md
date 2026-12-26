@@ -1,6 +1,7 @@
 # files.toml
 
 `%APPDATA%\MochiFiles\files.toml`, made with every option switched off when Mochi Files first starts. Saved changes apply at once.
+The settings window (Ctrl+,) writes this file for you and leaves your comments as they are.
 A mistake is shown at the bottom of the window with its line, and the last settings that worked stay.
 
 How things look is not here: colours, corners, fonts, text size and motion are Mochi Shell's `[glaze]`, in
@@ -133,6 +134,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `new_window` | `Ctrl+N` | new window |
 | `jobs` | `Ctrl+J` | what is going on |
 | `actions` | `Ctrl+K` | the list of everything |
+| `settings` | `Ctrl+Comma` | the settings window |
 | `update` | none | look for a newer version |
 | `instead_of_explorer` | none | open folders with Mochi Files instead of Explorer, or as before (only in the installed program) |
 

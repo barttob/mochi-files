@@ -40,3 +40,4 @@ and hold here too unless one here says otherwise.
 | [0032](0032-index.md) | An index of the names on the drives, which catches up from the drives' own journals | Accepted |
 | [0033](0033-instead-of-explorer.md) | Folders open here instead of in Explorer when the user says so, and as before when they say that | Accepted |
 | [0034](0034-archives.md) | ZIP files open like folders to look into and copy out of, and are never written to | Accepted |
+| [0035](0035-settings-window.md) | The settings have a window of their own, in a process of its own | Accepted |

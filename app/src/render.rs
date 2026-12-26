@@ -22,6 +22,12 @@ pub fn run(options: &Render) -> Result<(), String> {
         render_png(&ops, width, height, options.scale, back, &path).map_err(|error| error.to_string())?;
         println!("{}", path.display());
     }
+    for (name, ops) in files_window::settings::samples(&theme, &measure) {
+        let ((width, height), path) = (files_window::settings::SIZE, options.out.join(format!("{name}.png")));
+        let back = Some(theme.palette.surface.with_alpha(255));
+        render_png(&ops, width, height, options.scale, back, &path).map_err(|error| error.to_string())?;
+        println!("{}", path.display());
+    }
     for (name, state) in view::samples() {
         for (size, width, height) in SIZES {
             let mut state = state.clone();
@@ -50,7 +56,7 @@ mod tests {
         for (scale, light) in [(1.0, false), (1.5, true), (2.0, false)] {
             let out = std::env::temp_dir().join(format!("mochi-files-render-{}-{scale}", std::process::id()));
             run(&Render { light, scale, out: out.clone() }).unwrap();
-            assert_eq!(std::fs::read_dir(&out).unwrap().count(), view::samples().len() * SIZES.len() + 4);
+            assert_eq!(std::fs::read_dir(&out).unwrap().count(), view::samples().len() * SIZES.len() + 7);
             std::fs::remove_dir_all(&out).unwrap();
         }
     }

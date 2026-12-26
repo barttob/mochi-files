@@ -131,6 +131,8 @@ long names, which end in "…". A layout test checks it.
 
 - Tab goes between parts, arrows within one, Enter opens, Escape closes or goes back one step, typing filters or finds.
 - Ctrl+K lists what can be done with the chosen thing, as in Pop. Ctrl+F searches, F2 renames, Ctrl+, opens settings.
+- Settings are rows on panels: name and one line about it at the left, control at the right, and an arrow beside the name of what is not
+  as usual. Large windows scroll on a surface of their own, so that the wash goes on under it.
 - What has the keyboard always shows it. After something is deleted, the keyboard goes to what took its place.
 - Text fields: `mochi_ui::edit::Editor` with `Window::text_mouse`. Never edit typed text by hand.
 - A surface that took the keyboard gives it back to the window it came from (`toplevel::give_back`).

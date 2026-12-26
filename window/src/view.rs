@@ -1932,7 +1932,7 @@ fn action_glyph(action: Action) -> char {
         Action::Count | Action::Path | Action::Find => glyph::SEARCH,
         Action::OpenWith => glyph::ALL_APPS,
         Action::Properties => glyph::INFO,
-        Action::More => glyph::SETTINGS,
+        Action::More | Action::Settings => glyph::SETTINGS,
         Action::Terminal => glyph::TERMINAL,
         Action::Paste => glyph::PASTE,
         Action::NewFolder => glyph::FOLDER,

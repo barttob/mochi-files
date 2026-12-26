@@ -27,6 +27,7 @@ fn main() -> ExitCode {
     // Not for what is run by hand, which says itself what went wrong.
     let reports = match &role {
         Role::Window { .. } => Some(crash::WINDOW),
+        Role::Settings(_) => Some("settings"),
         Role::Icons => Some(files_services::icons::ROLE),
         Role::Bin => Some(files_services::bin::ROLE),
         Role::Thumbs => Some(files_services::icons::PICTURES),
@@ -115,6 +116,10 @@ fn main() -> ExitCode {
             // The last thing done: it goes once this process has ended.
             if removed { install::remove_program() } else { Ok(()) }
         }),
+        Role::Settings(file) => match file.or_else(settings) {
+            Some(file) => files_window::settings::run(std::path::absolute(&file).unwrap_or(file)),
+            None => Err("APPDATA is not set".into()),
+        },
         Role::Instead(on) => instead::turn(on),
         Role::Keygen => release::keygen().map(|key| println!("{key}")),
         Role::Sign(manifest) => release::sign(&manifest).map(|signature| println!("{}", signature.display())),

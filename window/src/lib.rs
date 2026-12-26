@@ -4,6 +4,7 @@
 mod aloud;
 mod frames;
 pub mod logic;
+pub mod settings;
 pub mod setup;
 mod shell;
 mod stand;

@@ -36,6 +36,7 @@ use files_services::{Count, Found, Job, Manifest, Place, Reply};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
+pub(crate) use actions::command_words;
 pub use actions::{Action, At, Menu};
 pub use clash::Taken;
 pub use drag::{Drag, Wants};
@@ -107,6 +108,7 @@ mod vk {
     pub const X: u16 = 0x58;
     pub const Z: u16 = 0x5A;
     /// The one with a full stop on it.
+    pub const COMMA: u16 = 0xBC;
     pub const PERIOD: u16 = 0xBE;
     /// The key beside the right Ctrl that opens menus.
     pub const MENU: u16 = 0x5D;
@@ -344,6 +346,8 @@ pub enum Ask {
     Stop(u64),
     /// Ask whether there is a newer version, and download this one.
     LookForUpdate,
+    /// Open the window with the settings.
+    Settings,
     /// Have folders opened with this program, or as before.
     Instead(bool),
     Update(Box<Manifest>),
@@ -1666,6 +1670,7 @@ impl State {
             }
             (vk::P, _) if held.ctrl && !held.shift => return self.with_only(Self::pause),
             (vk::PERIOD, _) if held.ctrl => return self.with_only(Self::stop),
+            (vk::COMMA, _) if held.ctrl => return Some(Ask::Settings),
             (vk::J, _) if held.ctrl => {
                 self.list_jobs();
                 return None;

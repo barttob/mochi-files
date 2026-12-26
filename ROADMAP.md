@@ -182,7 +182,9 @@ reports and the privacy page are there.
   - [ ] Copied and dragged out of one to other programs
   - [ ] 7z, RAR and tar, to look into and unpack
   - [ ] Making a ZIP file
-- [ ] A settings window like Tune, or a section in Tune: decide with a record
+- [x] A settings window like Tune, which writes `files.toml` ([0035](docs/decisions/0035-settings-window.md))
+  - [ ] Tried with Narrator, and at 150 and 200%
+  - [ ] The switch for opening folders in it, tried in the installed program (in a virtual machine first)
 - [ ] What the bars and the sidebar show, arranged by dragging
 - [ ] Rules for folders: which view, order and columns, by what is in them
 - [ ] Folder sizes as a picture

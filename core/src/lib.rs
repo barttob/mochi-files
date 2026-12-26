@@ -13,6 +13,7 @@ pub mod names;
 pub mod rename;
 pub mod search;
 pub mod session;
+pub mod settings;
 pub mod sizes;
 pub mod stands;
 pub mod typed;

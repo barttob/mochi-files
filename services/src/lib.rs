@@ -24,6 +24,7 @@ mod places;
 pub mod preview;
 mod read;
 pub mod search;
+pub mod settings;
 pub mod shell;
 
 use std::collections::HashMap;
