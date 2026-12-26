@@ -30,3 +30,4 @@ and hold here too unless one here says otherwise.
 | [0022](0022-actions.md) | Everything that can be done is one list, and an action is its key | Accepted |
 | [0023](0023-windows-own-menu.md) | Windows' own menu is shown by a helper, and what it does to files is done here | Accepted |
 | [0024](0024-dragging.md) | Files are dragged with OLE, and what letting go does is always said | Accepted |
+| [0025](0025-renaming-many.md) | Many files get other names in one job, after every new name was shown | Accepted |

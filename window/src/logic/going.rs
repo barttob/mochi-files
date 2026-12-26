@@ -33,6 +33,7 @@ impl Going {
         let (words, what) = match job.inner() {
             Job::NewFolder(folder) | Job::NewFile(folder) => ("Making something new", format!("in {}", name(folder))),
             Job::Rename { from, .. } => ("Renaming", name(from)),
+            Job::RenameAll(pairs) => ("Renaming", format!("{} items", pairs.len())),
             Job::Delete { paths, .. } => ("Deleting", question::what(paths)),
             Job::Copy { paths, into } => ("Copying", to(paths, into)),
             Job::Move { paths, into, .. } => ("Moving", to(paths, into)),

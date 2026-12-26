@@ -1,5 +1,7 @@
 //! Deleting from the window: into the Recycle Bin at once, and for good only after a question that says so.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use files_core::changes::Change;
@@ -106,10 +108,10 @@ impl State {
         let mut entries = back.into_iter();
         self.show_changes(&paths, |_| entries.next().map(|(_, entry)| Change::Is(entry)));
         let here = paths.iter().filter(|path| path.parent() == Some(self.here()));
-        let here: Vec<usize> = here.filter_map(|path| self.position(path.file_name()?)).collect();
-        // Not while the actions for what is chosen are shown: they would be about these from then on.
-        let busy = self.arriving || self.actions().is_some();
-        if let (Some(&first), false) = (here.iter().min(), busy) {
+        let here: HashSet<&OsStr> = here.filter_map(|path| path.file_name()).collect();
+        let back = self.entries.iter().enumerate().filter(|(_, entry)| here.contains(entry.file_name()));
+        let here: Vec<usize> = back.map(|(index, _)| index).collect();
+        if let (Some(&first), false) = (here.first(), self.is_about_chosen()) {
             self.area = Area::List;
             self.choose(first, Modifiers::default());
             here.into_iter().for_each(|index| self.entries[index].chosen = true);

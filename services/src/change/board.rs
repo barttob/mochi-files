@@ -120,6 +120,7 @@ impl Touch {
             Job::Redo => return Self::Redo,
             Job::NewFolder(folder) | Job::NewFile(folder) => files([folder.join("New").as_path()]),
             Job::Rename { from, to } => files([from.as_path(), to]),
+            Job::RenameAll(pairs) => files(pairs.iter().flat_map(|(from, to)| [from.as_path(), to])),
             Job::Delete { paths, .. } => files(paths.iter().map(PathBuf::as_path)),
             Job::Copy { paths, into } | Job::Move { paths, into, .. } => brings(paths, into),
         })

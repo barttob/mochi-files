@@ -50,7 +50,7 @@ This is for all of phase 3. What is built so far: a new folder, a new file, anot
 
 ## Limits
 
-- Several files get their names one at a time; many at once is phase 4.
+- Several files at once: see [0025](0025-renaming-many.md).
 - A server that hangs holds up the jobs after it too.
 - Another program, or a second window of this one, that shows a folder below keeps it from being renamed.
 - Undo belongs to one window.

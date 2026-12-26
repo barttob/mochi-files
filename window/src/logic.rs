@@ -8,6 +8,7 @@ mod clip;
 mod drag;
 mod going;
 mod heads;
+mod many;
 mod near;
 mod panes;
 mod places;
@@ -37,6 +38,7 @@ pub use actions::{Action, At, Menu};
 pub use clash::Taken;
 pub use drag::{Drag, Wants};
 pub use going::Going;
+pub use many::{Many, Part};
 pub use places::{Carry, FAVOURITE_LINES};
 pub use programs::Programs;
 pub use question::Question;
@@ -136,6 +138,8 @@ pub enum Target {
     /// The programs to open a file with, and a line in that by its index.
     Programs,
     Program(usize),
+    /// The panel for renaming many files.
+    Many(Part),
     /// The question whether to delete for good, and an answer to it by its index.
     Question,
     Answer(usize),
@@ -405,10 +409,14 @@ pub struct State {
     pub bring_place: bool,
     /// The name of the favourite with this folder is being typed.
     naming_place: Option<(PathBuf, Editor)>,
+    /// The old name of each file that got this one from here, until the watch has told of it too: the list was ahead of it.
+    ahead: HashMap<OsString, OsString>,
     /// Another name for the entry that has this one is being typed.
     renaming: Option<(OsString, Editor)>,
     /// The menu of a favourite, or the list of actions.
     pub menu: Option<Menu>,
+    /// Many files are to get other names.
+    pub many: Option<Many>,
     /// Whether to delete something for good.
     pub question: Option<Question>,
     /// What was cut here, for as long as it is on the clipboard.
@@ -476,8 +484,10 @@ impl State {
             above: 0.0,
             bring_place: false,
             naming_place: None,
+            ahead: HashMap::new(),
             renaming: None,
             menu: None,
+            many: None,
             question: None,
             cut: None,
             carry: None,
@@ -562,6 +572,7 @@ impl State {
         self.renaming = None;
         self.picking = None;
         self.menu = None;
+        self.many = None;
         self.question = None;
         self.grip = None;
         self.wanted = wanted;
@@ -595,6 +606,7 @@ impl State {
             Err(problem) => (Vec::new(), Some(problem)),
         };
         self.problem = problem;
+        self.ahead.clear();
         let old = self.show(entries);
         self.wanted = None;
         old
@@ -654,8 +666,28 @@ impl State {
         old
     }
 
+    /// The same change without what is shown already. Files that take the names of others would otherwise go there a second
+    /// time, and push out the ones that have them by now.
+    fn news(&mut self, change: Change, news: &mut Vec<Change>) {
+        match change {
+            Change::Renamed { from, to } if self.ahead.get(to.file_name()) == Some(&from) => {
+                self.ahead.remove(to.file_name());
+                // Unless another file is to have that name.
+                if !self.ahead.contains_key(&from) {
+                    news.push(Change::Gone(from));
+                }
+                news.push(Change::Is(to));
+            }
+            change => news.push(change),
+        }
+    }
+
     /// The folder shown has changed. Nothing in sight moves more than it must.
-    pub fn changed(&mut self, changes: Vec<Change>) {
+    pub fn changed(&mut self, mut changes: Vec<Change>) {
+        if !self.ahead.is_empty() {
+            let told = std::mem::take(&mut changes);
+            told.into_iter().for_each(|change| self.news(change, &mut changes));
+        }
         let mark = |index: Option<usize>| index.map(Mark::on_entry);
         // At the very top, what is new there is to be seen.
         let first = self.first();
@@ -684,6 +716,7 @@ impl State {
             self.choose_framed();
         }
         self.tally();
+        self.plan();
     }
 
     /// Where the file `name` is among the entries.
@@ -1081,6 +1114,11 @@ impl State {
     /// The field that takes what is typed, if there is one: the name of a tab, a favourite or a file, what an action is
     /// looked for by, or the path.
     pub fn field(&mut self) -> Option<&mut Editor> {
+        if self.many.is_some() {
+            // A question lies over it.
+            let asked = self.tabs.taken.is_some() || self.question.is_some();
+            return if asked { None } else { self.many_field() };
+        }
         if self.name_field().is_some() {
             return self.name_field();
         }
@@ -1104,6 +1142,10 @@ impl State {
     /// An editing key, while there is a `field`.
     pub fn edit(&mut self, edit: edit::Edit, clipboard: &dyn Clipboard) -> Option<Ask> {
         self.notice = None;
+        if self.many.is_some() {
+            self.edit_many(edit, clipboard);
+            return None;
+        }
         if let Some(name) = self.name_field() {
             name.apply(edit, clipboard);
             return None;
@@ -1219,6 +1261,12 @@ impl State {
 
     /// Puts `text` in place of what is in the `field`.
     pub fn type_over(&mut self, text: &str) -> Option<Ask> {
+        if self.many.is_some() {
+            if self.many_field().is_some_and(|field| field.set(text)) {
+                self.plan();
+            }
+            return None;
+        }
         if let Some(name) = self.name_field() {
             name.set(text);
             return None;
@@ -1244,6 +1292,12 @@ impl State {
     pub fn press(&mut self, target: &Target, clicks: u8, held: Modifiers) -> Option<Ask> {
         if self.tabs.taken.is_some() {
             return if let Target::Settle(line) = target { self.choose_answer(*line) } else { None };
+        }
+        if self.many.is_some() && self.question.is_none() {
+            if let Target::Many(part) = target {
+                self.press_many(*part);
+            }
+            return None;
         }
         if *target == Target::Again {
             self.try_again();
@@ -1313,7 +1367,7 @@ impl State {
             Target::Picker | Target::Pick(_) | Target::Menu | Target::Line(_) => None,
             Target::Question | Target::Answer(_) | Target::Taken | Target::Settle(_) => None,
             Target::Pause(_) | Target::Stop(_) | Target::Again => None,
-            Target::Actions | Target::Act(_) | Target::Programs | Target::Program(_) => None,
+            Target::Actions | Target::Act(_) | Target::Programs | Target::Program(_) | Target::Many(_) => None,
             Target::ShowJobs | Target::Jobs | Target::Job(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
@@ -1373,7 +1427,7 @@ impl State {
             return None;
         }
         self.notice = None;
-        if self.question_key(key) {
+        if self.question_key(key) || self.many_key(key, held) {
             return None;
         }
         if let Some(ask) = self.looking_key(key, held) {
@@ -1529,6 +1583,10 @@ impl State {
             if ch == ' ' {
                 self.answer(question.line);
             }
+            return None;
+        }
+        if self.many.is_some() {
+            self.type_many(ch);
             return None;
         }
         if self.tabs.looking.is_some() {

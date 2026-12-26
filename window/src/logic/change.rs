@@ -67,8 +67,11 @@ impl State {
         }
     }
 
-    /// Begins to type another name for the entry under the cursor, in place.
+    /// Begins to type another name for the entry under the cursor, in place, or one for all when several are chosen.
     pub(super) fn rename(&mut self) {
+        if self.chosen.count > 1 && !self.arriving {
+            return self.rename_many();
+        }
         let Some(entry) = self.cursor.and_then(|cursor| self.entries.get(cursor)).filter(|_| !self.arriving) else {
             return;
         };
@@ -142,7 +145,7 @@ impl State {
                 let (name, folder) = (from.file_name()?.to_os_string(), entry.folder);
                 self.show_change(&from, Change::Renamed { from: name, to: entry });
                 self.put_on(&to);
-                (folder && self.moved(&from, &to)).then(|| self.refresh_all())
+                (folder && self.moved(&[(from, to)])).then(|| self.refresh_all())
             }
             Told::Refused { job, problem } => {
                 self.notice = Some(problem);
@@ -168,8 +171,7 @@ impl State {
 
     /// Chooses the entry with this path and nothing else, when its folder is the one in use.
     fn put_on(&mut self, path: &Path) -> bool {
-        // Something else must not be chosen while the actions for what is chosen are shown.
-        if self.arriving || self.actions().is_some() || path.parent() != Some(self.here()) {
+        if self.is_about_chosen() || path.parent() != Some(self.here()) {
             return false;
         }
         let Some(index) = path.file_name().and_then(|name| self.position(name)) else { return false };
@@ -179,10 +181,15 @@ impl State {
         true
     }
 
-    /// The folder `from` is called `to` now: whatever leads there goes with it, in all tabs. Whether a folder in sight is
-    /// in it.
-    pub(super) fn moved(&mut self, from: &Path, to: &Path) -> bool {
-        let now = |path: &Path| names::rebase(path, from, to);
+    /// Whether something shown is about what is chosen, or that is about to go: nothing else must be chosen meanwhile.
+    pub(super) fn is_about_chosen(&self) -> bool {
+        self.arriving || self.actions().is_some() || self.many.is_some()
+    }
+
+    /// Each first folder is called like the second now, all at the same time: whatever leads there goes with it, in all
+    /// tabs. Whether a folder in sight is in one of them.
+    pub(super) fn moved(&mut self, pairs: &[(PathBuf, PathBuf)]) -> bool {
+        let now = |path: &Path| pairs.iter().find_map(|(from, to)| names::rebase(path, from, to));
         let seen = self.other().is_some_and(|other| now(other.here()).is_some()) || now(self.here()).is_some();
         self.views.rebase(&now);
         self.favourites_moved(&now);

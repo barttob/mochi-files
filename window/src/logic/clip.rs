@@ -84,14 +84,32 @@ impl State {
     pub(super) fn brought(&mut self, files: Vec<Brought>) -> Option<Ask> {
         let from: Vec<PathBuf> = files.iter().filter_map(|file| file.from.clone()).collect();
         self.show_changes(&from, |path| Some(Change::Gone(path.file_name()?.to_os_string())));
-        let mut seen = false;
+        let folders = files.iter().filter(|file| file.entry.folder);
+        let folders: Vec<_> = folders.filter_map(|file| Some((file.from.clone()?, file.to.clone()))).collect();
+        let seen = !folders.is_empty() && self.moved(&folders);
+        let mut renamed: Vec<(PathBuf, PathBuf)> = Vec::new();
         for file in &files {
-            if let Some(from) = file.from.as_ref().filter(|_| file.entry.folder) {
-                seen |= self.moved(from, &file.to);
-            }
+            renamed
+                .extend(file.from.clone().filter(|from| from.parent() == file.to.parent()).zip(Some(file.to.clone())));
         }
         self.restored(files.into_iter().map(|file| (file.to, file.entry)).collect());
+        self.each(|state| {
+            state.neighbours_mut().for_each(|near| near.is_ahead(&renamed));
+            state.is_ahead(&renamed);
+        });
         seen.then(|| self.refresh_all())
+    }
+
+    /// These are called like the second already, as far as they are here, and the watch has yet to tell of it.
+    fn is_ahead(&mut self, renamed: &[(PathBuf, PathBuf)]) {
+        for (from, to) in renamed {
+            if let (Some(from), Some(name)) = (from.file_name(), to.file_name())
+                && to.parent() == Some(self.here())
+                && !self.arriving
+            {
+                self.ahead.insert(name.into(), from.into());
+            }
+        }
     }
 }
 

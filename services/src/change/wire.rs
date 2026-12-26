@@ -9,6 +9,7 @@ use files_core::entry::Entry;
 use files_windows::change::Id;
 
 use super::bring::{Answer, Clash, Pair, Replace, Reply};
+use super::many::Named;
 use super::{Brought, Done, Job, Kept, Step, Told, Turn};
 use crate::pipe;
 
@@ -216,6 +217,7 @@ parts! {
     Reply { answer, all }
     Brought { from, to, entry }
     Kept { path, kept, id }
+    Named { from, to, id }
     Pair { from, to, id, replaced }
 }
 
@@ -232,7 +234,8 @@ kinds! {
         5 Move { paths, into, cut },
         6 Undo,
         7 Redo,
-        8 AsAdmin(job)
+        8 AsAdmin(job),
+        9 RenameAll(pairs)
     }
     Told {
         0 Made { path, entry, fresh },
@@ -249,7 +252,8 @@ kinds! {
         1 Renamed { from, to, id },
         2 Binned(all),
         3 Copied(all),
-        4 Moved(all)
+        4 Moved(all),
+        5 RenamedAll(all)
     }
 }
 

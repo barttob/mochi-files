@@ -5,6 +5,7 @@
 mod admin;
 mod board;
 mod bring;
+mod many;
 #[cfg(test)]
 mod torn;
 mod wire;
@@ -28,6 +29,7 @@ use board::Last;
 pub(crate) use board::{Board, Turn};
 use bring::Pair;
 pub use bring::{Answer, Clash, Replace, Reply};
+use many::Named;
 
 use crate::copy::{Step, erase};
 use crate::read;
@@ -57,6 +59,8 @@ pub enum Job {
         from: PathBuf,
         to: PathBuf,
     },
+    /// Give each the second path, in the same folder as the first. They may change names with one another.
+    RenameAll(Vec<(PathBuf, PathBuf)>),
     /// Into the Recycle Bin, or `for_good`: only when the user has said so in those words.
     Delete {
         paths: Vec<PathBuf>,
@@ -118,7 +122,7 @@ pub enum Told {
         back: Vec<(PathBuf, Entry)>,
         problem: Option<String>,
     },
-    /// These were copied or moved.
+    /// These were copied or moved, or got other names together.
     Brought {
         files: Vec<Brought>,
         problem: Option<String>,
@@ -146,6 +150,7 @@ pub struct Brought {
 enum Done {
     Made { path: PathBuf, folder: bool, id: Id },
     Renamed { from: PathBuf, to: PathBuf, id: Id },
+    RenamedAll(Vec<Named>),
     Binned(Vec<Kept>),
     Copied(Vec<Pair>),
     Moved(Vec<Pair>),
@@ -164,6 +169,7 @@ impl Done {
     fn ids(&mut self) -> Vec<&mut Id> {
         match self {
             Self::Made { id, .. } | Self::Renamed { id, .. } => vec![id],
+            Self::RenamedAll(all) => all.iter_mut().map(|named| &mut named.id).collect(),
             Self::Binned(all) => all.iter_mut().map(|kept| &mut kept.id).collect(),
             Self::Copied(all) | Self::Moved(all) => all.iter_mut().flat_map(Pair::ids).collect(),
         }
@@ -174,6 +180,7 @@ impl Done {
         match self {
             Self::Made { path, .. } => vec![path],
             Self::Renamed { from, to, .. } => vec![from, to],
+            Self::RenamedAll(all) => all.iter().flat_map(|named| [named.from.as_path(), &named.to]).collect(),
             Self::Binned(all) => all.iter().map(|kept| kept.path.as_path()).collect(),
             Self::Copied(all) | Self::Moved(all) => {
                 all.iter().flat_map(|pair| [pair.from.as_path(), &pair.to]).collect()
@@ -344,6 +351,7 @@ impl<'a> Changer<'a> {
             Job::NewFolder(folder) => self.new_one(folder, true),
             Job::NewFile(folder) => self.new_one(folder, false),
             Job::Rename { from, to } => self.name(from, to, let_go),
+            Job::RenameAll(pairs) => Ok(self.rename_all(pairs, let_go)),
             Job::Delete { paths, for_good: false } => {
                 let (told, done) = self.recycle(paths.iter().map(|path| (path.clone(), None)).collect(), let_go);
                 if let Some(done) = done {
@@ -560,6 +568,7 @@ impl<'a> Changer<'a> {
         self.of = at;
         let (before, undone) = match &done {
             Done::Binned(all) => return self.bring_back(all.clone()),
+            Done::RenamedAll(all) => return Ok(self.rename_again(all.clone(), true, let_go)),
             Done::Copied(all) => return Ok(self.uncopy(all.clone(), let_go)),
             Done::Moved(all) => return Ok(self.move_again(all.clone(), true, let_go)),
             Done::Made { path, folder, id } => {
@@ -608,6 +617,7 @@ impl<'a> Changer<'a> {
                 }
                 return Ok(told);
             }
+            Done::RenamedAll(all) => return Ok(self.rename_again(all.clone(), false, let_go)),
             Done::Copied(all) => return Ok(self.copy_again(all.clone(), let_go)),
             Done::Moved(all) => return Ok(self.move_again(all.clone(), false, let_go)),
             Done::Made { path, folder, id } => {
@@ -778,7 +788,7 @@ pub(crate) mod tests {
             self.0.join(name)
         }
 
-        fn names(&self) -> String {
+        pub(super) fn names(&self) -> String {
             names(&self.0)
         }
     }

@@ -210,7 +210,7 @@ impl Action {
             Self::Cut => "move",
             Self::Copy => "duplicate",
             Self::CopyPath => "clipboard full name",
-            Self::Rename => "name",
+            Self::Rename => "name replace number batch bulk",
             Self::Delete => "recycle bin remove trash",
             Self::DeleteForGood => "permanently remove erase",
             Self::Keep => "favourite favorite pin bookmark",
@@ -303,7 +303,8 @@ impl State {
         let any = self.chosen.count > 0;
         let folder = || self.entries.iter().any(|entry| entry.chosen && entry.folder);
         match action {
-            Action::Open | Action::Rename => self.only().is_some(),
+            Action::Open => self.only().is_some(),
+            Action::Rename => self.only().is_some() || self.chosen.count > 1,
             Action::OpenTab => self.only().is_some_and(|entry| entry.folder),
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
@@ -336,6 +337,7 @@ impl State {
             Action::Copy => "Copy",
             Action::CopyPath if several => "Copy the paths",
             Action::CopyPath => "Copy the path",
+            Action::Rename if several => return format!("Rename {} items…", self.chosen.count),
             Action::Rename => "Rename",
             Action::Delete => "Delete",
             Action::DeleteForGood => "Delete for good…",
@@ -510,7 +512,7 @@ impl State {
     /// In Windows' own menu for `paths` in `folder` the line `verb` was chosen, which is done here: so it can be undone,
     /// and asks where it has to.
     pub fn chosen_there(&mut self, verb: &str, folder: &Path, paths: &[PathBuf]) -> Option<Ask> {
-        if self.tabs.taken.is_some() || self.question.is_some() {
+        if self.tabs.taken.is_some() || self.question.is_some() || self.many.is_some() {
             return None;
         }
         self.end_naming();
@@ -549,7 +551,7 @@ impl State {
 
     /// The right button came down on `target` at `at`, DIPs: in a list, what can be done there is shown.
     pub fn right_click(&mut self, target: Option<&Target>, at: (f32, f32)) -> Option<Ask> {
-        if self.tabs.taken.is_some() {
+        if self.tabs.taken.is_some() || self.many.is_some() {
             return None;
         }
         match target {
@@ -717,7 +719,8 @@ mod tests {
         s.press(&Target::Row(2), 1, CTRL);
         s.right_click(Some(&Target::Row(0)), (300.0, 100.0));
         assert_eq!((s.subject().as_str(), s.chosen.count), ("2 items", 2));
-        assert!(!s.listed_actions().contains(&Action::Rename), "of several");
+        assert!(!s.listed_actions().contains(&Action::Open), "of several");
+        assert_eq!(s.action_words(Action::Rename), "Rename 2 items…");
         s.right_click(Some(&Target::Row(3)), (300.0, 100.0));
         assert_eq!((s.subject().as_str(), s.action_on()), ("d.txt", Some(Action::Open)));
         assert!(!s.listed_actions().contains(&Action::OpenTab), "a file");

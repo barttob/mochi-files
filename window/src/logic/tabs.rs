@@ -7,6 +7,7 @@ use files_core::entry::{Entry, Order};
 use files_core::session::{self, Beside, Session};
 use files_core::views::{Kind, View, Views};
 use files_services::{Clash, Group, Job};
+use mochi_core::time::LocalTime;
 use mochi_ui::edit::{Editor, Modifiers};
 
 use super::drag::{Drag, Lifted};
@@ -25,8 +26,20 @@ struct Tab {
     state: Option<Box<State>>,
 }
 
+/// Gives the day of a time, in seconds since 1970-01-01 UTC, as it goes into names.
+#[derive(Clone, Copy, Debug)]
+pub struct Day(pub fn(i64) -> String);
+
+impl Default for Day {
+    /// Of UTC, since only Windows knows the user's own.
+    fn default() -> Self {
+        Self(|utc| LocalTime::from_epoch_seconds(utc).to_iso().chars().take(10).collect())
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Tabs {
+    pub day: Day,
     /// The pinned ones first.
     list: Vec<Tab>,
     at: usize,

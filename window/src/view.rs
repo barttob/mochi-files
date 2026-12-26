@@ -19,7 +19,9 @@ use mochi_ui::edit::{Editor, Modifiers};
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Action, Area, At, FAVOURITE_LINES, Programs, Question, Shown, Spot, State, Taken, Target, Wants};
+use crate::logic::{
+    Action, Area, At, FAVOURITE_LINES, Part, Programs, Question, Shown, Spot, State, Taken, Target, Wants,
+};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -94,6 +96,16 @@ const QUESTION_EDGE: f32 = 16.0;
 const TAKEN: (f32, f32, f32) = (420.0, 66.0, 62.0);
 const MORE_LINE: f32 = 22.0;
 const OTHERS: f32 = 28.0;
+/// The panel for renaming many: how wide, where its fields are, how high they are and each line below, and how many files
+/// there are at most in sight.
+const MANY: f32 = 620.0;
+const MANY_FROM: f32 = 42.0;
+const MANY_FIELD: f32 = 34.0;
+const MANY_LINE: f32 = 30.0;
+const MANY_NEW: f32 = 24.0;
+const MANY_SEEN: usize = 14;
+/// Below the files, down to the edge.
+const MANY_FOOT: f32 = PLACE + 20.0;
 /// How much of the footer stays for its words, at least, beside what can be pressed there.
 const FOOT: f32 = 96.0;
 /// Windows' own colour for a Close button under the pointer.
@@ -504,6 +516,20 @@ pub fn beside_cursor(hits: &[(RectF, Target)], state: &State, list: RectF) -> (f
     hit.map_or((list.x, list.y), |rect| (rect.x + NAME_FROM, rect.bottom()))
 }
 
+/// How many files the panel for renaming many shows, and whether there is room for the signs too.
+fn many_room(state: &State, height: f32) -> (usize, bool) {
+    let count = state.many.as_ref().map_or(0, |many| many.all.len());
+    let room = height - CAPTION_HEIGHT - PANEL_EDGE - MANY_FROM - MANY_FIELD - 4.0 - MANY_LINE - MANY_FOOT;
+    let fits = |room: f32| ((room / MANY_NEW).max(0.0) as usize).clamp(1, MANY_SEEN).min(count.max(1));
+    let signs = fits(room - MANY_LINE);
+    if room - MANY_LINE >= signs.min(3) as f32 * MANY_NEW { (signs, true) } else { (fits(room), false) }
+}
+
+/// How many files the panel for renaming many has room for.
+pub fn many_fits(state: &State, (_, height): (f32, f32)) -> usize {
+    many_room(state, height).0
+}
+
 pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) -> Look {
     let bounds = RectF::new(0.0, 0.0, frame.width, frame.height);
     let look = Look { ops: DrawOp::wash(bounds, 0.0, theme), ..Look::default() };
@@ -536,6 +562,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.programs(state, pane.list);
         draw.carried(state);
         draw.dragged(state);
+        draw.many(state);
         draw.question(state);
         draw.taken(state);
     });
@@ -938,8 +965,138 @@ impl Draw<'_> {
         let font = Font::heading(self.theme, TextSize::Subtitle);
         let text = title.into();
         self.look.ops.push(DrawOp::Text { rect: line(12.0, 24.0), text, font, colour: p.text, centre: false });
-        self.text(line(40.0, 22.0), what, TextSize::Body, p.text);
+        if !what.is_empty() {
+            self.text(line(40.0, 22.0), what, TextSize::Body, p.text);
+        }
         panel
+    }
+
+    /// Takes the clicks on all of the window but its own buttons.
+    fn cover(&mut self, target: &Target) {
+        let (w, h) = (self.frame.width, self.frame.height);
+        let free = w - CAPTION_BUTTON * CaptionButton::ALL.len() as f32;
+        self.look.hits.push((RectF::new(0.0, 0.0, free, CAPTION_HEIGHT), target.clone()));
+        self.look.hits.push((RectF::new(0.0, CAPTION_HEIGHT, w, h - CAPTION_HEIGHT), target.clone()));
+    }
+
+    /// Other names for many files: the rule, and below it what each would be called.
+    fn many(&mut self, state: &State) {
+        let Some(many) = &state.many else { return };
+        let p = self.theme.palette;
+        self.cover(&Target::Many(Part::Panel));
+        let (fits, signs) = many_room(state, self.frame.height);
+        let lines = if signs { 2.0 } else { 1.0 } * MANY_LINE;
+        let high = MANY_FROM + MANY_FIELD + 4.0 + lines + fits as f32 * MANY_NEW + MANY_FOOT;
+        let panel = self.asked((MANY, high), &many.title(), "");
+        let (x, w) = (panel.x + QUESTION_EDGE, panel.w - 2.0 * QUESTION_EDGE);
+        let half = (w - 8.0) / 2.0;
+        let mut y = panel.y + MANY_FROM;
+        let whole = many.find.is_empty();
+        let with = if whole { "New name" } else { "In its place" };
+        for (i, (part, editor, hint)) in
+            [(Part::Find, &many.find, "Find in the names"), (Part::With, &many.with, with)].into_iter().enumerate()
+        {
+            let rect = RectF::new(x + i as f32 * (half + 8.0), y, half, MANY_FIELD);
+            self.fill(rect, 6.0, p.raised.with_alpha(16));
+            let inside = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
+            if editor.is_empty() {
+                // Clear of the caret.
+                let hint_at = RectF::new(inside.x + 5.0, inside.y, inside.w - 5.0, inside.h);
+                self.text(hint_at, hint, TextSize::Body, p.text_muted);
+            }
+            if many.on == part {
+                if self.frame.active {
+                    let ring = rect.inset(1.0);
+                    self.look.ops.push(DrawOp::Stroke { rect: ring, radius: 6.0, colour: p.focus, width: 2.0 });
+                }
+                let font = self.font(TextSize::Body);
+                let caret = font.size * 1.4;
+                self.look.ops.extend(editor.draw(inside, caret, &font, p.accent, self.theme, self.measure));
+            } else if !editor.is_empty() {
+                self.text(inside, editor.to_string(), TextSize::Body, p.text);
+            }
+            self.look.hits.push((rect, Target::Many(part)));
+        }
+        y += MANY_FIELD + 4.0;
+
+        // What can be pressed ends where the panel does.
+        let mut line = RectF::new(x - INSET, y, w + 2.0 * INSET, MANY_LINE);
+        let letters = format!("Letters: {}", many.letters.words());
+        self.word(&mut line, &letters, None, p.text, many.on == Part::Letters, Part::Letters);
+        let mark = if many.extension { (glyph::CHECKED, p.accent) } else { (glyph::UNCHECKED, p.text_muted) };
+        self.word(&mut line, "Extensions too", Some(mark), p.text, many.on == Part::Extension, Part::Extension);
+        y += MANY_LINE;
+        if signs {
+            let mut line = RectF::new(x - INSET, y, w + 2.0 * INSET, MANY_LINE);
+            for (words, part) in
+                [("Number {01}", Part::Number), ("Date {date}", Part::Date), ("Old name {name}", Part::Name)]
+            {
+                self.word(&mut line, words, None, p.text_muted, false, part);
+            }
+            y += MANY_LINE;
+        }
+
+        let from = many.first().min(many.all.len().saturating_sub(fits));
+        for (i, new) in many.all.iter().skip(from).take(fits).enumerate() {
+            let at = |x: f32, w: f32| RectF::new(x, y + i as f32 * MANY_NEW, w, MANY_NEW);
+            self.text(at(x, half - 4.0), new.old.clone(), TextSize::Body, p.text_muted);
+            let (words, colour) = match &new.problem {
+                // The reason first, since a long name is cut off.
+                Some(problem) => (format!("{problem}   ·   {}", new.name), p.warning),
+                None => (new.name.clone(), if new.changes() { p.text } else { p.text_muted }),
+            };
+            self.text(at(x + half + 8.0, half), words, TextSize::Body, colour);
+        }
+        if many.all.len() > fits {
+            let high = fits as f32 * MANY_NEW;
+            let thumb = (high * fits as f32 / many.all.len() as f32).max(MANY_NEW.min(high));
+            let down = (high - thumb) * from as f32 / (many.all.len() - fits) as f32;
+            self.fill(RectF::new(panel.right() - 5.0, y + down, 2.0, thumb), 1.0, p.raised.with_alpha(60));
+        }
+
+        let go = if many.changes > 0 { format!("Rename {}", many.changes) } else { "Rename".into() };
+        let mut right = panel.right() - QUESTION_EDGE + INSET;
+        let foot = panel.bottom() - 10.0 - PLACE;
+        for (words, part, colour) in
+            [("Cancel", Part::Cancel, p.text), (&go, Part::Go, if many.may_go() { p.accent } else { p.text_muted })]
+        {
+            let wide = self.measure.text(words, &self.font(TextSize::Body)).0 + 2.0 + 2.0 * INSET;
+            right -= wide;
+            let mut rect = RectF::new(right, foot, wide, PLACE);
+            self.word(&mut rect, words, None, colour, many.on == part, part);
+            right -= 4.0;
+        }
+        let state = RectF::new(x, foot, (right - x).max(0.0), PLACE);
+        let colour = if many.wrong > 0 { p.warning } else { p.text_muted };
+        self.text(state, many.state(), TextSize::Caption, colour);
+    }
+
+    /// Words of the panel for renaming many that can be pressed, at the left of `room`, which is less by them then.
+    fn word(
+        &mut self,
+        room: &mut RectF,
+        words: &str,
+        mark: Option<(char, Rgba)>,
+        colour: Rgba,
+        keyboard: bool,
+        part: Part,
+    ) {
+        let sign = if mark.is_some() { ICON + 6.0 } else { 0.0 };
+        let wide = self.measure.text(words, &self.font(TextSize::Body)).0 + 2.0 + 2.0 * INSET + sign;
+        let rect = RectF::new(room.x, room.y, wide.min(room.w), room.h);
+        if rect.w <= 2.0 * INSET {
+            return;
+        }
+        let target = Target::Many(part);
+        let pointed = self.hovers(&target);
+        self.back(rect, false, keyboard, pointed);
+        if let Some((glyph, colour)) = mark {
+            self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), glyph, 14.0, colour);
+        }
+        let text = RectF::new(rect.x + INSET + sign, rect.y, (rect.w - 2.0 * INSET - sign).max(0.0), rect.h);
+        self.text(text, words, TextSize::Body, colour);
+        self.look.hits.push((rect, target));
+        (room.x, room.w) = (rect.right(), room.w - rect.w);
     }
 
     /// The answers at the lower right of `panel`, each with whether it cannot be undone; `line` has the keyboard.
@@ -975,11 +1132,8 @@ impl Draw<'_> {
         let Some(taken) = &state.tabs.taken else { return };
         let p = self.theme.palette;
         let clash = &taken.clash;
-        // All but the window's own buttons.
-        let (w, h) = (self.frame.width, self.frame.height);
-        let free = w - CAPTION_BUTTON * CaptionButton::ALL.len() as f32;
-        self.look.hits.push((RectF::new(0.0, 0.0, free, CAPTION_HEIGHT), Target::Taken));
-        self.look.hits.push((RectF::new(0.0, CAPTION_HEIGHT, w, h - CAPTION_HEIGHT), Target::Taken));
+        self.cover(&Target::Taken);
+        let h = self.frame.height;
         let others = taken.others();
         let least = TAKEN.1 + TAKEN.2 + 4.0 + if others.is_some() { OTHERS } else { 0.0 } + 4.0 + PLACE + 12.0;
         // In the lowest windows only what can be pressed.
@@ -1922,6 +2076,20 @@ pub fn samples() -> Vec<(&'static str, State)> {
     kept.pull((320.0, 150.0));
     kept.drag_enters(Vec::new());
     kept.drag_over(None, Some(1), (90.0, 262.0), wants, now);
+    let mut many = list.clone();
+    many.press(&Target::Row(7), 1, Modifiers::default());
+    many.press(&Target::Row(24), 1, Modifiers { shift: true, ..Modifiers::default() });
+    many.key(0x71, Modifiers::default());
+    let write = |state: &mut State, text: &str| text.chars().for_each(|ch| _ = state.type_char(ch, now));
+    write(&mut many, "{date} Kyoto {01}");
+    let mut wrong = list.clone();
+    wrong.key(0x41, Modifiers { ctrl: true, ..Modifiers::default() });
+    wrong.key(0x71, Modifiers::default());
+    wrong.press(&Target::Many(Part::Find), 1, Modifiers::default());
+    write(&mut wrong, "kyoto 1");
+    wrong.press(&Target::Many(Part::With), 1, Modifiers::default());
+    write(&mut wrong, "kyoto 2");
+    wrong.press(&Target::Many(Part::Extension), 1, Modifiers::default());
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -1938,6 +2106,8 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("grid", grid),
         ("renaming", renaming),
         ("question", question),
+        ("many", many),
+        ("many-wrong", wrong),
         ("actions", actions),
         ("actions-found", found),
         ("actions-short", short),

@@ -32,3 +32,4 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-26 | the list of actions | `C:\Windows` | 17.3 MB | 0.000 % | 1.94 MB | 187 ms; median of 20: 169 ms, from 161 to 198 ms |
 | 2026-12-26 | Windows' own menu, open with | `C:\Windows` | 16.7 MB | 0.003 % | 1.98 MB | 184 ms; median of 20: 170 ms, from 165 to 198 ms |
 | 2026-12-26 | dragging | `C:\Windows` | 17.1 MB | 0.005 % | 2.00 MB | 173 ms; median of 20: 166 ms, from 160 to 216 ms |
+| 2026-12-26 | renaming many | `C:\Windows` | 17.4 MB | 0.005 % | 2.06 MB | 170 ms; median of 20: 173 ms, from 169 to 254 ms |

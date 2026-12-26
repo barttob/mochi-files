@@ -14,7 +14,7 @@ use files_services::Group;
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
-use crate::logic::{Action, Area, Ask, At, FAVOURITE_LINES, Question, State, Taken, Target};
+use crate::logic::{Action, Area, Ask, At, FAVOURITE_LINES, Part, Question, State, Taken, Target};
 use crate::view::{self, Frame, Look, Pane};
 
 /// What a node stands for, by name rather than by place, since places change until a reader's wish arrives.
@@ -43,6 +43,10 @@ enum Subject {
     /// The programs for a file, and one in that list.
     Programs,
     Program(usize),
+    /// The panel for renaming many files, something in it, and a file there.
+    Many,
+    ManyPart(Part),
+    ManyFile(OsString),
     /// Whether to delete for good, and an answer.
     Question,
     Answer(usize),
@@ -486,6 +490,48 @@ impl Aloud {
             }
         }
 
+        if let Some(many) = &state.many {
+            let list = draft.add(window, Role::List, Subject::Many, many.title());
+            draft.nodes[list].rect = draft.hit(&Target::Many(Part::Panel));
+            draft.nodes[list].help = many.state();
+            let with = if many.find.is_empty() { "New name" } else { "What to put in its place" };
+            for (part, name, text) in [
+                (Part::Find, "Find in the names", Some(&many.find)),
+                (Part::With, with, Some(&many.with)),
+                (Part::Letters, &format!("Letters: {}", many.letters.words()), None),
+                (Part::Extension, if many.extension { "Extensions too: on" } else { "Extensions too: off" }, None),
+                (Part::Number, "Put in a number", None),
+                (Part::Date, "Put in the date", None),
+                (Part::Name, "Put in the old name", None),
+                (Part::Go, "Rename", None),
+                (Part::Cancel, "Cancel", None),
+            ] {
+                let role = if text.is_some() { Role::Field } else { Role::Button };
+                let node = draft.add(list, role, Subject::ManyPart(part), name);
+                draft.nodes[node].rect = draft.hit(&Target::Many(part));
+                draft.nodes[node].acts = text.is_none();
+                draft.nodes[node].disabled = part == Part::Go && !many.may_go();
+                draft.nodes[node].focusable = !matches!(part, Part::Number | Part::Date | Part::Name);
+                draft.nodes[node].text = text.map(|text| text.to_string());
+                if part == Part::Go {
+                    draft.nodes[node].help = many.state();
+                }
+                if many.on == part {
+                    line = Some(node);
+                }
+            }
+            let seen = view::many_fits(state, (frame.width, frame.height));
+            for (i, new) in many.all.iter().enumerate().skip(many.first()).take(seen) {
+                let words = match &new.problem {
+                    Some(problem) => format!("{} cannot become {}: {problem}", new.old, new.name),
+                    None if new.changes() => format!("{} becomes {}", new.old, new.name),
+                    None => format!("{} stays", new.old),
+                };
+                let node = draft.add(list, Role::Item, Subject::ManyFile(new.file.clone()), words);
+                draft.nodes[node].place = Some((i + 1, many.all.len()));
+            }
+        }
+
         if let Some(question) = &state.question {
             let words = format!("{} {}. {}", Question::TITLE, question.what, question.more);
             let list = draft.add(window, Role::List, Subject::Question, words);
@@ -620,6 +666,19 @@ impl Aloud {
                 }
                 Target::Program(*line)
             }
+            Subject::ManyPart(part) => {
+                let many = state.many.as_mut()?;
+                match act {
+                    Act::Focus => many.on = *part,
+                    Act::Type(text) => {
+                        many.on = *part;
+                        return state.type_over(&text);
+                    }
+                    Act::Do => return state.press(&Target::Many(*part), 1, Default::default()),
+                    _ => {}
+                }
+                return None;
+            }
             Subject::PlaceName | Subject::NewName | Subject::FindAction => match act {
                 Act::Type(text) => return state.type_over(&text),
                 _ => return None,
@@ -704,6 +763,8 @@ impl Aloud {
             | Subject::Menu
             | Subject::Actions
             | Subject::Programs
+            | Subject::Many
+            | Subject::ManyFile(_)
             | Subject::Question
             | Subject::Taken
             | Subject::Footer => {
@@ -767,6 +828,9 @@ fn remark(state: &State, frame: &Frame) -> Option<String> {
     if let Some(notice) = &state.notice {
         let more = if state.may_try_again() { format!(". {}: Ctrl+R", state.again_words()) } else { String::new() };
         return Some(format!("{notice}{more}"));
+    }
+    if let Some(many) = &state.many {
+        return (many.wrong > 0).then(|| many.state());
     }
     if let Some(typing) = &state.typing {
         return typing.offers.get(typing.offer?).cloned();
@@ -1009,6 +1073,24 @@ mod tests {
         assert_eq!(focused(&scene), "GIMP");
         let Some(Ask::OpenWith(_, program)) = aloud.act(&mut state, gimp, Act::Do) else { panic!() };
         assert_eq!(program, Some("GIMP".into()));
+    }
+
+    #[test]
+    fn many_new_names_are_read_and_what_is_wrong_with_them_said() {
+        let mut state = sample("many");
+        let mut aloud = Aloud::default();
+        let (scene, said) = tell(&mut aloud, &mut state, true);
+        assert_eq!((focused(&scene), said), ("New name", None));
+        let all: Vec<&str> = scene.nodes.iter().map(|node| node.name.as_str()).collect();
+        assert!(all.iter().any(|name| name.ends_with(" becomes 2026-12-21 Kyoto 01.jpg")), "{all:?}");
+        aloud.act(&mut state, scene.focus.unwrap(), Act::Type("same".into()));
+        let (scene, said) = tell(&mut aloud, &mut state, true);
+        assert_eq!(said.as_deref(), Some("18 names cannot be used"));
+        assert!(node(&scene, "Rename").disabled);
+        aloud.act(&mut state, node(&scene, "Rename").id, Act::Do);
+        assert!(state.jobs().is_empty() && state.many.is_some());
+        aloud.act(&mut state, node(&scene, "Cancel").id, Act::Do);
+        assert!(state.many.is_none());
     }
 
     #[test]

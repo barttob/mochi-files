@@ -16,6 +16,11 @@ pub fn words(utc: i64) -> String {
     local(utc, None).map(|time| format!("{} {}", date(&time), clock(&time))).unwrap_or_default()
 }
 
+/// The local day of `utc` as it can be in the name of a file, and sorts well there: `2026-12-17`.
+pub fn day(utc: i64) -> String {
+    local(utc, None).map(|day| format!("{:04}-{:02}-{:02}", day.wYear, day.wMonth, day.wDay)).unwrap_or_default()
+}
+
 /// The clock in `zone` at `utc`; without one it is the user's, with the rules of that year.
 fn local(utc: i64, zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -> Option<SYSTEMTIME> {
     let ticks = u64::try_from(utc.checked_add(TO_1970)?.checked_mul(10_000_000)?).ok()?;
@@ -66,6 +71,7 @@ mod tests {
         let hours = [1_768_478_400, 1_784_116_800].map(|utc| local(utc, Some(&zone)).unwrap().wHour);
         assert_eq!(hours, [13, 14]);
         assert!(words(1_768_478_400).contains("26"), "{}", words(1_768_478_400));
-        assert_eq!(words(i64::MAX), "");
+        assert_eq!((words(i64::MAX), day(i64::MAX)), (String::new(), String::new()));
+        assert_eq!(day(1_768_478_400), "2026-01-15");
     }
 }

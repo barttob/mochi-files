@@ -104,6 +104,7 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | List of jobs | a panel 420 wide over the right end of the footer; each 52 high: what it does, how far it is in `text_muted`, a line of 2 under both, its buttons of 30 at the right. Paused ones have the line in `text_muted` |
 | List of actions | a panel 440 wide in the middle, near the top: what it is about in `text_muted`, a field with a magnifier and no ring, then at most 10 lines of 32 with icon, words and key. The first has the keyboard while typing |
 | Context menu | the same lines, 280 wide, where the pointer is, without the field; its last line opens the whole list. The programs to open a file with look the same, with what they are for in `text_muted` above them |
+| Renaming many | a panel at most 620 wide, 16 inside its edge: two fields of 34 side by side, 8 apart, the one with the keyboard with a ring of 2; choices in lines of 30; then at most 14 files in lines of 24, the old name in `text_muted` and the new one beside it. What cannot be is in `warning`, first, and with why. The answers at the lower right, the one that does it in `accent`. In low windows without the signs |
 | How far a job is | a line of 2 over the footer in `accent`, on one in `border`; words at the left, what can be done at the right |
 | Files that are cut | as faint as hidden ones, until they are pasted or something else is copied |
 | Icons of programs in rows | 18, on whole pixels |

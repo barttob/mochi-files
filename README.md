@@ -32,6 +32,7 @@ cargo run --release -- C:\Users
 | On a favourite: a right click, or F2, Delete | rename it in the sidebar, remove it from there. The folder itself stays as it is |
 | Enter, double click | open |
 | F2 | another name for the file under the cursor. Enter takes it, Escape does not |
+| F2 with several chosen | other names for all of them: find and replace, or a new name such as `Kyoto {01}`, with `{date}` and `{name}` for the date and the old name. Every new name is shown before; one Ctrl+Z takes all back |
 | Ctrl+Shift+N, Ctrl+Shift+F | a new folder, a new text file |
 | Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
 | Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |

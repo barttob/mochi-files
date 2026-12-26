@@ -240,6 +240,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         window,
     };
     files.state.set_glides(files.theme.motion);
+    files.state.tabs.day.0 = dates::day;
     files.state.set_favourites(options.favourites);
     files.ask(Some(Ask::Turn));
     files.fit();
@@ -591,6 +592,10 @@ impl Files {
         }
         self.state.above = view::places_above(&self.state, self.size());
         self.state.bring_place = false;
+        let fits = view::many_fits(&self.state, self.size());
+        if let Some(many) = &mut self.state.many {
+            many.fit(fits);
+        }
         self.state.widen(view::list_width(&self.state, self.size()));
         let rests = [false, true].map(|right| self.state.pane(right).is_some_and(State::follow_cursor));
         if rests.contains(&true) {
@@ -933,6 +938,14 @@ impl Files {
                 let at = (x as f32 / self.scale(), y as f32 / self.scale());
                 let ask = self.state.right_click(target.as_ref(), at);
                 self.ask(ask);
+                self.pointer = Some((x, y));
+                self.paint();
+                self.point();
+            }
+            WindowEvent::Wheel { delta, x, y } if self.state.many.is_some() => {
+                if let Some(many) = &mut self.state.many {
+                    many.scroll(-f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH);
+                }
                 self.pointer = Some((x, y));
                 self.paint();
                 self.point();
