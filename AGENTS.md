@@ -17,7 +17,7 @@ choose, move and widen) or a grid as each folder remembers it, or folders beside
 favourites and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders
 and files, copies, moves and renames them, many at once too, and deletes them to the Recycle Bin, with undo, or for good after a question; it never
-replaces one without asking. Files are dragged within it, to other programs and from them. Everything it can do is in one list, on Ctrl+K and in short on a right click. Everything else is in the ROADMAP.
+replaces one without asking. Files are dragged within it, to other programs and from them. Everything it can do is in one list, on Ctrl+K and in short on a right click, with shortcuts the user can change. With Mochi Shell it adds to Pocket, pins to Box and tells of long jobs in the Blob. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 
@@ -55,8 +55,8 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
   them from being opened.
 - **Rows have a surface of their own**, which cuts them off at the list's edges, and only a surface whose drawing changed is painted.
   What moves is moved by `frames.rs`, whose thread is there only while something does.
-- **An action is its key.** Whatever can be done goes into `logic/actions.rs` too, with its key and other words for it
-  ([0022](docs/decisions/0022-actions.md)). Windows sends Ctrl, Shift and Alt as keys of their own first: test keys that way.
+- **An action is its key.** Whatever can be done goes into `logic/actions.rs` too, with other words for it, and its name and usual key into
+  `core/src/keys.rs` and `docs/config.md` ([0022](docs/decisions/0022-actions.md), [0027](docs/decisions/0027-shortcuts.md)). Windows sends Ctrl, Shift and Alt as keys of their own first: test keys that way.
 - **The cursor belongs to a name, not a place.** After a refresh or a change it is on the same file, or on what took its place.
   What is chosen goes with its files too, and nothing is ever chosen in place of one that is gone.
 

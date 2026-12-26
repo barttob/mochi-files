@@ -299,7 +299,10 @@ pub enum Ask {
     /// Other folders are shown: read them, one or two, and end what was going on for the last ones.
     Turn,
     /// Put these files on the clipboard.
-    Clip { paths: Vec<PathBuf>, cut: bool },
+    Clip {
+        paths: Vec<PathBuf>,
+        cut: bool,
+    },
     /// Paste what is on the clipboard into this folder.
     Paste(PathBuf),
     /// Put this text on the clipboard.
@@ -308,7 +311,11 @@ pub enum Ask {
     Terminal(PathBuf),
     /// Show something of Windows' own for these files in `State::here`, or for the folder when there are none; at this
     /// place, DIPs, or beside the row with the cursor.
-    Shell { wish: Wish, paths: Vec<PathBuf>, at: Option<(f32, f32)> },
+    Shell {
+        wish: Wish,
+        paths: Vec<PathBuf>,
+        at: Option<(f32, f32)>,
+    },
     /// Find the programs for this file.
     Programs(PathBuf),
     /// Open this file with the program Windows knows by this name, or have Windows ask with which.
@@ -319,6 +326,9 @@ pub enum Ask {
     Pause(u64, bool),
     /// End this job.
     Stop(u64),
+    /// Put these files into Mochi Shell's Pocket, or pin this one to its Box.
+    Pocket(Vec<PathBuf>),
+    Pin(PathBuf),
     /// Open another window on `State::here`.
     Window,
     /// Close the window.
@@ -1436,6 +1446,11 @@ impl State {
         if let Some(ask) = self.actions_key(key, held).or_else(|| self.programs_key(key, held)) {
             return ask;
         }
+        self.by_shortcut(key, held)
+    }
+
+    /// The same where every key means what it usually does.
+    fn usual_key(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
         if let (true, ask) = self.tabs_key(key, held) {
             return ask;
         }

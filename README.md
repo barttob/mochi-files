@@ -37,6 +37,7 @@ cargo run --release -- C:\Users
 | Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
 | Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |
 | Ctrl+K | everything that can be done with what is chosen, or with the folder. Type to find it: "path", "sort size", "terminal" |
+| Ctrl+K, then "pocket" or "box" | while Mochi Shell runs: put files into Pocket, pin a program or folder to Box |
 | A right click, the menu key, Shift+F10 | the same in short. Letters look among everything; "More from Windows" has Windows' own menu |
 | Ctrl+Shift+C | copy the paths of what is chosen, or of the folder, as text |
 | Alt+Enter | the properties of what is chosen, or of the folder |
@@ -68,7 +69,8 @@ cargo run --release -- C:\Users
 | Ctrl+I | count how much is in the chosen folders |
 | F5 | read the folder again |
 
-Its settings are in `%APPDATA%\MochiFiles\files.toml` ([docs/config.md](docs/config.md)). Colours, corners, fonts and motion
+Its settings are in `%APPDATA%\MochiFiles\files.toml` ([docs/config.md](docs/config.md)): among them another
+shortcut for whatever you like. Colours, corners, fonts and motion
 are Mochi Shell's: change them there and this window follows at once.
 
 ## For developers

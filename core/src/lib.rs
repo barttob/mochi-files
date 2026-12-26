@@ -7,6 +7,7 @@ pub mod config;
 pub mod entry;
 pub mod favourites;
 pub mod history;
+pub mod keys;
 pub mod names;
 pub mod rename;
 pub mod session;

@@ -44,6 +44,7 @@ fn main() -> ExitCode {
             // The user's own, so every window may change them.
             let favourites_file = file("favourites.txt").filter(|_| !alone);
             let stands_file = file("window.txt").filter(|_| !alone);
+            let jobs_file = file("jobs.txt").filter(|_| !alone);
             let mut again = vec!["--new-window".into()];
             if let Some(config) = &config {
                 again.extend(["--config".into(), config.into()]);
@@ -67,6 +68,7 @@ fn main() -> ExitCode {
                 favourites_file,
                 stands,
                 stands_file: stands_file.filter(|_| post.is_some()),
+                jobs_file,
                 post,
                 new_window,
                 again,

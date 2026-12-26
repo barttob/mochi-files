@@ -7,7 +7,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use files_core::favourites::Favourites;
 use files_core::session::Session;
@@ -52,6 +52,8 @@ const AHEAD_MS: u32 = 60;
 /// How long a job may take before the window says that it is going on. Most are done sooner, and nothing is to blink.
 const DOING_TIMER: usize = 4;
 const DOING_MS: u32 = 300;
+/// Whoever has gone elsewhere wants to hear of jobs that took so long.
+const LONG: Duration = Duration::from_secs(5);
 /// While files are over the window: how often it is looked whether they rest on something. Windows tells only of moves.
 const DRAG_TIMER: usize = 5;
 const DRAG_MS: u32 = 100;
@@ -72,6 +74,8 @@ pub struct Options {
     /// Where the window stood on each set of screens, and where that is kept, if at all.
     pub stands: Stands,
     pub stands_file: Option<PathBuf>,
+    /// Where what is going on is kept, if the settings want that.
+    pub jobs_file: Option<PathBuf>,
     /// Folders opened from elsewhere come here, when this is the window for them.
     pub post: Option<Post>,
     /// Opened beside another.
@@ -111,6 +115,9 @@ struct Files {
     favourites_file: Option<PathBuf>,
     /// The favourites when their file was last asked for.
     favourites_then: Favourites,
+    /// What is going on, for Mochi Shell, once that is wanted.
+    keep_jobs: Option<Keep<String>>,
+    jobs_file: Option<PathBuf>,
     standing: Standing,
     /// Dropped after `keep`: whoever is the first window next reads what that has written.
     post: Option<Post>,
@@ -219,6 +226,8 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         }),
         favourites_file: options.favourites_file,
         favourites_then: Favourites::default(),
+        keep_jobs: None,
+        jobs_file: options.jobs_file,
         standing,
         post: options.post,
         again: options.again,
@@ -261,6 +270,9 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     window.activate();
     composition::wait_for_frame()?;
     println!("ready startup_ms={}", process::uptime_ms());
+    if let Some(files) = slot.borrow().as_ref() {
+        files.desk.look_for_shell();
+    }
     // After the first frame, which does not have to wait for it. Without them files are cut and pasted all the same.
     let _drags = (take_files(&slot, window.id().raw()), give_files(&slot, window.id().raw()));
     window::run_message_loop();
@@ -346,6 +358,8 @@ impl Files {
                 let at = place::on_screen(window, (0, 0));
                 self.desk.show(Question { wish, folder, paths: vec![path], at, more: false, window, program });
             }
+            Some(Ask::Pocket(paths)) => self.desk.pocket(paths),
+            Some(Ask::Pin(path)) => self.desk.pin(path),
             Some(Ask::Reply(job, reply)) => self.desk.reply(job, reply),
             Some(Ask::Pause(job, paused)) => self.desk.pause(job, paused),
             Some(Ask::Stop(job)) => self.desk.stop(job),
@@ -512,6 +526,9 @@ impl Files {
                     let _ = answer.send(any);
                 }
                 News::Told(job, told, again) => {
+                    if self.desk.took(job) >= LONG {
+                        self.peek(self.state.done_words(job, &told));
+                    }
                     self.state.over(job);
                     let ask = self.state.told(told);
                     self.state.offer_again(again);
@@ -520,7 +537,12 @@ impl Files {
                 }
                 News::Waits(job) => self.state.waits(job),
                 News::Step(job, step) => self.state.gone_on(job, step),
-                News::Clash(job, clash) => self.state.clash(job, clash),
+                News::Clash(job, clash) => {
+                    self.peek(Some(format!("Mochi Files asks: {} is there already", clash.here.name)));
+                    self.state.clash(job, clash);
+                }
+                News::Shell(runs) => self.state.tabs.shell = runs,
+                News::Did(words) => self.state.did(words),
                 News::Clipped(files) => self.state.clipped(files),
                 News::Pasted { into, files } => self.state.pasted(into, files),
                 News::Programs { path, all } => self.state.programs_found(&path, all),
@@ -535,6 +557,26 @@ impl Files {
                 }
                 News::Settings(Err(problem)) | News::Failed(problem) => self.state.notice = Some(problem),
             }
+        }
+    }
+
+    /// Has the Blob say this, when another window is in front.
+    fn peek(&self, words: Option<String>) {
+        if let Some(words) = words.filter(|_| !self.active && self.state.config.shell.peek) {
+            self.desk.peek(words);
+        }
+    }
+
+    /// Keeps what is going on in a file, if the user wants that.
+    fn keep_jobs(&mut self, stays: bool) {
+        let wanted = self.state.config.shell.jobs;
+        if self.keep_jobs.is_none() && wanted {
+            // It is all of the file, so that a Bit has nothing else to read.
+            self.keep_jobs = self.jobs_file.clone().map(|file| Keep::shared(file, String::clone, None));
+        }
+        let status = if stays { self.state.status() } else { String::new() };
+        if let Some(keep) = &mut self.keep_jobs {
+            keep.set(wanted.then_some(&status));
         }
     }
 
@@ -800,6 +842,7 @@ impl Files {
         }
         // Moving the pointer changes nothing that is kept, and is what comes most.
         if !matches!(event, WindowEvent::MouseMove { .. }) {
+            self.keep_jobs(stays);
             let config = &self.state.config;
             if let Some(keep) = &mut self.keep {
                 // Closing the last tab closes the window, which has it again next time.
@@ -1015,6 +1058,7 @@ impl Files {
                     let ask = self.state.refresh_all();
                     self.ask(Some(ask));
                     self.looks.refresh();
+                    self.desk.look_for_shell();
                     if let Some(file) = &self.favourites_file {
                         self.favourites_then = self.state.favourites();
                         self.desk.refresh_favourites(file.clone());

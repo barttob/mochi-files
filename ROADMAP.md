@@ -131,8 +131,9 @@ reports and the privacy page are there.
 - [x] Open a terminal here, copy the path
 - [x] Open with, properties
     - [ ] Windows' own choice of programs, on a PC where it works
-- [ ] With Mochi Shell: Add to Pocket, Pin to Box, long copies in the Blob (`docs/mochi.md`)
-- [ ] Shortcuts that can be changed, `[keys]` as in mochi.toml
+- [x] With Mochi Shell: Add to Pocket, Pin to Box, long copies in the Blob (`docs/mochi.md`)
+    - [ ] Tried with a real Pocket and Box, and the custom Bit in the Blob
+- [x] Shortcuts that can be changed, `[keys]` as in mochi.toml
 
 ### Before others get it
 - [ ] Installer and uninstaller for one user, signed updates after a click, local crash reports (from `reference/tools/fresh/`,

@@ -7,11 +7,31 @@ use mochi_core::config::ConfigError;
 use serde::Deserialize;
 use toml::Spanned;
 
+use crate::keys::Keys;
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub view: View,
     pub tabs: Tabs,
+    pub shell: Shell,
+    pub keys: Keys,
+}
+
+/// Together with Mochi Shell, while it runs.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Shell {
+    /// The Blob shows for a moment that a long job is over, when another window is in front.
+    pub peek: bool,
+    /// What is going on is kept in jobs.txt, for a Bit of the user's own.
+    pub jobs: bool,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self { peek: true, jobs: false }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -57,6 +77,7 @@ impl Config {
             let at = config.view.row_height.span().start;
             return Err(ConfigError::at(text, at, format!("row_height must be from 24 to 64, not {height}")));
         }
+        config.keys.check().map_err(|(at, problem)| ConfigError::at(text, at, problem))?;
         Ok(config)
     }
 }
@@ -74,6 +95,14 @@ pub const TEMPLATE: &str = "\
 # [tabs]
 # restore = true                # open the tabs of the last window again
 # sidebar = false               # tabs below the places in the sidebar, for those who have many
+
+# [shell]                       # only while Mochi Shell runs
+# peek = true                   # the Blob says that a long job is over, when you are elsewhere
+# jobs = false                  # keep jobs.txt, which says what is going on, for a Bit of your own
+
+# [keys]                        # only what you write changes, and \"\" is none; docs/config.md has all names
+# rename = \"F2\"
+# terminal = \"\"               # for one, \"Ctrl+Shift+E\"
 ";
 
 #[cfg(test)]
@@ -97,10 +126,16 @@ mod tests {
             .replace("# row", "row")
             .replace("# remember", "remember")
             .replace("# restore", "restore")
-            .replace("# sidebar", "sidebar");
+            .replace("# sidebar", "sidebar")
+            .replace("# peek", "peek")
+            .replace("# jobs", "jobs")
+            .replace("# rename", "rename")
+            .replace("# terminal", "terminal");
         let (written, default) = (Config::parse(&on).unwrap(), Config::default());
         assert_eq!((written.view.hidden, &written.tabs), (default.view.hidden, &default.tabs));
         assert_eq!(written.view.remember, default.view.remember);
+        assert_eq!(written.shell, default.shell);
+        assert!(crate::keys::COMMANDS.iter().all(|(name, _)| written.keys.of(name) == default.keys.of(name)));
         assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());
         assert_eq!(Config::parse(TEMPLATE).unwrap(), default);
     }

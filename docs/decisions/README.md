@@ -31,3 +31,5 @@ and hold here too unless one here says otherwise.
 | [0023](0023-windows-own-menu.md) | Windows' own menu is shown by a helper, and what it does to files is done here | Accepted |
 | [0024](0024-dragging.md) | Files are dragged with OLE, and what letting go does is always said | Accepted |
 | [0025](0025-renaming-many.md) | Many files get other names in one job, after every new name was shown | Accepted |
+| [0026](0026-with-mochi-shell.md) | With Mochi Shell, files go to its Pocket and Box, and its Blob tells of long jobs | Accepted |
+| [0027](0027-shortcuts.md) | Shortcuts are the user's, by the names of actions | Accepted |

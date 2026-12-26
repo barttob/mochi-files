@@ -71,7 +71,7 @@ let reply = poke::read_reply(&pipe::send("run blob.peek Copied 3 files", Duratio
 | **The same look, live** | `look/` | no, done |
 | "Add to Pocket" on files | `run pocket.add <path>`, one for each file | no |
 | "Pin to Box" on programs and folders | `run box.pin <path>` | no |
-| A long copy shows in the Blob and peeks when it is done | a custom Bit with `file`, `live` and `peek` reading a status file; `run blob.peek <text>` | no |
+| A long copy shows in the Blob and peeks when it is done | a custom Bit with `file` and `live` reading `jobs.txt` (`docs/config.md`, `[shell]`); `run blob.peek <text>` | no |
 | Drag files to Pocket and out of it | `mochi_windows::dragdrop`, as with any program | no |
 | Pop opens folders here, and "Show in folder" | `shell.launch` follows Windows' default for folders (ROADMAP, phase 6). `shell.reveal` always starts Explorer | yes: `shell.reveal` should ask which program shows folders |
 | Pop finds files with this program's index | the index answers on this program's pipe | yes: a source in `reference/services/pop/`, beside Everything |

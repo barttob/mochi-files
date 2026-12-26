@@ -888,7 +888,7 @@ impl Draw<'_> {
         for (i, action) in all.into_iter().enumerate().skip(from).take(fits) {
             let sign = RectF::new(rect.x + INSET, rect.y, ICON, rect.h);
             let words = state.action_words(action);
-            self.line(rect, rect.x + NAME_FROM, &words, &action.key_words(), on == Some(i), Target::Act(action));
+            self.line(rect, rect.x + NAME_FROM, &words, &state.key_words(action), on == Some(i), Target::Act(action));
             self.icon(sign, action_glyph(action), 14.0, p.text_muted);
             rect.y += OFFER;
         }
@@ -1672,7 +1672,7 @@ impl Draw<'_> {
     fn footer(&mut self, state: &State, rect: RectF) {
         let p = self.theme.palette;
         let (text, colour) = match &state.notice {
-            Some(notice) => (notice.clone(), p.warning),
+            Some(notice) => (notice.clone(), if state.is_glad() { p.text } else { p.warning }),
             None => (state.doing().unwrap_or_else(|| summary(state)), p.text_muted),
         };
         let mut room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
@@ -1686,7 +1686,7 @@ impl Draw<'_> {
             match first.number.filter(|_| others == 0) {
                 // The list has them all.
                 _ if state.looking().is_some() => {}
-                None => self.link(&mut room, "Show all", "Ctrl+J", Target::ShowJobs, FOOT),
+                None => self.link(&mut room, "Show all", &state.key_words(Action::Jobs), Target::ShowJobs, FOOT),
                 Some(number) => {
                     self.link(&mut room, "Stop", "Ctrl+.", Target::Stop(number), FOOT);
                     if first.may_pause() {
@@ -1701,7 +1701,7 @@ impl Draw<'_> {
             // Only where the words leave room for it.
             let words = if state.chosen.count == 1 { "Count its size" } else { "Count their size" };
             let need = self.measure.text(&text, &self.font(TextSize::Caption)).0 + INSET;
-            self.link(&mut room, words, "Ctrl+I", Target::Count, need);
+            self.link(&mut room, words, &state.key_words(Action::Count), Target::Count, need);
         }
         self.text(room, text, TextSize::Caption, colour);
     }
@@ -1844,6 +1844,8 @@ fn action_glyph(action: Action) -> char {
         Action::CopyPath => glyph::LINK,
         Action::Rename | Action::NameTab => glyph::EDIT,
         Action::Delete | Action::DeleteForGood => glyph::DELETE,
+        Action::Pocket => glyph::POCKET,
+        Action::Pin => glyph::PIN,
         Action::Keep => glyph::BOOKMARK,
         Action::Count | Action::Path => glyph::SEARCH,
         Action::OpenWith => glyph::ALL_APPS,
@@ -1901,6 +1903,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
     list.places.push(place(r"C:\Users\mochi\Pictures\Kyoto".into(), "Pictures", Group::Own));
     list.places.push(place(r"C:\".into(), "Windows (C:)", Group::Drive));
     list.places.push(place(r"D:\".into(), "Work (D:)", Group::Drive));
+    list.tabs.shell = true;
     let day = 86_400i64;
     let file = |name: &str, size, days| Entry::new(name.into(), false, size, 1_798_200_000 - days * day, false);
     let press = |state: &mut State, row, ctrl| {

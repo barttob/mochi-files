@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use files_core::sizes;
-use files_services::{Job, Step};
+use files_services::{Job, Step, Told};
 use mochi_ui::edit::Modifiers;
 
 use super::{Ask, State, question, vk};
@@ -64,6 +64,20 @@ impl Going {
         }
     }
 
+    /// What it has done, once it is over.
+    fn past(&self) -> String {
+        let past = match self.words {
+            "Copying" => "Copied",
+            "Moving" => "Moved",
+            "Deleting" => "Deleted",
+            "Renaming" => "Renamed",
+            "Undoing" => "Undone",
+            "Doing again" => "Done again",
+            _ => "Done",
+        };
+        if self.what.is_empty() { past.into() } else { format!("{past} {}", self.what) }
+    }
+
     /// The same with what it does, for the footer.
     fn line(&self) -> String {
         match self.step {
@@ -109,6 +123,40 @@ impl State {
         if let Some(going) = self.job(number) {
             (going.step, going.waits) = (Some(step), false);
         }
+    }
+
+    /// What to say elsewhere of this job, which has come to this and is not `over` yet. Nothing when the user ended it.
+    pub fn done_words(&self, number: u64, told: &Told) -> Option<String> {
+        let going = self.tabs.going.iter().find(|going| going.number == Some(number))?;
+        let problem = match told {
+            Told::Stopped => return None,
+            Told::Deleted { no_bin, .. } if !no_bin.is_empty() => {
+                return Some("Mochi Files asks whether to delete for good".into());
+            }
+            Told::Brought { problem, .. } | Told::Deleted { problem, .. } | Told::Restored { problem, .. } => {
+                problem.clone()
+            }
+            Told::Refused { problem, .. } => Some(problem.clone()),
+            Told::Made { .. } | Told::Removed(_) | Told::Renamed { .. } => None,
+        };
+        Some(problem.unwrap_or_else(|| going.past()))
+    }
+
+    /// What is going on, in a line for other programs that changes no more often than each hundredth. Empty when nothing
+    /// is.
+    pub fn status(&self) -> String {
+        let Some((first, others)) = self.in_front() else { return String::new() };
+        let mut out = format!("{} {}", first.words, first.what).trim_end().to_string();
+        match first.step {
+            Some(step) if first.paused => out += &format!(", paused at {}%", step.hundredths),
+            Some(step) => out += &format!(", {}%", step.hundredths),
+            None if first.waits => out += ", waits for its turn",
+            None => {}
+        }
+        if others > 0 {
+            out += &format!(", and {others} more");
+        }
+        out
     }
 
     /// This job is over. `told` says what came of it.
@@ -221,7 +269,6 @@ mod tests {
     use super::*;
     use crate::logic::Target;
     use files_core::entry::Entry;
-    use files_services::Told;
     use std::time::Instant;
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
@@ -245,6 +292,26 @@ mod tests {
 
     fn step(hundredths: u32) -> Step {
         Step { hundredths, speed: 5 << 20 }
+    }
+
+    #[test]
+    fn elsewhere_it_is_said_how_far_a_job_is_and_what_came_of_it() {
+        let mut s = state(&[copy("x"), copy("y")]);
+        assert_eq!(s.status(), "");
+        s.say_doing();
+        s.waits(2);
+        s.gone_on(1, step(40));
+        assert_eq!(s.status(), "Copying x to Photos, 40%, and 1 more");
+        s.pause(1);
+        let done = |problem: Option<&str>| Told::Brought { files: vec![], problem: problem.map(Into::into) };
+        assert_eq!(s.done_words(1, &done(None)).as_deref(), Some("Copied x to Photos"));
+        assert_eq!(s.done_words(1, &done(Some("x is open"))).as_deref(), Some("x is open"));
+        assert_eq!(s.done_words(1, &Told::Stopped), None, "whoever stopped it knows");
+        s.stop(2);
+        s.over(2);
+        assert_eq!(s.status(), "Copying x to Photos, paused at 40%");
+        s.over(1);
+        assert_eq!(s.status(), "");
     }
 
     #[test]

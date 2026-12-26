@@ -38,6 +38,17 @@ impl State {
         self.tabs.again = self.notice.clone().zip(job);
     }
 
+    /// Something went well that shows nowhere here.
+    pub fn did(&mut self, words: String) {
+        self.tabs.glad = Some(words.clone());
+        self.notice = Some(words);
+    }
+
+    /// Whether the notice shown says that something went well.
+    pub fn is_glad(&self) -> bool {
+        self.notice.is_some() && self.notice == self.tabs.glad
+    }
+
     /// Whether what is said to have gone wrong can be tried again.
     pub fn may_try_again(&self) -> bool {
         self.question.is_none()

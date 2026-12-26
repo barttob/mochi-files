@@ -15,6 +15,7 @@ mod follow;
 pub mod hand;
 pub mod icons;
 pub mod keep;
+mod mochi;
 mod pipe;
 mod places;
 mod read;
@@ -27,7 +28,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use files_core::changes::Change;
 use files_core::config::Config;
@@ -141,6 +142,10 @@ pub enum News {
         below: PathBuf,
         answer: Sender<bool>,
     },
+    /// Whether Mochi Shell runs.
+    Shell(bool),
+    /// Something the user started went well, which shows nowhere.
+    Did(String),
     /// Something the user started did not work.
     Failed(String),
 }
@@ -167,6 +172,7 @@ struct Going {
     flow: Arc<Flow>,
     /// Answers to what it asked.
     replies: Sender<Option<Reply>>,
+    begun: Instant,
 }
 
 /// The jobs that change files.
@@ -379,7 +385,7 @@ impl Desk {
         let (replies, replied) = channel();
         let (board, flow) = (self.changes.board.clone(), Arc::new(Flow::default()));
         self.changes.going.retain(|number, _| board.is_going(*number));
-        self.changes.going.insert(number, Going { flow: flow.clone(), replies });
+        self.changes.going.insert(number, Going { flow: flow.clone(), replies, begun: Instant::now() });
         board.enter(number, flow.clone());
         let over = Over { board: board.clone(), number };
         self.work("files-change", move |tell| {
@@ -432,6 +438,37 @@ impl Desk {
             tell(News::Told(number, told, again));
         });
         number
+    }
+
+    /// How long ago this job was asked for.
+    pub fn took(&self, job: u64) -> Duration {
+        self.changes.going.get(&job).map_or(Duration::ZERO, |going| going.begun.elapsed())
+    }
+
+    /// Looks whether Mochi Shell runs: `News::Shell`.
+    pub fn look_for_shell(&self) {
+        self.work("files-mochi", |tell| tell(News::Shell(open::answers(&mochi_windows::pipe::name()))));
+    }
+
+    /// Puts files into Mochi Shell's Pocket.
+    pub fn pocket(&self, paths: Vec<PathBuf>) {
+        self.work("files-mochi", move |tell| {
+            let done = mochi::pocket(&mochi_windows::pipe::name(), &paths);
+            tell(done.map_or_else(News::Failed, News::Did));
+        });
+    }
+
+    /// Pins a program or folder to Mochi Shell's Box.
+    pub fn pin(&self, path: PathBuf) {
+        self.work("files-mochi", move |tell| {
+            let done = mochi::pin(&mochi_windows::pipe::name(), &path);
+            tell(done.map_or_else(News::Failed, News::Did));
+        });
+    }
+
+    /// Has Mochi Shell's Blob show `text` for a moment, if it runs.
+    pub fn peek(&self, text: String) {
+        self.work("files-mochi", move |_| mochi::peek(&mochi_windows::pipe::name(), &text));
     }
 
     /// The answer to the last `News::Clash` of this job; None when none of it is to be done.

@@ -11,7 +11,7 @@ use mochi_core::time::LocalTime;
 use mochi_ui::edit::{Editor, Modifiers};
 
 use super::drag::{Drag, Lifted};
-use super::{Ask, Going, State, Taken, Target, vk};
+use super::{Action, Ask, Going, State, Taken, Target, vk};
 
 /// Closed tabs that can come back.
 const CLOSED: usize = 20;
@@ -40,6 +40,10 @@ impl Default for Day {
 #[derive(Clone, Debug, Default)]
 pub struct Tabs {
     pub day: Day,
+    /// Mochi Shell runs, as far as is known.
+    pub shell: bool,
+    /// What went well, as long as this is the notice shown.
+    pub glad: Option<String>,
     /// The pinned ones first.
     list: Vec<Tab>,
     at: usize,
@@ -325,7 +329,11 @@ impl State {
     /// Closes the tab at `index`; the window with the last one.
     pub fn close_tab(&mut self, index: usize) -> Option<Ask> {
         if self.tabs.list.get(index)?.pinned {
-            self.notice = Some("This tab is pinned. Unpin it with Ctrl+Shift+P to close it".into());
+            let words = match self.key_words(Action::PinTab) {
+                key if key.is_empty() => "This tab is pinned. Unpin it to close it".into(),
+                key => format!("This tab is pinned. Unpin it with {key} to close it"),
+            };
+            self.notice = Some(words);
             return None;
         }
         if self.tabs.count() == 1 {

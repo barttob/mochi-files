@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 
 use files_core::entry::{Column, Entry};
 use files_core::history::Step;
+use files_core::keys;
 use files_core::views::Kind;
 use files_services::shell::Wish;
+use mochi_core::hotkey::{self, Hotkey};
 use mochi_ui::edit::{Editor, Modifiers};
 
 use super::{Area, Ask, Programs, State, Target, vk};
@@ -15,11 +17,11 @@ use super::{Area, Ask, Programs, State, Target, vk};
 /// How far Page Up and Page Down go in the list.
 const PAGE: usize = 8;
 
+/// What Box starts as it is.
+const PROGRAMS: [&str; 2] = ["exe", "lnk"];
+
 const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
-const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
 const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
-const BOTH: Modifiers = Modifiers { shift: true, ..CTRL };
-const ALT: Modifiers = Modifiers { alt: true, ..NONE };
 
 /// Something that can be done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +35,9 @@ pub enum Action {
     Rename,
     Delete,
     DeleteForGood,
+    /// Mochi Shell's shelf for files, and its start menu.
+    Pocket,
+    Pin,
     Keep,
     Count,
     Terminal,
@@ -68,7 +73,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 41] = [
+const ALL: [Action; 43] = [
     Action::Open,
     Action::OpenTab,
     Action::OpenWith,
@@ -78,6 +83,8 @@ const ALL: [Action; 41] = [
     Action::Rename,
     Action::Delete,
     Action::DeleteForGood,
+    Action::Pocket,
+    Action::Pin,
     Action::Keep,
     Action::Count,
     Action::Terminal,
@@ -113,7 +120,7 @@ const ALL: [Action; 41] = [
 ];
 
 /// The short menu, when something is chosen and when nothing is.
-const FOR_CHOSEN: [Action; 12] = [
+const FOR_CHOSEN: [Action; 13] = [
     Action::Open,
     Action::OpenTab,
     Action::OpenWith,
@@ -122,6 +129,7 @@ const FOR_CHOSEN: [Action; 12] = [
     Action::CopyPath,
     Action::Rename,
     Action::Delete,
+    Action::Pocket,
     Action::Terminal,
     Action::Properties,
     Action::More,
@@ -140,64 +148,65 @@ const FOR_FOLDER: [Action; 9] = [
 ];
 
 impl Action {
-    /// The key that does it, if there is one.
-    pub fn key(self) -> Option<(u16, Modifiers)> {
-        Some(match self {
-            Self::Open => (vk::ENTER, NONE),
-            Self::OpenTab => (vk::ENTER, CTRL),
-            Self::Cut => (vk::X, CTRL),
-            Self::Copy => (vk::C, CTRL),
-            Self::CopyPath => (vk::C, BOTH),
-            Self::Rename => (vk::F2, NONE),
-            Self::Delete => (vk::DELETE, NONE),
-            Self::DeleteForGood => (vk::DELETE, SHIFT),
-            Self::Keep => (vk::D, BOTH),
-            Self::Count => (vk::I, CTRL),
-            Self::Properties => (vk::ENTER, ALT),
-            Self::Paste => (vk::V, CTRL),
-            Self::NewFolder => (vk::N, BOTH),
-            Self::NewFile => (vk::F, BOTH),
-            Self::Undo => (vk::Z, CTRL),
-            Self::Redo => (vk::Y, CTRL),
-            Self::ChooseAll => (vk::A, CTRL),
-            Self::Refresh => (vk::F5, NONE),
-            Self::Path => (vk::L, CTRL),
-            Self::Up => (vk::UP, ALT),
-            Self::Back => (vk::LEFT, ALT),
-            Self::Forward => (vk::RIGHT, ALT),
-            Self::Rows => (vk::SIX, BOTH),
-            Self::Grid => (vk::TWO, BOTH),
-            Self::InColumns => (vk::THREE, BOTH),
-            Self::Columns => (vk::H, BOTH),
-            Self::Split => (vk::S, BOTH),
-            Self::NewTab => (vk::T, CTRL),
-            Self::CloseTab => (vk::W, CTRL),
-            Self::ReopenTab => (vk::T, BOTH),
-            Self::PinTab => (vk::P, BOTH),
-            Self::NameTab => (vk::R, BOTH),
-            Self::NewWindow => (vk::N, CTRL),
-            Self::Jobs => (vk::J, CTRL),
-            Self::All => (vk::K, CTRL),
-            Self::OpenWith | Self::Terminal | Self::More | Self::Sort(_) => return None,
-        })
+    /// Its name in files.toml.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::OpenTab => "open_tab",
+            Self::OpenWith => "open_with",
+            Self::Cut => "cut",
+            Self::Copy => "copy",
+            Self::CopyPath => "copy_path",
+            Self::Rename => "rename",
+            Self::Delete => "delete",
+            Self::DeleteForGood => "delete_for_good",
+            Self::Pocket => "add_to_pocket",
+            Self::Pin => "pin_to_box",
+            Self::Keep => "keep",
+            Self::Count => "count",
+            Self::Terminal => "terminal",
+            Self::Properties => "properties",
+            Self::More => "windows_menu",
+            Self::Paste => "paste",
+            Self::NewFolder => "new_folder",
+            Self::NewFile => "new_file",
+            Self::Undo => "undo",
+            Self::Redo => "redo",
+            Self::ChooseAll => "choose_all",
+            Self::Refresh => "refresh",
+            Self::Path => "path",
+            Self::Up => "up",
+            Self::Back => "back",
+            Self::Forward => "forward",
+            Self::Sort(Column::Modified) => "sort_modified",
+            Self::Sort(Column::Kind) => "sort_kind",
+            Self::Sort(Column::Size) => "sort_size",
+            Self::Sort(_) => "sort_name",
+            Self::Rows => "rows",
+            Self::Grid => "grid",
+            Self::InColumns => "in_columns",
+            Self::Columns => "columns",
+            Self::Split => "split",
+            Self::NewTab => "new_tab",
+            Self::CloseTab => "close_tab",
+            Self::ReopenTab => "reopen_tab",
+            Self::PinTab => "pin_tab",
+            Self::NameTab => "name_tab",
+            Self::NewWindow => "new_window",
+            Self::Jobs => "jobs",
+            Self::All => "actions",
+        }
     }
 
-    /// That key, for people.
-    pub fn key_words(self) -> String {
-        let Some((key, held)) = self.key() else { return String::new() };
-        let name = match key {
-            vk::ENTER => "Enter".into(),
-            vk::DELETE => "Delete".into(),
-            vk::UP => "Up".into(),
-            vk::LEFT => "Left".into(),
-            vk::RIGHT => "Right".into(),
-            vk::F2 => "F2".into(),
-            vk::F5 => "F5".into(),
-            // Digits and letters are numbered as they are written.
-            _ => char::from(key as u8).to_string(),
-        };
-        let with = [(held.ctrl, "Ctrl+"), (held.alt, "Alt+"), (held.shift, "Shift+")];
-        with.into_iter().filter(|(held, _)| *held).map(|(_, with)| with).collect::<String>() + &name
+    fn of_name(name: &str) -> Option<Self> {
+        ALL.into_iter().chain([Self::All]).find(|action| action.name() == name)
+    }
+
+    /// The key that does it unless the user wants another, if there is one.
+    fn usual(self) -> Option<(u16, Modifiers)> {
+        let Hotkey { modifiers, vk } = keys::usual(self.name())?;
+        let held = |bit| modifiers & bit != 0;
+        Some((vk, Modifiers { shift: held(hotkey::SHIFT), ctrl: held(hotkey::CTRL), alt: held(hotkey::ALT) }))
     }
 
     /// Other words that people look for it by.
@@ -213,6 +222,8 @@ impl Action {
             Self::Rename => "name replace number batch bulk",
             Self::Delete => "recycle bin remove trash",
             Self::DeleteForGood => "permanently remove erase",
+            Self::Pocket => "mochi shell shelf collect",
+            Self::Pin => "mochi shell start menu",
             Self::Keep => "favourite favorite pin bookmark",
             Self::Count => "folder size properties how much",
             Self::Terminal => "command prompt powershell console shell",
@@ -308,6 +319,8 @@ impl State {
             Action::OpenTab => self.only().is_some_and(|entry| entry.folder),
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
+            Action::Pocket => self.tabs.shell && any,
+            Action::Pin => self.tabs.shell && self.to_pin().is_some(),
             Action::Keep => !any || folder(),
             Action::Count => self.chosen.uncounted > 0,
             Action::Up => self.can_go(Step::Up),
@@ -341,6 +354,9 @@ impl State {
             Action::Rename => "Rename",
             Action::Delete => "Delete",
             Action::DeleteForGood => "Delete for good…",
+            Action::Pocket => "Add to Pocket",
+            Action::Pin if self.chosen.count == 0 => "Pin this folder to Box",
+            Action::Pin => "Pin to Box",
             Action::Keep if self.chosen.count == 0 => "Keep this folder in the sidebar",
             Action::Keep => "Keep in the sidebar",
             Action::Count => "Count the size",
@@ -378,6 +394,58 @@ impl State {
             Action::All => "Everything else",
         }
         .into()
+    }
+
+    /// The program or folder that is chosen, or else the folder shown: what Box can start.
+    fn to_pin(&self) -> Option<PathBuf> {
+        if self.chosen.count == 0 {
+            return Some(self.here().into());
+        }
+        let program = |entry: &&Entry| {
+            entry.folder
+                || Path::new(entry.file_name())
+                    .extension()
+                    .is_some_and(|kind| PROGRAMS.iter().any(|p| kind.eq_ignore_ascii_case(p)))
+        };
+        self.only().filter(program).map(|entry| self.here().join(entry.file_name()))
+    }
+
+    /// The shortcut of `action`, for people.
+    pub fn key_words(&self, action: Action) -> String {
+        self.config.keys.of(action.name()).map_or(String::new(), |key| key.to_string())
+    }
+
+    /// The action whose shortcut this is. None in place of it for a key that has lost its action to another shortcut, and
+    /// nothing at all for one that never had any.
+    pub(super) fn shortcut(&self, key: u16, held: Modifiers) -> Option<Option<Action>> {
+        let bits = [(held.ctrl, hotkey::CTRL), (held.alt, hotkey::ALT), (held.shift, hotkey::SHIFT)];
+        let modifiers = bits.into_iter().filter(|(held, _)| *held).map(|(_, bit)| bit).sum();
+        if let Some(name) = self.config.keys.command(Hotkey { modifiers, vk: key }) {
+            return Some(Action::of_name(name));
+        }
+        ALL.into_iter().chain([Action::All]).any(|action| action.usual() == Some((key, held))).then_some(None)
+    }
+
+    /// A key with a shortcut, as that of the action it stands for.
+    pub(super) fn by_shortcut(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
+        // Without Ctrl or Alt it means something else where a name is typed, in a panel or among the places.
+        let typed = self.name_field().is_some() || self.typing.is_some();
+        let busy = typed || self.picking.is_some() || self.menu.is_some() || self.area != Area::List;
+        if busy && !held.ctrl && !held.alt {
+            return self.usual_key(key, held);
+        }
+        match self.shortcut(key, held) {
+            Some(Some(action)) => match action.usual() {
+                Some((key, held)) => self.usual_key(key, held),
+                None => {
+                    self.end_naming();
+                    self.act(action)
+                }
+            },
+            // It does something else by now, or nothing.
+            Some(None) => None,
+            None => self.usual_key(key, held),
+        }
     }
 
     /// What the actions are about: what is chosen, or else the folder.
@@ -477,8 +545,8 @@ impl State {
             return None;
         }
         self.area = Area::List;
-        match (action.key(), action) {
-            (Some((key, held)), _) => self.key(key, held),
+        match (action.usual(), action) {
+            (Some((key, held)), _) => self.usual_key(key, held),
             (None, Action::Sort(column)) => self.press(&Target::Column(column), 1, NONE),
             (None, Action::OpenWith) => {
                 let path = self.here().join(self.only()?.file_name());
@@ -488,6 +556,8 @@ impl State {
                 let at = if let Some(At::Pointer(x, y)) = at { Some((x, y)) } else { None };
                 Some(Ask::Shell { wish: Wish::Menu, paths: self.chosen_paths(), at })
             }
+            (None, Action::Pocket) => Some(Ask::Pocket(self.chosen_paths())),
+            (None, Action::Pin) => self.to_pin().map(Ask::Pin),
             (None, _) => {
                 let folder = self.only().filter(|entry| entry.folder);
                 Some(Ask::Terminal(folder.map_or(self.here().into(), |entry| self.here().join(entry.file_name()))))
@@ -606,6 +676,12 @@ impl State {
     /// A key while the actions are shown. None when it means what it always does.
     pub(super) fn actions_key(&mut self, key: u16, held: Modifiers) -> Option<Option<Ask>> {
         let short = self.actions()?.at != At::Middle;
+        // The list's own key, whichever that is.
+        let ours = held.ctrl || held.alt || matches!(key, vk::F1..=vk::F24);
+        let (key, held) = match self.shortcut(key, held) {
+            Some(Some(Action::All)) if ours => (vk::K, CTRL),
+            _ => (key, held),
+        };
         match key {
             vk::K if held.ctrl && short => self.show_actions(At::Middle),
             vk::K if held.ctrl => self.menu = None,
@@ -642,6 +718,9 @@ mod tests {
     use mochi_ui::edit::{Edit, To};
     use std::cell::RefCell;
     use std::time::Instant;
+
+    const BOTH: Modifiers = Modifiers { shift: true, ..CTRL };
+    const ALT: Modifiers = Modifiers { alt: true, ..NONE };
 
     fn state() -> State {
         let mut state = State::new(r"C:\work".into());
@@ -704,12 +783,88 @@ mod tests {
         words.sort();
         words.dedup();
         assert_eq!(words.len(), ALL.len());
-        let mut keys: Vec<String> = ALL.iter().filter(|a| a.key().is_some()).map(|a| a.key_words()).collect();
+        let mut keys: Vec<String> = ALL.iter().map(|a| s.key_words(*a)).filter(|key| !key.is_empty()).collect();
         assert!(keys.contains(&"Ctrl+Shift+N".into()) && keys.contains(&"Alt+Left".into()), "{keys:?}");
         let count = keys.len();
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), count);
+    }
+
+    fn with_keys(text: &str) -> State {
+        let mut s = state();
+        s.set_config(files_core::config::Config::parse(&format!("[keys]\n{text}")).unwrap());
+        s
+    }
+
+    #[test]
+    fn a_shortcut_of_the_users_does_what_the_usual_one_did() {
+        let mut s =
+            with_keys("rename = 'Ctrl+E'\ndelete = 'Ctrl+Shift+X'\nnew_tab = 'F3'\ncopy = 'Ctrl+X'\ncut = 'Ctrl+C'");
+        s.press(&Target::Row(2), 1, NONE);
+        s.key(vk::F2, NONE);
+        s.key(vk::DELETE, NONE);
+        assert!(s.renaming().is_none() && s.jobs().is_empty(), "they mean nothing now");
+        let e = u16::from(b'E');
+        s.key(e, CTRL);
+        assert!(s.renaming().is_some());
+        s.key(vk::ESCAPE, NONE);
+        s.key(vk::X, BOTH);
+        assert_eq!(s.jobs(), [Job::Delete { paths: vec![at("c.txt")], for_good: false }]);
+        let clip = |cut| Some(Ask::Clip { paths: vec![at("c.txt")], cut });
+        assert_eq!((s.key(vk::X, CTRL), s.key(vk::C, CTRL)), (clip(false), clip(true)));
+        assert_eq!((s.key_words(Action::Rename).as_str(), s.key_words(Action::NewTab).as_str()), ("Ctrl+E", "F3"));
+        // From the list it is done all the same.
+        s.key(vk::K, CTRL);
+        write(&mut s, "rename");
+        s.key(vk::ENTER, NONE);
+        assert!(s.renaming().is_some());
+        s.key(vk::ESCAPE, NONE);
+        s.key(vk::F1 + 2, NONE);
+        assert_eq!(s.tabs.count(), 2);
+    }
+
+    #[test]
+    fn what_had_no_shortcut_can_have_one_and_the_list_closes_by_its_own() {
+        let mut s = with_keys("terminal = 'Ctrl+Shift+E'\nsort_size = 'Alt+S'\nactions = 'F1'\nopen = 'Ctrl+O'");
+        assert_eq!(s.key(u16::from(b'E'), BOTH), Some(Ask::Terminal(r"C:\work".into())));
+        s.key(vk::S, ALT);
+        assert_eq!(s.order.column, Column::Size);
+        s.key(vk::K, CTRL);
+        assert!(s.menu.is_none());
+        s.key(vk::F1, NONE);
+        assert!(s.menu.is_some());
+        s.key(vk::F1, NONE);
+        assert!(s.menu.is_none());
+        // Enter opens nothing any more, but still ends what is typed.
+        s.press(&Target::Row(2), 1, NONE);
+        assert_eq!(s.key(vk::ENTER, NONE), None);
+        s.key(vk::F2, NONE);
+        write(&mut s, "z.txt");
+        s.key(vk::ENTER, NONE);
+        assert_eq!(s.jobs().len(), 1);
+        assert_eq!(s.key(u16::from(b'O'), CTRL), Some(Ask::Open(at("c.txt"))));
+    }
+
+    #[test]
+    fn pocket_and_box_are_offered_only_while_the_shell_runs() {
+        let mut s = state();
+        s.press(&Target::Row(0), 1, NONE);
+        s.key(vk::K, CTRL);
+        assert!(!s.listed_actions().iter().any(|action| matches!(action, Action::Pocket | Action::Pin)));
+        s.key(vk::ESCAPE, NONE);
+        s.tabs.shell = true;
+        s.press(&Target::Row(2), 1, CTRL);
+        s.right_click(Some(&Target::Row(0)), (300.0, 100.0));
+        assert_eq!(s.press(&Target::Act(Action::Pocket), 1, NONE), Some(Ask::Pocket(vec![at("a"), at("c.txt")])));
+        s.press(&Target::Row(2), 1, NONE);
+        assert!(!s.can(Action::Pin), "a text is nothing to start");
+        s.press(&Target::Row(0), 1, NONE);
+        assert_eq!(s.act(Action::Pin), Some(Ask::Pin(at("a"))));
+        s.did("a is pinned to Box".into());
+        assert!(s.is_glad());
+        s.notice = Some("Cannot open it".into());
+        assert!(!s.is_glad());
     }
 
     #[test]

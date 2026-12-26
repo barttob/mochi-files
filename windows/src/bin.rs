@@ -125,7 +125,7 @@ fn take<'a>(all: impl Iterator<Item = (&'a Path, &'a Rc<RefCell<Option<Fate>>>)>
 }
 
 /// Whether Windows would leave out the end of a name in `path`.
-pub(crate) fn tidied(path: &Path) -> bool {
+pub fn tidied(path: &Path) -> bool {
     path.components().any(
         |part| matches!(part, Component::Normal(name) if matches!(name.as_encoded_bytes().last(), Some(b'.' | b' '))),
     )

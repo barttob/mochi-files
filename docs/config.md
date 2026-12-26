@@ -20,3 +20,92 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 | --- | --- | --- |
 | `restore` | `true` | `false` begins with one tab each time, keeps no list of tabs and deletes the last one |
 | `sidebar` | `false` | `true` shows the tabs in the sidebar, below the places. A window too narrow for a sidebar has them in the title strip |
+
+## [shell]
+
+What Mochi Files does together with Mochi Shell, while that runs. Without it nothing here has an effect, but for the file.
+
+| Option | Default | Values |
+| --- | --- | --- |
+| `peek` | `true` | the Blob shows for a moment what came of a job that took more than 5 seconds, or that one waits for an answer, when another window is in front. `false` never does |
+| `jobs` | `false` | `true` keeps `%LOCALAPPDATA%\MochiFiles\jobs.txt`: one line such as `Copying 3 items to Photos, 43%`, and nothing while nothing is going on. Switching it off deletes the file |
+
+With `jobs = true`, this in Mochi Shell's `mochi.toml` shows copies in the Blob while they run. Add `"files"` to `bits` in `[blob]` too, beside those that
+are there. Write your own name in the path, and leave out the Bit's `peek`: it would show each step.
+
+```toml
+[bit.files]
+type = "custom"
+file = 'C:\Users\you\AppData\Local\MochiFiles\jobs.txt'
+every = "1s"
+live = true
+icon = "E8B7"
+```
+
+## [keys]
+
+What can be done, and its shortcut. **Only what you write here changes**; the others keep theirs (Mochi Shell's own `[keys]` replaces them all). `""` means none.
+A shortcut that you give to something else does no more what it did.
+
+```toml
+[keys]
+terminal = "Ctrl+Shift+E"
+rename = "Ctrl+F2"
+in_columns = ""
+```
+
+A shortcut is `Ctrl`, `Alt` or `Shift` and a letter, a digit, `F1` to `F24`, `Enter`, `Delete`, `Insert` or a sign (`Comma`, `Minus`, `Plus`, `Period`, `Backtick`), joined with `+`.
+Letters need Ctrl or Alt. Arrows, `Home`, `End`, `PageUp` and `PageDown` are free with Alt alone. These are refused, with why:
+
+- two for the same shortcut: give the other one another, or `""`;
+- Win, which belongs to Windows and Mochi Shell; and Ctrl+Alt with a letter, which is AltGr on many keyboards;
+- what is not in the list below and stays: Ctrl+P, Ctrl+Period, Ctrl+R, F6, Shift+F10, Alt+D, Alt+Space, Alt+F4, Tab, Escape, Backspace, Space and the arrows.
+
+Text you are typing, panels and the sidebar have keys of their own, which stay too.
+
+| Name | Usually | What |
+| --- | --- | --- |
+| `open` | `Enter` | open what is chosen |
+| `open_tab` | `Ctrl+Enter` | open the folder in a new tab |
+| `open_with` | none | choose a program for the file |
+| `cut` | `Ctrl+X` | cut |
+| `copy` | `Ctrl+C` | copy |
+| `copy_path` | `Ctrl+Shift+C` | copy the paths as text |
+| `rename` | `F2` | another name, or names for several |
+| `delete` | `Delete` | into the Recycle Bin |
+| `delete_for_good` | `Shift+Delete` | for good, after a question |
+| `add_to_pocket` | none | put into Mochi Shell's Pocket |
+| `pin_to_box` | none | pin a program or folder to Mochi Shell's Box |
+| `keep` | `Ctrl+Shift+D` | keep the folder in the sidebar |
+| `count` | `Ctrl+I` | count the size of folders |
+| `terminal` | none | open a terminal |
+| `properties` | `Alt+Enter` | Windows' properties |
+| `windows_menu` | none | Windows' own menu |
+| `paste` | `Ctrl+V` | paste |
+| `new_folder` | `Ctrl+Shift+N` | new folder |
+| `new_file` | `Ctrl+Shift+F` | new text file |
+| `undo` | `Ctrl+Z` | undo |
+| `redo` | `Ctrl+Y` | do again |
+| `choose_all` | `Ctrl+A` | choose everything |
+| `refresh` | `F5` | read the folder again |
+| `path` | `Ctrl+L` | type a path (Alt+D does too) |
+| `up` | `Alt+Up` | the folder above |
+| `back` | `Alt+Left` | back |
+| `forward` | `Alt+Right` | forward |
+| `sort_name` | none | sort; again turns the order round |
+| `sort_modified` | none | the same by date |
+| `sort_kind` | none | the same by kind |
+| `sort_size` | none | the same by size |
+| `rows` | `Ctrl+Shift+6` | show as rows |
+| `grid` | `Ctrl+Shift+2` | show as a grid |
+| `in_columns` | `Ctrl+Shift+3` | show in columns |
+| `columns` | `Ctrl+Shift+H` | choose the columns of the list |
+| `split` | `Ctrl+Shift+S` | two folders side by side, or one again |
+| `new_tab` | `Ctrl+T` | new tab |
+| `close_tab` | `Ctrl+W` | close the tab |
+| `reopen_tab` | `Ctrl+Shift+T` | bring back the last closed tab |
+| `pin_tab` | `Ctrl+Shift+P` | pin the tab, or no longer |
+| `name_tab` | `Ctrl+Shift+R` | name the tab |
+| `new_window` | `Ctrl+N` | new window |
+| `jobs` | `Ctrl+J` | what is going on |
+| `actions` | `Ctrl+K` | the list of everything |

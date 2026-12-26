@@ -460,7 +460,7 @@ impl Aloud {
             let all = state.listed_actions();
             for (i, action) in all.iter().enumerate() {
                 let node = draft.add(list, Role::Item, Subject::Act(*action), state.action_words(*action));
-                draft.nodes[node].help = action.key_words();
+                draft.nodes[node].help = state.key_words(*action);
                 draft.nodes[node].rect = draft.hit(&Target::Act(*action));
                 draft.nodes[node].acts = true;
                 draft.nodes[node].focusable = true;

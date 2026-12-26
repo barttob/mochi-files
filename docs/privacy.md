@@ -31,8 +31,12 @@ Deleted files are in Windows' Recycle Bin. Mochi Files keeps no list of them onc
 | `%LOCALAPPDATA%\MochiFiles\views.txt` | the last 500 folders you chose a view or an order for, with that, and which columns lists have, as plain text. `[view] remember = false` keeps none and deletes the file. `views.unreadable` as above |
 | `%LOCALAPPDATA%\MochiFiles\favourites.txt` | the folders you put in the sidebar and what you call them there, as plain text. Removing the last one deletes the file. `favourites.unreadable` as above |
 | `%LOCALAPPDATA%\MochiFiles\window.txt` | where the window was on each of the last 20 sets of screens: their places, sizes and scales, and the window's. `window.unreadable` as above |
+| `%LOCALAPPDATA%\MochiFiles\jobs.txt` | only with `[shell] jobs = true`: what is being copied, moved or deleted just now and where to, in one line of plain text. Empty when nothing is. Switching it off deletes the file |
 
 It keeps no other list of the folders and files you open. Windows, and the programs you open files with, may keep their own.
+
+While Mochi Shell runs, "Add to Pocket" and "Pin to Box" give it the paths, which it keeps. When a long job is over and another window is in front, the shell
+gets the line that shows in its Blob, with the name of the file or how many there were; `[shell] peek = false` ends that.
 
 "Do it as administrator" starts Mochi Files once more with those rights, after Windows has asked you, for that one job. The two talk through
 pipes with a name made up each time, which only programs of your own account and administrators on this PC could use, and only that one does.
