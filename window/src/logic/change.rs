@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use files_core::changes::Change;
-use files_core::{names, sizes};
+use files_core::names;
 use files_services::{Job, Told};
 use mochi_ui::edit::{Edit, Editor, Modifiers, To};
 
@@ -30,21 +30,11 @@ impl State {
         std::mem::take(&mut self.tabs.jobs)
     }
 
-    pub(super) fn ask_for(&mut self, job: Job) {
-        self.tabs.doing.push(match &job {
-            Job::Delete { .. } => "Deleting…",
-            Job::Copy { .. } => "Copying…",
-            Job::Move { .. } => "Moving…",
-            Job::Undo => "Undoing…",
-            _ => "Working…",
-        });
-        self.tabs.jobs.push(job);
-    }
-
     /// `job` is what the last one left undone, and may go well when it is tried again.
     pub fn offer_again(&mut self, job: Option<Job>) {
         // Undoing would be about something else after the jobs that still wait.
-        let job = job.filter(|_| self.tabs.doing.is_empty());
+        let last = self.tabs.going.is_empty();
+        let job = job.filter(|job| last || !matches!(job, Job::Undo | Job::Redo));
         self.tabs.again = self.notice.clone().zip(job);
     }
 
@@ -65,36 +55,6 @@ impl State {
             Job::Delete { paths, for_good: true } => self.delete_for_good(paths),
             job => self.ask_for(job),
         }
-    }
-
-    /// Jobs have been going on for a while: `doing` says so until they are done.
-    pub fn say_doing(&mut self) {
-        self.tabs.late = !self.tabs.doing.is_empty();
-    }
-
-    /// What is going on, when that takes long enough to be said.
-    pub fn doing(&self) -> Option<String> {
-        let doing = self.tabs.doing.first().filter(|_| self.tabs.late)?;
-        let mut out = match self.tabs.step {
-            Some(step) if self.tabs.paused => format!("Paused at {}%", step.hundredths),
-            Some(step) if step.speed > 0 => format!("{doing} {}%, {}/s", step.hundredths, sizes::words(step.speed)),
-            Some(step) => format!("{doing} {}%", step.hundredths),
-            None => doing.to_string(),
-        };
-        if let more @ 1.. = self.tabs.doing.len() - 1 {
-            out += &format!(", then {more} more");
-        }
-        Some(out)
-    }
-
-    /// Whether the window can close now. While something is going on that takes long it says so, and closes when asked again.
-    pub fn may_close(&mut self) -> bool {
-        if !self.tabs.late || self.tabs.leaving {
-            return true;
-        }
-        self.tabs.leaving = true;
-        self.notice = Some("Files are still being changed. Close again to stop that".into());
-        false
     }
 
     /// Begins to type another name for the entry under the cursor, in place.
@@ -136,13 +96,8 @@ impl State {
 
     /// Something came of a job.
     pub fn told(&mut self, told: Told) -> Option<Ask> {
-        if !self.tabs.doing.is_empty() {
-            self.tabs.doing.remove(0);
-        }
-        (self.tabs.step, self.tabs.paused, self.tabs.taken) = (None, false, None);
-        self.tabs.late &= !self.tabs.doing.is_empty();
-        self.tabs.leaving &= self.tabs.late;
         match told {
+            Told::Stopped => None,
             Told::Brought { files, problem } => {
                 self.notice = problem.or(self.notice.take());
                 self.brought(files)
@@ -286,6 +241,8 @@ mod tests {
             let job = Job::Delete { paths: vec![path.clone()], for_good };
             s.ask_for(job.clone());
             s.jobs();
+            s.numbered(1);
+            s.over(1);
             let problem = Some("d.txt is open in Word".into());
             s.told(Told::Deleted { gone: vec![], no_bin: vec![], back: vec![], problem });
             s.offer_again(Some(job.clone()));
@@ -296,7 +253,8 @@ mod tests {
         assert!(s.may_try_again());
         s.key(vk::R, CTRL);
         assert_eq!((s.jobs(), s.notice.is_none(), s.may_try_again()), (vec![job], true, false));
-        s.told(Told::Deleted { gone: vec![path.clone()], no_bin: vec![], back: vec![], problem: None });
+        s.numbered(1);
+        s.over(1);
 
         failed(&mut s, false);
         s.key(vk::DOWN, NONE);
@@ -311,9 +269,10 @@ mod tests {
         s.key(vk::ENTER, NONE);
         assert_eq!(s.jobs(), [job]);
 
-        s.ask_for(Job::Undo);
+        s.ask_for(Job::NewFolder(r"C:\work".into()));
+        s.notice = Some("not undone".into());
         s.offer_again(Some(Job::Undo));
-        assert!(!s.may_try_again(), "another job is still to come");
+        assert!(!s.may_try_again(), "it would be about the job that is still to come");
     }
 
     fn on(s: &State) -> &str {

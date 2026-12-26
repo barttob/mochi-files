@@ -63,8 +63,13 @@ enum Subject {
     NearRow(PathBuf, OsString),
     Footer,
     Count,
-    Pause,
-    Stop,
+    /// Of the job with this number.
+    Pause(u64),
+    Stop(u64),
+    ShowJobs,
+    /// The list of jobs, and one in it.
+    Jobs,
+    Job(u64),
     Again,
     Kind,
     Split,
@@ -243,12 +248,24 @@ impl Draft<'_> {
             self.nodes[node].rect = Some(rect);
             self.nodes[node].acts = true;
         }
-        let pause = if state.is_paused() { "Go on" } else { "Pause" };
-        for (target, subject, words) in [
-            (Target::Pause, Subject::Pause, pause),
-            (Target::Stop, Subject::Stop, "Stop copying"),
-            (Target::Again, Subject::Again, "Try again"),
-        ] {
+        let several = state.going().count() > 1;
+        let mut buttons = vec![
+            (Target::Again, Subject::Again, "Try again".to_string()),
+            (Target::ShowJobs, Subject::ShowJobs, "Show all jobs".into()),
+        ];
+        for going in state.going() {
+            let Some(number) = going.number else { continue };
+            // Of several each says which it is about.
+            let what = if several { format!(" {}", going.what) } else { String::new() };
+            let pause = if going.paused { "Go on" } else { "Pause" };
+            buttons.push((Target::Pause(number), Subject::Pause(number), format!("{pause}{what}")));
+            buttons.push((
+                Target::Stop(number),
+                Subject::Stop(number),
+                format!("Stop {}{what}", going.words.to_lowercase()),
+            ));
+        }
+        for (target, subject, words) in buttons {
             if let Some(rect) = self.hit(&target) {
                 let node = self.add(window, Role::Button, subject, words);
                 self.nodes[node].rect = Some(rect);
@@ -257,6 +274,27 @@ impl Draft<'_> {
         }
 
         // Last, since they lie over the rest.
+        if let Some(line) = state.looking() {
+            let panel = self.add(window, Role::List, Subject::Jobs, "What is going on");
+            self.nodes[panel].rect = self.hit(&Target::Jobs);
+            let count = state.going().count();
+            for (i, going) in state.going().enumerate() {
+                let Some(number) = going.number else { continue };
+                let name = format!("{} {}, {}", going.words, going.what, going.state());
+                let node = self.add(panel, Role::Item, Subject::Job(number), name);
+                self.nodes[node].rect = self.hit(&Target::Job(i));
+                self.nodes[node].acts = going.may_pause();
+                self.nodes[node].focusable = true;
+                self.nodes[node].place = Some((i + 1, count));
+                if line == Some(i) {
+                    typed = Some(node);
+                }
+            }
+            if line.is_none() {
+                self.nodes[panel].focusable = true;
+                typed = Some(panel);
+            }
+        }
         if let Some(line) = state.picking {
             let panel = self.add(window, Role::List, Subject::Picker, "Columns to show");
             self.nodes[panel].rect = self.hit(&Target::Picker);
@@ -569,9 +607,19 @@ impl Aloud {
             Subject::Crumb(path) => Target::Crumb(path.clone()),
             Subject::Column(column) => Target::Column(*column),
             Subject::Count => Target::Count,
-            Subject::Pause => Target::Pause,
+            Subject::Pause(number) => Target::Pause(*number),
+            Subject::ShowJobs => Target::ShowJobs,
+            Subject::Job(number) => {
+                let line = state.going().position(|going| going.number == Some(*number))?;
+                match act {
+                    Act::Focus if state.looking().is_some() => state.look_at(line),
+                    Act::Do => return state.press(&Target::Pause(*number), 1, Default::default()),
+                    _ => {}
+                }
+                return None;
+            }
             Subject::Again => Target::Again,
-            Subject::Stop => Target::Stop,
+            Subject::Stop(number) => Target::Stop(*number),
             Subject::Kind => Target::Kind,
             Subject::Split => Target::Split,
             Subject::ClosePane => Target::ClosePane,
@@ -584,6 +632,7 @@ impl Aloud {
             | Subject::Offers
             | Subject::Columns
             | Subject::Picker
+            | Subject::Jobs
             | Subject::Menu
             | Subject::Question
             | Subject::Taken
@@ -809,11 +858,24 @@ mod tests {
         let replace = node(&scene, "Replace").id;
         assert_eq!(aloud.act(&mut state, replace, Act::Do), None, "not without going there");
         aloud.act(&mut state, replace, Act::Focus);
-        assert!(matches!(aloud.act(&mut state, replace, Act::Do), Some(Ask::Reply(Some(_)))));
+        assert!(matches!(aloud.act(&mut state, replace, Act::Do), Some(Ask::Reply(1, Some(_)))));
         let mut copying = sample("copying");
         let (scene, _) = tell(&mut aloud, &mut copying, true);
         let pause = node(&scene, "Pause").id;
-        assert_eq!(aloud.act(&mut copying, pause, Act::Do), Some(Ask::Pause(true)));
+        assert_eq!(aloud.act(&mut copying, pause, Act::Do), Some(Ask::Pause(1, true)));
+    }
+
+    #[test]
+    fn several_jobs_are_read_with_how_far_each_is() {
+        let mut state = sample("jobs");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Copying Kyoto to Photos, 40%, 320 MB/s");
+        let waits = node(&scene, "Copying train.mp4 to Photos, Waits for its turn").id;
+        aloud.act(&mut state, waits, Act::Focus);
+        assert_eq!(state.looking(), Some(Some(1)));
+        let stop = node(&scene, "Stop copying train.mp4 to Photos").id;
+        assert_eq!(aloud.act(&mut state, stop, Act::Do), Some(Ask::Stop(2)));
     }
 
     #[test]

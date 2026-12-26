@@ -25,3 +25,4 @@ and hold here too unless one here says otherwise.
 | [0017](0017-copying.md) | Copies are made by ourselves, whole or not at all | Accepted |
 | [0018](0018-taken-names.md) | Taken names are asked about first, and what is replaced can come back | Accepted |
 | [0019](0019-refusals.md) | What Windows refuses is said with who and why, and can be tried again | Accepted |
+| [0020](0020-several-jobs.md) | Jobs go on beside each other, unless they are about the same files | Accepted |

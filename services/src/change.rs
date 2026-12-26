@@ -1,7 +1,8 @@
-//! Everything that changes files: one job after another on a thread of its own, which also keeps what it did, to undo it.
+//! Everything that changes files: each job on a thread of its own, with what it did kept on the `Board`, to undo it.
 //!
 //! The rules are in docs/decisions/0015-changing-files.md. Nothing is ever replaced without having asked.
 
+mod board;
 mod bring;
 #[cfg(test)]
 mod torn;
@@ -11,6 +12,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use files_core::entry::Entry;
@@ -18,14 +20,14 @@ use files_windows::bin::{self, Fate};
 use files_windows::change::{self, Id, Refused, exact};
 use files_windows::holders::{self, Why};
 
+use board::Step as Last;
+pub(crate) use board::{Board, Turn};
 use bring::Pair;
 pub use bring::{Answer, Clash, Replace, Reply};
 
 use crate::copy::{Step, erase};
 use crate::read;
 
-/// Steps that can be undone.
-const MOST: usize = 100;
 /// How often a free name is looked for.
 const TRIES: u32 = 10_000;
 /// How long a folder is tried again that this program itself held, by watching one below it.
@@ -103,6 +105,8 @@ pub enum Told {
         files: Vec<Brought>,
         problem: Option<String>,
     },
+    /// It was stopped before it began.
+    Stopped,
     /// Nothing was changed.
     Refused {
         job: Job,
@@ -146,6 +150,18 @@ impl Done {
             Self::Copied(all) | Self::Moved(all) => all.iter_mut().flat_map(Pair::ids).collect(),
         }
     }
+
+    /// Where the files are and were.
+    fn paths(&self) -> Vec<&Path> {
+        match self {
+            Self::Made { path, .. } => vec![path],
+            Self::Renamed { from, to, .. } => vec![from, to],
+            Self::Binned(all) => all.iter().map(|kept| kept.path.as_path()).collect(),
+            Self::Copied(all) | Self::Moved(all) => {
+                all.iter().flat_map(|pair| [pair.from.as_path(), &pair.to]).collect()
+            }
+        }
+    }
 }
 
 /// Gives a file another path on the same drive, as `change::rename`.
@@ -161,9 +177,12 @@ pub(crate) struct Changer<'a> {
     stopped: &'a dyn Fn() -> bool,
     /// Asks the user, and waits for the answer: None when none of it is to be done after all.
     ask: &'a dyn Fn(Clash) -> Option<Reply>,
-    /// The last is the last one done, or undone.
-    undo: Vec<Done>,
-    redo: Vec<Done>,
+    /// Hears that there is so much to copy, between these files and folders, and waits until it is its turn.
+    large: &'a dyn Fn(u64, &[&Path]) -> Turn,
+    board: Arc<Board>,
+    /// The number of the job, and of the one that it undoes or does again.
+    at: u64,
+    of: u64,
     /// What of the last job may go well when it is tried again.
     again: Option<Job>,
 }
@@ -227,14 +246,28 @@ fn whose(path: &Path) -> String {
 }
 
 impl<'a> Changer<'a> {
+    /// For the job after the one with the number `before`.
+    #[expect(clippy::too_many_arguments, reason = "each is one thing that tests do in another way")]
     pub(crate) fn new(
         bin: fn(&[PathBuf]) -> Vec<Fate>,
         rename: Rename,
         step: &'a dyn Fn(Step),
         stopped: &'a dyn Fn() -> bool,
         ask: &'a dyn Fn(Clash) -> Option<Reply>,
+        large: &'a dyn Fn(u64, &[&Path]) -> Turn,
+        board: Arc<Board>,
+        before: u64,
     ) -> Self {
-        Self { bin, rename, step, stopped, ask, undo: Vec::new(), redo: Vec::new(), again: None }
+        Self { bin, rename, step, stopped, ask, large, board, at: before, of: 0, again: None }
+    }
+
+    /// `done` can be undone from now on.
+    fn put_undo(&self, at: u64, done: Done) {
+        self.board.history(|history| history.put_undo(at, done));
+    }
+
+    fn put_redo(&self, at: u64, done: Done) {
+        self.board.history(|history| history.put_redo(at, done));
     }
 
     /// What of the last job did not go, but may when it is tried again.
@@ -244,6 +277,7 @@ impl<'a> Changer<'a> {
 
     /// Does `job`. `let_go` has the window stop watching what is below a folder, and says whether it did.
     pub(crate) fn run(&mut self, job: Job, let_go: &dyn Fn(&Path) -> bool) -> Told {
+        self.at += 1;
         self.again = None;
         let done = match &job {
             Job::NewFolder(folder) => self.new_one(folder, true),
@@ -259,7 +293,7 @@ impl<'a> Changer<'a> {
             }
             Job::Delete { paths, for_good: true } => {
                 // What was undone before may have been about these.
-                self.redo.clear();
+                self.board.history(|history| history.clear_redo(self.at));
                 let told = erase_all(paths);
                 self.again = still(paths, &told, true);
                 Ok(told)
@@ -281,11 +315,11 @@ impl<'a> Changer<'a> {
     /// The file that was `old` is `new`: made again, or numbered anew by its drive. All steps that are about it are now
     /// about that.
     fn became(&mut self, old: Id, new: Id) {
-        for id in self.undo.iter_mut().chain(&mut self.redo).flat_map(Done::ids) {
-            if *id == old {
+        self.board.history(|history| {
+            for id in history.all().flat_map(Done::ids).filter(|id| **id == old) {
                 *id = new;
             }
-        }
+        });
     }
 
     /// Puts files into the bin, and says what became of each. Folders that this program watches something in are let go of.
@@ -368,11 +402,11 @@ impl<'a> Changer<'a> {
             }
         }
         if !left.is_empty() {
-            self.undo.push(Done::Binned(left));
+            self.put_undo(self.of, Done::Binned(left));
             self.again = Some(Job::Undo);
         }
         if !done.is_empty() {
-            self.redo.push(Done::Binned(done));
+            self.put_redo(self.at, Done::Binned(done));
         }
         Ok(Told::Restored { back, problem: several(count, &problems, "brought back whole") })
     }
@@ -398,11 +432,10 @@ impl<'a> Changer<'a> {
     }
 
     fn did(&mut self, done: Done) {
-        self.redo.clear();
-        if self.undo.len() == MOST {
-            self.undo.remove(0);
-        }
-        self.undo.push(done);
+        self.board.history(|history| {
+            history.clear_redo(self.at);
+            history.put_undo(self.at, done);
+        });
     }
 
     fn new_one(&mut self, folder: &Path, is_folder: bool) -> Result<Told, Problem> {
@@ -459,7 +492,8 @@ impl<'a> Changer<'a> {
 
     fn undo(&mut self, let_go: &dyn Fn(&Path) -> bool) -> Result<Told, Problem> {
         let nothing = || Problem::new("There is nothing to undo", false);
-        let done = self.undo.pop().ok_or_else(nothing)?;
+        let Last { at, done } = self.board.pop_undo(self.at).ok_or_else(nothing)?;
+        self.of = at;
         let (before, undone) = match &done {
             Done::Binned(all) => return self.bring_back(all.clone()),
             Done::Copied(all) => return Ok(self.uncopy(all.clone(), let_go)),
@@ -480,13 +514,13 @@ impl<'a> Changer<'a> {
         match undone {
             Ok((told, id, done)) => {
                 self.became(before, id);
-                self.redo.push(done);
+                self.put_redo(self.at, done);
                 Ok(told)
             }
             Err(problem) => {
                 // What can never be undone must not stand in the way of what was done before it.
                 if problem.passing {
-                    self.undo.push(done);
+                    self.put_undo(at, done);
                     self.again = Some(Job::Undo);
                 }
                 Err(problem.after("Not undone: "))
@@ -496,7 +530,8 @@ impl<'a> Changer<'a> {
 
     fn redo(&mut self, let_go: &dyn Fn(&Path) -> bool) -> Result<Told, Problem> {
         let nothing = || Problem::new("There is nothing to do again", false);
-        let done = self.redo.pop().ok_or_else(nothing)?;
+        let Last { at, done } = self.board.pop_redo(self.at).ok_or_else(nothing)?;
+        self.of = at;
         let (before, again) = match &done {
             Done::Binned(all) => {
                 let files = all.iter().map(|kept| (kept.path.clone(), Some(kept.id))).collect();
@@ -504,7 +539,9 @@ impl<'a> Changer<'a> {
                 // Not those that are others by now.
                 let same = all.iter().filter(|kept| change::id(&kept.path).ok() == Some(kept.id));
                 self.again = still(&same.map(|kept| kept.path.clone()).collect::<Vec<_>>(), &told, false);
-                self.undo.extend(done);
+                if let Some(done) = done {
+                    self.put_undo(self.at, done);
+                }
                 return Ok(told);
             }
             Done::Copied(all) => return Ok(self.copy_again(all.clone(), let_go)),
@@ -529,12 +566,12 @@ impl<'a> Changer<'a> {
         match again {
             Ok((told, id, done)) => {
                 self.became(before, id);
-                self.undo.push(done);
+                self.put_undo(self.at, done);
                 Ok(told)
             }
             Err(problem) => {
                 if problem.passing {
-                    self.redo.push(done);
+                    self.put_redo(at, done);
                     self.again = Some(Job::Redo);
                 }
                 Err(problem.after("Not done again: "))
@@ -720,7 +757,8 @@ pub(crate) mod tests {
     /// With the bin of this process, since a test is no helper. Skips where a name is taken.
     pub(super) fn changer() -> Changer<'static> {
         let bin = |paths: &[PathBuf]| bin::Bin::start().take(paths);
-        Changer::new(bin, change::rename, &|_| {}, &|| false, &|_| Some(Reply { answer: Answer::Skip, all: false }))
+        let ask = &|_| Some(Reply { answer: Answer::Skip, all: false });
+        Changer::new(bin, change::rename, &|_| {}, &|| false, ask, &|_, _| Turn::Now, Arc::default(), 0)
     }
 
     /// The same where every folder is on a drive of its own.

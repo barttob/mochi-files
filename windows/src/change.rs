@@ -96,6 +96,11 @@ pub fn id(path: &Path) -> io::Result<Id> {
     look(&open(path, all())?).map(|(id, _)| id)
 }
 
+/// The number of the drive that `path` is on.
+pub fn drive(path: &Path) -> io::Result<u32> {
+    look(&crate::access::open(path, FILE_READ_ATTRIBUTES.0)?).map(|(id, _)| id.volume)
+}
+
 /// Gives the file, folder or link at `from` the path `to` on the same drive, when it is the one `expected`. Fails with
 /// `AlreadyExists` when there is one with that name; other letters of the same name, large or small, are none.
 pub fn rename(from: &Path, to: &Path, expected: Option<Id>) -> Result<Id, Refused> {

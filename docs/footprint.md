@@ -27,3 +27,4 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-25 | copying, moving, the clipboard | `C:\Windows` | 16.7 MB | 0.000 % | 1.80 MB | 193 ms; median of 20: 167 ms, from 166 to 197 ms |
 | 2026-12-25 | taken names, pausing and stopping | `C:\Windows` | 16.1 MB | 0.000 % | 1.84 MB | 184 ms; median of 20: 167 ms, from 162 to 205 ms |
 | 2026-12-26 | who has a file open, trying again | `C:\Windows` | 17.0 MB | 0.003 % | 1.85 MB | 183 ms; median of 20: 166 ms, from 161 to 189 ms |
+| 2026-12-26 | several jobs at once | `C:\Windows` | 16.8 MB | 0.003 % | 1.87 MB | 189 ms; median of 40: 178 ms, from 171 to 188 ms; the program before it, in turn with this one: 178 ms too |

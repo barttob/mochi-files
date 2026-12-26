@@ -28,7 +28,7 @@ impl Question {
 }
 
 /// The name of the one, or how many there are.
-fn what(paths: &[PathBuf]) -> String {
+pub(super) fn what(paths: &[PathBuf]) -> String {
     match paths {
         [one] => one.file_name().unwrap_or(one.as_os_str()).to_string_lossy().into_owned(),
         all => format!("{} items", all.len()),

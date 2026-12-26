@@ -1,14 +1,17 @@
-//! The question what to do where a name is taken, and pausing and stopping a job.
+//! The question what to do where a name is taken.
 //!
-//! The job waits for the answer, so the question stays until it has one, whichever tab is shown.
+//! The job waits for the answer, so the question stays until it has one, whichever tab is shown. Questions of other jobs
+//! come after it.
 
-use files_services::{Answer, Clash, Replace, Reply, Step};
+use files_services::{Answer, Clash, Replace, Reply};
 
 use super::{Ask, State, vk};
 
 /// What to do with a file whose name is taken.
 #[derive(Clone, Debug)]
 pub struct Taken {
+    /// The number of the job that asks.
+    job: u64,
     pub clash: Clash,
     /// The same for the others.
     pub all: bool,
@@ -60,12 +63,34 @@ impl Taken {
 }
 
 impl State {
-    /// A job wants to know what to do where a name is taken.
-    pub fn clash(&mut self, clash: Clash) {
+    /// This job wants to know what to do where a name is taken.
+    pub fn clash(&mut self, job: u64, clash: Clash) {
         self.end_naming();
         self.let_go();
-        (self.typing, self.picking, self.menu) = (None, None, None);
-        self.tabs.taken = Some(Taken { clash, all: false, line: 0 });
+        (self.typing, self.picking, self.menu, self.tabs.looking) = (None, None, None, None);
+        self.tabs.clashes.push((job, clash));
+        self.next_question();
+    }
+
+    fn next_question(&mut self) {
+        if self.tabs.taken.is_none() && !self.tabs.clashes.is_empty() {
+            let (job, clash) = self.tabs.clashes.remove(0);
+            self.tabs.taken = Some(Taken { job, clash, all: false, line: 0 });
+        }
+    }
+
+    /// This job is over, and asks nothing any more.
+    pub(super) fn no_more_questions(&mut self, job: u64) {
+        self.tabs.clashes.retain(|(of, _)| *of != job);
+        self.tabs.taken.take_if(|taken| taken.job == job);
+        self.next_question();
+    }
+
+    /// Answers the question shown, after which the next one is.
+    fn reply(&mut self, reply: Option<Reply>) -> Option<Ask> {
+        let job = self.tabs.taken.take()?.job;
+        self.next_question();
+        Some(Ask::Reply(job, reply))
     }
 
     /// The line `line` of the question was pressed.
@@ -74,8 +99,7 @@ impl State {
         match taken.answers().get(line) {
             Some(&(answer, _)) => {
                 let all = taken.all;
-                self.tabs.taken = None;
-                Some(Ask::Reply(Some(Reply { answer, all })))
+                self.reply(Some(Reply { answer, all }))
             }
             None => {
                 taken.all = !taken.all;
@@ -91,8 +115,7 @@ impl State {
         let count = taken.lines();
         match key {
             vk::ESCAPE => {
-                self.tabs.taken = None;
-                return Some(Some(Ask::Reply(None)));
+                return Some(self.reply(None));
             }
             vk::ENTER => {
                 let line = taken.line;
@@ -104,31 +127,6 @@ impl State {
         }
         Some(None)
     }
-
-    /// So much of the copy going on is done.
-    pub fn gone_on(&mut self, step: Step) {
-        self.tabs.step = Some(step);
-    }
-
-    /// How many hundredths of a copy are done, once it takes long enough to be said. Only then it can be paused and
-    /// stopped: all else is over before anybody could.
-    pub fn going_on(&self) -> Option<u32> {
-        self.tabs.step.filter(|_| self.tabs.late).map(|step| step.hundredths)
-    }
-
-    pub fn is_paused(&self) -> bool {
-        self.tabs.paused
-    }
-
-    pub(super) fn pause(&mut self) -> Option<Ask> {
-        self.going_on()?;
-        self.tabs.paused = !self.tabs.paused;
-        Some(Ask::Pause(self.tabs.paused))
-    }
-
-    pub(super) fn stop(&mut self) -> Option<Ask> {
-        self.going_on().map(|_| Ask::Stop)
-    }
 }
 
 #[cfg(test)]
@@ -136,7 +134,6 @@ mod tests {
     use super::*;
     use crate::logic::Target;
     use files_core::entry::Entry;
-    use files_services::{Files, Told};
     use mochi_ui::edit::Modifiers;
     use std::time::Instant;
 
@@ -156,21 +153,34 @@ mod tests {
     }
 
     fn reply(answer: Answer, all: bool) -> Option<Ask> {
-        Some(Ask::Reply(Some(Reply { answer, all })))
+        Some(Ask::Reply(1, Some(Reply { answer, all })))
+    }
+
+    #[test]
+    fn questions_of_several_jobs_come_one_after_another() {
+        let mut s = state();
+        s.clash(1, clash(0, Replace::ToBin));
+        s.clash(2, clash(4, Replace::ToBin));
+        s.clash(3, clash(0, Replace::Never));
+        assert_eq!(s.key(vk::ENTER, NONE), reply(Answer::KeepBoth, false));
+        assert_eq!(s.tabs.taken.as_ref().unwrap().clash.others, 4);
+        s.over(3);
+        assert_eq!(s.key(vk::ESCAPE, NONE), Some(Ask::Reply(2, None)));
+        assert!(s.tabs.taken.is_none(), "the third is over");
     }
 
     #[test]
     fn enter_alone_keeps_both_and_escape_calls_it_off() {
         let mut s = state();
-        s.clash(clash(0, Replace::ToBin));
+        s.clash(1, clash(0, Replace::ToBin));
         assert_eq!(s.key(vk::ENTER, NONE), reply(Answer::KeepBoth, false));
         assert!(s.tabs.taken.is_none());
-        s.clash(clash(0, Replace::ToBin));
-        assert_eq!(s.key(vk::ESCAPE, NONE), Some(Ask::Reply(None)));
-        s.clash(clash(0, Replace::ToBin));
+        s.clash(1, clash(0, Replace::ToBin));
+        assert_eq!(s.key(vk::ESCAPE, NONE), Some(Ask::Reply(1, None)));
+        s.clash(1, clash(0, Replace::ToBin));
         s.key(vk::RIGHT, NONE);
         assert_eq!(s.type_char(' ', Instant::now()), reply(Answer::Replace, false));
-        s.clash(clash(0, Replace::Never));
+        s.clash(1, clash(0, Replace::Never));
         s.key(vk::RIGHT, NONE);
         assert_eq!(s.key(vk::ENTER, NONE), reply(Answer::Skip, false), "there is no replacing");
     }
@@ -178,14 +188,14 @@ mod tests {
     #[test]
     fn one_answer_can_be_for_all_others() {
         let mut s = state();
-        s.clash(clash(4, Replace::ToBin));
+        s.clash(1, clash(4, Replace::ToBin));
         assert_eq!(s.tabs.taken.as_ref().unwrap().others().unwrap(), "The same for the 4 others");
         s.key(vk::LEFT, NONE);
         assert_eq!(s.key(vk::ENTER, NONE), None, "that only marks it");
         s.key(vk::TAB, NONE);
         s.key(vk::RIGHT, NONE);
         assert_eq!(s.key(vk::ENTER, NONE), reply(Answer::Replace, true));
-        s.clash(clash(4, Replace::ToBin));
+        s.clash(1, clash(4, Replace::ToBin));
         s.press(&Target::Settle(3), 1, NONE);
         assert_eq!(s.press(&Target::Settle(2), 1, NONE), reply(Answer::Skip, true));
     }
@@ -195,7 +205,7 @@ mod tests {
         let mut s = state();
         s.press(&Target::Row(0), 1, NONE);
         s.key(vk::F2, NONE);
-        s.clash(clash(0, Replace::ToBin));
+        s.clash(1, clash(0, Replace::ToBin));
         assert!(s.field().is_none());
         for key in [vk::DELETE, vk::T, vk::V, vk::W] {
             assert_eq!(s.key(key, CTRL), None);
@@ -205,26 +215,7 @@ mod tests {
             assert_eq!(s.press(&target, 1, NONE), None);
         }
         assert!(s.tabs.taken.is_some() && s.jobs().is_empty() && s.tabs.count() == 1);
-        s.told(Told::Brought { files: vec![], problem: None });
+        s.over(1);
         assert!(s.tabs.taken.is_none(), "the job is over");
-    }
-
-    #[test]
-    fn a_long_copy_can_be_paused_and_stopped() {
-        let mut s = state();
-        let files = Files { paths: vec![r"C:\x".into()], cut: false, sequence: 1 };
-        s.pasted(r"C:\work".into(), Some(files.clone()));
-        s.pasted(r"C:\work".into(), Some(files));
-        s.say_doing();
-        assert_eq!((s.key(vk::P, CTRL), s.key(vk::PERIOD, CTRL)), (None, None), "nothing is being copied yet");
-        s.gone_on(Step { hundredths: 40, speed: 5 << 20 });
-        assert_eq!(s.doing().as_deref(), Some("Copying… 40%, 5.0 MB/s, then 1 more"));
-        assert_eq!(s.key(vk::P, CTRL), Some(Ask::Pause(true)));
-        assert_eq!(s.doing().as_deref(), Some("Paused at 40%, then 1 more"));
-        assert_eq!(s.press(&Target::Pause, 1, NONE), Some(Ask::Pause(false)));
-        assert_eq!(s.press(&Target::Stop, 1, NONE), Some(Ask::Stop));
-        s.key(vk::P, CTRL);
-        s.told(Told::Brought { files: vec![], problem: None });
-        assert_eq!((s.is_paused(), s.doing().as_deref()), (false, Some("Copying…")), "the next one goes on");
     }
 }

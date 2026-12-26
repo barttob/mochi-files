@@ -94,9 +94,10 @@ reports and the privacy page are there.
 - [x] Copy, cut, paste, both ways with Explorer
     - [ ] Tried with a window of Explorer, by hand
 - [x] Copying and moving with an engine of its own, on a thread of its own
-    - [ ] Tried on another drive, a stick, a server and OneDrive
+    - [ ] Moving tried to another drive (copying was), both on a stick, a server and OneDrive
 - [x] Jobs: progress, speed, pause, stop
-- [ ] Several jobs at once, large ones on the same drive one after another
+- [x] Several jobs at once, large ones on the same drive one after another
+    - [ ] Tried with a spinning disk, and with a server that hangs
 - [x] Clashes: keep both, replace, skip, for this one or all, with sizes and dates side by side
     - [ ] Merging folders, if it is missed
 - [x] Undo and redo of all of these

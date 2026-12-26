@@ -4,6 +4,7 @@
 mod change;
 mod clash;
 mod clip;
+mod going;
 mod heads;
 mod near;
 mod panes;
@@ -29,6 +30,7 @@ use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
 pub use clash::Taken;
+pub use going::Going;
 pub use places::{Carry, Menu};
 pub use question::Question;
 pub use tabs::{Shown, Tabs};
@@ -70,6 +72,7 @@ mod vk {
     pub const F: u16 = 0x46;
     pub const H: u16 = 0x48;
     pub const I: u16 = 0x49;
+    pub const J: u16 = 0x4A;
     pub const L: u16 = 0x4C;
     pub const N: u16 = 0x4E;
     pub const P: u16 = 0x50;
@@ -119,9 +122,13 @@ pub enum Target {
     /// The question about a name that is taken, and a line of it by its index. The first is all of the window meanwhile.
     Taken,
     Settle(usize),
-    /// Have the copy going on wait or go on, or end it.
-    Pause,
-    Stop,
+    /// Have the job with this number wait or go on, or end it.
+    Pause(u64),
+    Stop(u64),
+    /// Shows the list of jobs; that list; and one in it by its index.
+    ShowJobs,
+    Jobs,
+    Job(usize),
     /// Try again what went wrong.
     Again,
     /// By its index in `State::places`.
@@ -271,12 +278,12 @@ pub enum Ask {
     Clip { paths: Vec<PathBuf>, cut: bool },
     /// Paste what is on the clipboard into this folder.
     Paste(PathBuf),
-    /// What to do about the name that is taken; None when none of the job is to be done.
-    Reply(Option<Reply>),
-    /// Have the copy going on wait, or go on.
-    Pause(bool),
-    /// End the copy going on.
-    Stop,
+    /// What the job with this number is to do about the name that is taken; None when none of it is to be done.
+    Reply(u64, Option<Reply>),
+    /// Have this job wait, or go on.
+    Pause(u64, bool),
+    /// End this job.
+    Stop(u64),
     /// Open another window on `State::here`.
     Window,
     /// Close the window.
@@ -1192,8 +1199,17 @@ impl State {
         }
         self.notice = None;
         match target {
-            Target::Pause => return self.pause(),
-            Target::Stop => return self.stop(),
+            Target::Pause(number) => return self.pause(*number),
+            Target::Stop(number) => return self.stop(*number),
+            Target::ShowJobs => {
+                self.list_jobs();
+                return None;
+            }
+            Target::Jobs => return None,
+            Target::Job(line) => {
+                self.look_at(*line);
+                return None;
+            }
             Target::Question => return None,
             Target::Answer(line) => {
                 self.answer(*line);
@@ -1224,8 +1240,7 @@ impl State {
         if matches!(target, Target::Picker | Target::Menu) {
             return None;
         }
-        self.picking = None;
-        self.menu = None;
+        (self.picking, self.menu, self.tabs.looking) = (None, None, None);
         if let Target::Offer(index) = target {
             let text = self.typing.as_ref()?.with(*index);
             return self.seek(text);
@@ -1241,7 +1256,8 @@ impl State {
             Target::Offer(_) | Target::There(_) | Target::Near(..) => None,
             Target::Picker | Target::Pick(_) | Target::Menu | Target::Line(_) => None,
             Target::Question | Target::Answer(_) | Target::Taken | Target::Settle(_) => None,
-            Target::Pause | Target::Stop | Target::Again => None,
+            Target::Pause(_) | Target::Stop(_) | Target::Again => None,
+            Target::ShowJobs | Target::Jobs | Target::Job(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
             Target::Row(index) => {
@@ -1298,6 +1314,9 @@ impl State {
         self.notice = None;
         if self.question_key(key) {
             return None;
+        }
+        if let Some(ask) = self.looking_key(key, held) {
+            return ask;
         }
         if let (true, ask) = self.tabs_key(key, held) {
             return ask;
@@ -1361,8 +1380,12 @@ impl State {
                 return self.clip(key == vk::X);
             }
             (vk::V, _) if held.ctrl && !held.shift => return Some(Ask::Paste(self.here().to_path_buf())),
-            (vk::P, _) if held.ctrl && !held.shift => return self.pause(),
-            (vk::PERIOD, _) if held.ctrl => return self.stop(),
+            (vk::P, _) if held.ctrl && !held.shift => return self.with_only(Self::pause),
+            (vk::PERIOD, _) if held.ctrl => return self.with_only(Self::stop),
+            (vk::J, _) if held.ctrl => {
+                self.list_jobs();
+                return None;
+            }
             (vk::D, _) if held.ctrl && held.shift => {
                 self.add_chosen();
                 return None;
@@ -1435,6 +1458,9 @@ impl State {
                 self.answer(question.line);
             }
             return None;
+        }
+        if self.tabs.looking.is_some() {
+            return if ch == ' ' { self.looking_key(vk::ENTER, Modifiers::default()).flatten() } else { None };
         }
         if let Some(name) = self.name_field() {
             name.type_char(ch);

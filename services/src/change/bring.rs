@@ -14,7 +14,7 @@ use files_windows::change::{self, Id, Refused, exact};
 
 use super::{
     Brought, Changer, Done, ERROR_ACCESS_DENIED, ERROR_FILE_TOO_LARGE, ERROR_NOT_SAME_DEVICE, ERROR_PRIVILEGE_NOT_HELD,
-    ERROR_REQUEST_ABORTED, Job, Kept, Problem, Told, entry, from_bin_problem, problem, several, shown, whose,
+    ERROR_REQUEST_ABORTED, Job, Kept, Problem, Told, Turn, entry, from_bin_problem, problem, several, shown, whose,
 };
 use crate::copy::{self, Meter, Plan, Trouble, erase};
 
@@ -239,6 +239,7 @@ impl Changer<'_> {
                 Err(trouble) => out.problems.push((i, copy_problem(&one.from, &one.to, trouble))),
             }
         }
+        self.wait_for_turn(&mut plans, &mut out);
         let mut meter = Meter::new(plans.iter().map(|(.., plan)| plan.cost()).sum(), self.step, self.stopped);
         for (i, one, id, plan) in plans {
             if out.off {
@@ -276,6 +277,30 @@ impl Changer<'_> {
             out.passed(i, Pair { from, to, id: new, replaced }, gone);
         }
         out
+    }
+
+    /// Lets others go first when there is much to copy and they are at it. What they left is looked at again then.
+    fn wait_for_turn(&self, plans: &mut Vec<(usize, Wanted, Option<Id>, Plan)>, out: &mut Passed) {
+        let Some((_, first, ..)) = plans.first() else { return };
+        let into = real(first.to.parent());
+        let between: Vec<&Path> = plans.iter().map(|(_, one, ..)| one.from.as_path()).chain(into.as_deref()).collect();
+        let turn = (self.large)(plans.iter().map(|(.., plan)| plan.cost()).sum(), &between);
+        if turn == Turn::Now {
+            return;
+        }
+        for (i, one, _, _) in std::mem::take(plans) {
+            let id = change::id(&one.from).ok();
+            if turn == Turn::Stopped {
+                out.problems.push((i, stopped(&one.from)));
+            } else if one.expected.is_some() && id != one.expected {
+                out.problems.push((i, problem(&one.from, None, Refused::Another)));
+            } else {
+                match Plan::new(&one.from, self.stopped) {
+                    Ok(plan) => plans.push((i, one, id, plan)),
+                    Err(trouble) => out.problems.push((i, copy_problem(&one.from, &one.to, trouble))),
+                }
+            }
+        }
     }
 
     /// Moves a file on its drive.
@@ -485,15 +510,17 @@ impl Changer<'_> {
         let mut files = passed.files;
         files.extend(returned.into_iter().map(|(to, entry)| Brought { from: None, to, entry }));
         problem = problem.or(words.into_iter().next());
-        let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         if !left.is_empty() {
-            from.push(Done::Moved(left));
+            let left = Done::Moved(left);
+            if back { self.put_undo(self.of, left) } else { self.put_redo(self.of, left) }
         }
         if !moved.is_empty() {
-            to.push(Done::Moved(moved));
+            let moved = Done::Moved(moved);
+            if back { self.put_redo(self.at, moved) } else { self.put_undo(self.at, moved) }
         }
         if !passed.copied.is_empty() {
-            self.undo.push(Done::Copied(passed.copied.into_iter().map(|(_, pair)| pair).collect()));
+            let copied = passed.copied.into_iter().map(|(_, pair)| pair).collect();
+            self.put_undo(self.at, Done::Copied(copied));
         }
         Told::Brought { files, problem }
     }
@@ -512,11 +539,11 @@ impl Changer<'_> {
             }
             *problem = problem.take().or(words.into_iter().next());
             if !left.is_empty() {
-                self.undo.push(Done::Copied(left));
+                self.put_undo(self.of, Done::Copied(left));
                 self.again = Some(Job::Undo);
             }
             if !away.is_empty() {
-                self.redo.push(Done::Copied(away));
+                self.put_redo(self.at, Done::Copied(away));
             }
         }
         told
@@ -536,10 +563,11 @@ impl Changer<'_> {
         let left = passed.left(&all);
         self.again = passed.may_go().then_some(Job::Redo);
         if !left.is_empty() {
-            self.redo.push(Done::Copied(left));
+            self.put_redo(self.of, Done::Copied(left));
         }
         if !passed.copied.is_empty() {
-            self.undo.push(Done::Copied(passed.copied.into_iter().map(|(_, pair)| pair).collect()));
+            let copied = passed.copied.into_iter().map(|(_, pair)| pair).collect();
+            self.put_undo(self.at, Done::Copied(copied));
         }
         Told::Brought { files: passed.files, problem }
     }
@@ -698,7 +726,7 @@ mod tests {
                     asked.borrow_mut().push((clash.here.name.clone(), clash.others, clash.replace));
                     reply(Answer::Replace, true)
                 };
-                let mut all_of = Changer { ask: &ask, undo: Vec::new(), redo: Vec::new(), again: None, ..base };
+                let mut all_of = Changer { ask: &ask, board: Default::default(), again: None, ..base };
                 let (files, problem) = brought(all_of.run(job(&folder, moves), &never));
                 assert_eq!((files.len(), problem), (3, None), "{kind} {moves}");
                 assert_eq!(asked.borrow()[..], [("a".into(), 2, Replace::ToBin)], "once for all");
@@ -757,13 +785,35 @@ mod tests {
                     _ => reply(Answer::Replace, true),
                 };
                 let bin = |paths: &[PathBuf]| paths.iter().map(|_| Fate::NoBin).collect();
-                let mut changer = Changer { ask: &ask, bin, undo: Vec::new(), redo: Vec::new(), again: None, ..base };
+                let mut changer = Changer { ask: &ask, bin, board: Default::default(), again: None, ..base };
                 let (_, problem) = brought(changer.run(job(&folder, true), &never));
                 assert_eq!(all(&folder, "to"), there, "{kind} {answer:?}");
                 let stays = matches!(answer, None | Some(Answer::Skip));
                 assert_eq!(all(&folder, "from"), if stays { NEW } else { "" }, "{kind} {answer:?}");
                 assert_eq!(problem.is_some(), answer.is_none(), "{problem:?}");
             }
+        }
+    }
+
+    #[test]
+    fn what_changes_while_a_copy_waits_for_its_turn_comes_along() {
+        let folder = two("turn");
+        fs::create_dir(folder.at("empty")).unwrap();
+        for (turn, there) in [(Turn::Later, r"a=new b=new dir\late=late dir\new=new"), (Turn::Stopped, "")] {
+            let asked = RefCell::new(0);
+            let large = |cost: u64, between: &[&Path]| {
+                assert!(cost > 0 && between.len() == 4, "{between:?}");
+                *asked.borrow_mut() += 1;
+                fs::write(folder.at("from").join("dir").join("late"), "late").unwrap();
+                turn
+            };
+            let paths = ["a", "b", "dir"].map(|name| folder.at("from").join(name)).into();
+            let mut changer = Changer { large: &large, ..changer() };
+            let (files, problem) = brought(changer.run(Job::Copy { paths, into: folder.at("empty") }, &never));
+            assert_eq!((all(&folder, "empty").as_str(), *asked.borrow()), (there, 1));
+            assert_eq!(files.is_empty(), problem.is_some());
+            assert_eq!(changer.again(), None, "nobody wants again what was stopped");
+            changer.run(Job::Undo, &never);
         }
     }
 

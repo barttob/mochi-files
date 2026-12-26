@@ -29,7 +29,7 @@ This rule goes before every other one, speed included.
 - A move across drives is a copy, a check, then a delete, in that order. A cancelled or failed one leaves the original
   whole and says what is where.
 - Everything that changes files can be undone, or says beforehand that it cannot.
-- Changes go through `services/src/change.rs`, one after another, and `files_windows::change`. Never `std::fs::rename`: it replaces
+- Changes go through `services/src/change.rs`, whose `Board` orders them, and `files_windows::change`. Never `std::fs::rename`: it replaces
   what is there ([0015](docs/decisions/0015-changing-files.md)).
 - Code that changes files is tested in a folder of its own under `%TEMP%`, with the hard names in `docs/files.md`. Never try it on
   the user's real folders.

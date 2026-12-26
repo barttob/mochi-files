@@ -69,6 +69,10 @@ const NAME_GAP: f32 = 12.0;
 /// How wide the panel is in which columns are chosen, and how high its last line, which says what keys do.
 const PICKER: f32 = 270.0;
 const PICKER_HINT: f32 = 26.0;
+/// The list of jobs, one in it, and a button of that.
+const JOBS: f32 = 420.0;
+const JOB: f32 = 52.0;
+const JOB_BUTTON: f32 = 30.0;
 /// How wide the menu of a favourite is, and at most what follows the pointer when it carries a folder.
 const MENU: f32 = 240.0;
 const CARRIED: f32 = 220.0;
@@ -477,6 +481,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
     let pane = draw.pane(state, list);
     draw.look.over = draw.apart(|draw| {
         draw.offers(state, pane.path);
+        draw.jobs(state, pane.footer);
         draw.picker(state, pane.columns);
         draw.menu(state);
         draw.carried(state);
@@ -1059,6 +1064,54 @@ impl Draw<'_> {
         self.look.ops.push(DrawOp::Stroke { rect: rect.inset(0.5), radius, colour: p.border, width: 1.0 });
     }
 
+    /// The jobs that are going on, over the right end of the footer. In a low window those around the one with the keyboard.
+    fn jobs(&mut self, state: &State, footer: RectF) {
+        let Some(line) = state.looking() else { return };
+        let p = self.theme.palette;
+        let room = footer.y - 4.0 - CAPTION_HEIGHT - PICKER_HINT - 2.0 * PANEL_EDGE;
+        let fits = ((room / JOB) as usize).max(1).min(state.going().count());
+        let from = line.map_or(0, |line| (line + 1).saturating_sub(fits));
+        let wide = JOBS.min(footer.w - 2.0 * PANEL_EDGE);
+        let height = fits as f32 * JOB + PICKER_HINT + 2.0 * PANEL_EDGE;
+        let panel = RectF::new(footer.right() - PANEL_EDGE - wide, footer.y - 4.0 - height, wide, height);
+        self.panel(panel);
+        self.look.hits.push((panel, Target::Jobs));
+        let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, JOB);
+        for (i, going) in state.going().enumerate().skip(from).take(fits) {
+            let target = Target::Job(i);
+            let pointed = self.hovers(&target);
+            self.back(rect, false, line == Some(i), pointed);
+            self.look.hits.push((rect, target));
+            let mut right = rect.right() - 6.0;
+            let pause = if going.paused { glyph::PLAY } else { glyph::PAUSE };
+            let buttons = [(going.may_stop(), glyph::CLOSE, false), (going.may_pause(), pause, true)];
+            for (_, sign, pauses) in buttons.into_iter().filter(|(may, ..)| *may) {
+                let Some(number) = going.number else { continue };
+                right -= JOB_BUTTON;
+                let button = RectF::new(right, rect.y + (rect.h - JOB_BUTTON) / 2.0, JOB_BUTTON, JOB_BUTTON);
+                let target = if pauses { Target::Pause(number) } else { Target::Stop(number) };
+                let pointed = self.hovers(&target);
+                self.back(button, false, false, pointed);
+                self.icon(button, sign, 12.0, if pointed { p.text } else { p.text_muted });
+                self.look.hits.push((button, target));
+            }
+            let words = RectF::new(rect.x + INSET, rect.y + 5.0, right - rect.x - 2.0 * INSET, 20.0);
+            self.text(words, format!("{} {}", going.words, going.what), TextSize::Body, p.text);
+            let state = RectF { y: rect.y + 24.0, h: 16.0, ..words };
+            self.text(state, going.state(), TextSize::Caption, p.text_muted);
+            if let Some(step) = going.step {
+                let line = RectF { y: rect.y + 43.0, h: 2.0, ..words };
+                self.fill(line, 1.0, p.border);
+                let done = RectF { w: line.w * step.hundredths as f32 / 100.0, ..line };
+                self.fill(done, 1.0, if going.paused { p.text_muted } else { p.accent });
+            }
+            rect.y += JOB;
+        }
+        let hint = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, PICKER_HINT);
+        let words = if fits == 0 { "Nothing is going on" } else { "Enter: pause, go on   ·   Delete: stop" };
+        self.text(hint, words, TextSize::Caption, p.text_muted);
+    }
+
     /// The columns to choose from, at the right under the headings, or as far up as a low window needs.
     fn picker(&mut self, state: &State, heads: RectF) {
         let Some(line) = state.picking else { return };
@@ -1276,12 +1329,25 @@ impl Draw<'_> {
             None => (state.doing().unwrap_or_else(|| summary(state)), p.text_muted),
         };
         let mut room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
-        if let Some(done) = state.going_on() {
+        let front = state.in_front();
+        if let Some(step) = front.and_then(|(first, _)| first.step) {
             let line = RectF::new(room.x, rect.y, room.w, 2.0);
             self.fill(line, 1.0, p.border);
-            self.fill(RectF { w: line.w * done as f32 / 100.0, ..line }, 1.0, p.accent);
-            self.link(&mut room, "Stop", "Ctrl+.", Target::Stop, FOOT);
-            self.link(&mut room, if state.is_paused() { "Go on" } else { "Pause" }, "Ctrl+P", Target::Pause, FOOT);
+            self.fill(RectF { w: line.w * step.hundredths as f32 / 100.0, ..line }, 1.0, p.accent);
+        }
+        if let Some((first, others)) = front.filter(|(first, others)| *others > 0 || first.may_stop()) {
+            match first.number.filter(|_| others == 0) {
+                // The list has them all.
+                _ if state.looking().is_some() => {}
+                None => self.link(&mut room, "Show all", "Ctrl+J", Target::ShowJobs, FOOT),
+                Some(number) => {
+                    self.link(&mut room, "Stop", "Ctrl+.", Target::Stop(number), FOOT);
+                    if first.may_pause() {
+                        let words = if first.paused { "Go on" } else { "Pause" };
+                        self.link(&mut room, words, "Ctrl+P", Target::Pause(number), FOOT);
+                    }
+                }
+            }
         } else if state.may_try_again() {
             self.link(&mut room, "Try again", "Ctrl+R", Target::Again, FOOT);
         } else if state.notice.is_none() && state.chosen.uncounted > 0 {
@@ -1535,17 +1601,30 @@ pub fn samples() -> Vec<(&'static str, State)> {
     question.key(0x2E, Modifiers { shift: true, ..Modifiers::default() });
     let mut taken = list.clone();
     let photo = |size, modified| Entry::new("kyoto 1.jpg".into(), false, size, modified, false);
-    taken.clash(Clash {
+    let clash = Clash {
         here: photo(2_900_000, 1_797_900_000),
         comes: photo(3_400_000, 1_798_200_000),
         moves: false,
         others: 4,
         replace: Replace::ToBin,
-    });
+    };
+    taken.clash(1, clash);
     let mut copying = list.clone();
     copying.pasted(r"C:\".into(), Some(Files { paths: vec![r"D:\x".into()], cut: false, sequence: 0 }));
+    copying.numbered(1);
     copying.say_doing();
-    copying.gone_on(files_services::Step { hundredths: 40, speed: 320 << 20 });
+    copying.gone_on(1, files_services::Step { hundredths: 40, speed: 320 << 20 });
+    let mut jobs = list.clone();
+    for (number, path, cut) in [(1, r"D:\Kyoto", false), (2, r"D:\train.mp4", false), (3, r"E:\old invoices", true)] {
+        jobs.pasted(r"C:\Photos".into(), Some(Files { paths: vec![path.into()], cut, sequence: 0 }));
+        jobs.numbered(number);
+    }
+    jobs.say_doing();
+    jobs.gone_on(1, files_services::Step { hundredths: 40, speed: 320 << 20 });
+    jobs.waits(2);
+    jobs.gone_on(3, files_services::Step { hundredths: 71, speed: 0 });
+    jobs.key(0x4A, Modifiers { ctrl: true, ..Modifiers::default() });
+    jobs.press(&Target::Pause(3), 1, Modifiers::default());
     let mut held = list.clone();
     held.notice = Some("train.mp4 is open in Films & TV".into());
     held.offer_again(Some(files_services::Job::Undo));
@@ -1600,6 +1679,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("taken", taken),
         ("copying", copying),
         ("held", held),
+        ("jobs", jobs),
         ("in-columns", near),
         ("columns", columns),
         ("menu", menu),

@@ -21,9 +21,9 @@ This is for all of phase 3. What is built so far: a new folder, a new file, anot
 
 ## In which process, on which thread
 
-- In the window's own process, on one thread (`files-change`), one job after another. These jobs run no other program's code. What goes
+- In the window's own process, on threads of their own ([0020](0020-several-jobs.md)). These jobs run no other program's code. What goes
   through `IFileOperation` may, so a helper process does that.
-- **That thread keeps the list of what was done.** An undo pressed right after a rename waits for it, and cannot catch the step before.
+- **One list has what was done, by all of them.** An undo pressed right after a rename waits for it, and cannot catch the step before.
 
 ## What happens on a crash
 

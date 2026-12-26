@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use files_core::entry::{Entry, Order};
 use files_core::session::{self, Beside, Session};
 use files_core::views::{Kind, View, Views};
-use files_services::{Group, Job, Step};
+use files_services::{Clash, Group, Job};
 use mochi_ui::edit::{Editor, Modifiers};
 
-use super::{Ask, State, Taken, Target, vk};
+use super::{Ask, Going, State, Taken, Target, vk};
 
 /// Closed tabs that can come back.
 const CLOSED: usize = 20;
@@ -42,15 +42,15 @@ pub struct Tabs {
     pub(super) spent: Vec<Entry>,
     /// Changes of files that are still to be asked for.
     pub(super) jobs: Vec<Job>,
-    /// What those do that are not done yet, how far the first is, and whether that is to be said.
-    pub(super) doing: Vec<&'static str>,
-    pub(super) step: Option<Step>,
-    pub(super) late: bool,
-    pub(super) paused: bool,
+    /// Those that are not over.
+    pub(super) going: Vec<Going>,
+    /// Their list is shown, with the keyboard on the one with this number.
+    pub(super) looking: Option<Option<u64>>,
     /// What may go well when it is tried again, as long as this notice about it is shown.
     pub(super) again: Option<(String, Job)>,
-    /// The first waits to hear what to do where a name is taken.
+    /// A job waits to hear what to do where a name is taken, and others behind it, by their numbers.
     pub taken: Option<Taken>,
+    pub(super) clashes: Vec<(u64, Clash)>,
     /// The window was to close meanwhile, and does when asked again.
     pub(super) leaving: bool,
     /// In the sidebar: how many there is room for, and how many are above those in sight.

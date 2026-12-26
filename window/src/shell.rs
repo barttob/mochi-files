@@ -286,9 +286,9 @@ impl Files {
             }
             Some(Ask::Clip { paths, cut }) => self.desk.clip(paths, cut),
             Some(Ask::Paste(into)) => self.desk.paste(into),
-            Some(Ask::Reply(reply)) => self.desk.reply(reply),
-            Some(Ask::Pause(paused)) => self.desk.pause(paused),
-            Some(Ask::Stop) => self.desk.stop(),
+            Some(Ask::Reply(job, reply)) => self.desk.reply(job, reply),
+            Some(Ask::Pause(job, paused)) => self.desk.pause(job, paused),
+            Some(Ask::Stop(job)) => self.desk.stop(job),
             Some(Ask::Close) => self.closing = self.state.may_close(),
             None => {}
         }
@@ -405,14 +405,16 @@ impl Files {
                     self.let_go |= any;
                     let _ = answer.send(any);
                 }
-                News::Told(told, again) => {
+                News::Told(job, told, again) => {
+                    self.state.over(job);
                     let ask = self.state.told(told);
                     self.state.offer_again(again);
                     let ask = if std::mem::take(&mut self.let_go) { Some(self.state.refresh_all()) } else { ask };
                     self.ask(ask);
                 }
-                News::Step(step) => self.state.gone_on(step),
-                News::Clash(clash) => self.state.clash(clash),
+                News::Waits(job) => self.state.waits(job),
+                News::Step(job, step) => self.state.gone_on(job, step),
+                News::Clash(job, clash) => self.state.clash(job, clash),
                 News::Clipped(files) => self.state.clipped(files),
                 News::Pasted { into, files } => self.state.pasted(into, files),
                 News::Settings(Ok(config)) => {
@@ -654,7 +656,8 @@ impl Files {
         self.strip.show_widens(self.state.widening().is_some() || self.hover.as_ref().is_some_and(edge));
         self.desk.discard(self.state.spent());
         for job in self.state.jobs() {
-            self.desk.change(job);
+            let number = self.desk.change(job);
+            self.state.numbered(number);
             self.window.set_timer(DOING_TIMER, DOING_MS);
         }
         // Moving the pointer changes nothing that is kept, and is what comes most.

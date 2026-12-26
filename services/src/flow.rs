@@ -1,4 +1,4 @@
-//! Pausing and stopping the job that is going on, from the window's thread.
+//! Pausing and stopping a job, from the window's thread.
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -26,11 +26,6 @@ impl Flow {
         self.changed.notify_all();
     }
 
-    /// Another job begins, about which nothing was said yet.
-    pub(crate) fn begin(&self) {
-        self.change(|now| (now.paused, now.stopped) = (false, false));
-    }
-
     pub(crate) fn pause(&self, paused: bool) {
         self.change(|now| now.paused = paused);
     }
@@ -41,6 +36,20 @@ impl Flow {
 
     pub(crate) fn end(&self) {
         self.change(|now| now.ended = true);
+    }
+
+    pub(crate) fn is_paused(&self) -> bool {
+        self.now().paused
+    }
+
+    /// Whether the user has stopped it; not when the window only closes.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.now().stopped
+    }
+
+    pub(crate) fn is_over(&self) -> bool {
+        let now = self.now();
+        now.stopped || now.ended
     }
 
     /// Whether the job is to stop. Waits for as long as it is paused.
@@ -60,7 +69,6 @@ mod tests {
 
     #[test]
     fn a_paused_job_waits_until_it_goes_on_or_stops() {
-        let flow = Arc::new(Flow::default());
         let (tx, heard) = channel();
         let ask = |flow: &Arc<Flow>| {
             let (flow, tx) = (flow.clone(), tx.clone());
@@ -69,14 +77,12 @@ mod tests {
         type Change = fn(&Flow);
         let ends: [(Change, bool); 3] = [(|flow| flow.pause(false), false), (Flow::stop, true), (Flow::end, true)];
         for (end, stopped) in ends {
-            flow.begin();
+            let flow = Arc::new(Flow::default());
             flow.pause(true);
             ask(&flow);
             assert!(heard.recv_timeout(Duration::from_millis(50)).is_err(), "it waits");
             end(&flow);
             assert_eq!(heard.recv_timeout(Duration::from_secs(5)), Ok(stopped));
         }
-        flow.begin();
-        assert!(flow.stopped(), "the window is closing, whatever begins");
     }
 }

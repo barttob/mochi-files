@@ -40,6 +40,7 @@ use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
 pub use change::{Answer, Brought, Clash, Job, Replace, Reply, Told};
+use change::{Board, Changer};
 pub use copy::Step;
 pub use count::Count;
 pub use files_windows::clip::Files;
@@ -99,12 +100,14 @@ pub enum News {
     Favourites(Favourites),
     /// files.toml as it is now, or what is wrong with it.
     Settings(Result<Config, String>),
-    /// What came of a job that changes files, and what of it may go well when it is tried again.
-    Told(Told, Option<Job>),
-    /// How far the copy going on is.
-    Step(Step),
-    /// A name is taken: the job waits for `Desk::reply`.
-    Clash(Clash),
+    /// What came of the job with this number, and what of it may go well when it is tried again.
+    Told(u64, Told, Option<Job>),
+    /// This job waits for others.
+    Waits(u64),
+    /// How far this job is with copying.
+    Step(u64, Step),
+    /// A name is taken: this job waits for `Desk::reply`.
+    Clash(u64, Clash),
     /// These files were put on the clipboard.
     Clipped(Files),
     /// The files on the clipboard, if there are any, when they were asked for to go into the folder `into`.
@@ -137,14 +140,20 @@ enum Clip {
     Paste(PathBuf),
 }
 
-/// The thread that changes files.
-struct Changes {
-    jobs: Sender<Job>,
+/// A job that is not over.
+struct Going {
     flow: Arc<Flow>,
-    /// Answers to what the job asked.
+    /// Answers to what it asked.
     replies: Sender<Option<Reply>>,
-    /// Says that it has ended, by being closed.
-    ended: Receiver<()>,
+}
+
+/// The jobs that change files.
+#[derive(Default)]
+struct Changes {
+    board: Arc<Board>,
+    going: HashMap<u64, Going>,
+    /// The number of the last one.
+    last: u64,
 }
 
 impl Pane {
@@ -153,6 +162,18 @@ impl Pane {
         if let Some(stop) = self.following.take() {
             stop.set();
         }
+    }
+}
+
+/// Takes a job off the board when its thread ends, however it does.
+struct Over {
+    board: Arc<Board>,
+    number: u64,
+}
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.board.leave(self.number);
     }
 }
 
@@ -170,8 +191,7 @@ pub struct Desk {
     count: Arc<AtomicU64>,
     /// To the thread that finds icons, once there were any to find.
     icons: Option<Sender<icons::Wanted>>,
-    /// Once there was something to change.
-    changes: Option<Changes>,
+    changes: Changes,
     /// To the thread that uses the clipboard, once something was copied or pasted.
     clips: Option<Sender<Clip>>,
     _settings: Option<FileWatch>,
@@ -180,13 +200,11 @@ pub struct Desk {
 impl Drop for Desk {
     fn drop(&mut self) {
         self.panes.iter_mut().chain(self.beside.values_mut()).for_each(Pane::stop);
-        if let Some(Changes { jobs, flow, replies, ended }) = self.changes.take() {
-            // What was asked for just before is still done, unless a server holds it up. Copies are taken away again, and
-            // without an answer nothing is done.
-            flow.end();
-            drop((jobs, replies));
-            let _ = ended.recv_timeout(PATIENCE);
-        }
+        // What was asked for just before is still done, unless a server holds it up. Copies are taken away again, and
+        // without an answer nothing is done.
+        self.changes.going.drain().for_each(|(_, going)| going.flow.end());
+        self.changes.board.look_again();
+        self.changes.board.finish(PATIENCE);
     }
 }
 
@@ -203,7 +221,7 @@ impl Desk {
             beside: HashMap::new(),
             count: Arc::default(),
             icons: None,
-            changes: None,
+            changes: Changes::default(),
             clips: None,
             _settings: None,
         };
@@ -332,67 +350,74 @@ impl Desk {
         });
     }
 
-    /// Has `job` done after those before it: `News::Told`.
-    pub fn change(&mut self, job: Job) {
-        let changes = self.changes.take().unwrap_or_else(|| {
-            let (jobs, orders) = channel();
-            let (end, ended) = channel::<()>();
-            let (replies, replied) = channel();
-            let flow = Arc::new(Flow::default());
-            let goes = flow.clone();
-            self.work("files-change", move |tell| {
-                let _end = end;
-                let step = |step| tell(News::Step(step));
-                let stopped = || goes.stopped();
-                let ask = |clash| {
-                    tell(News::Clash(clash));
-                    replied.recv().ok().flatten()
-                };
-                let mut all = change::Changer::new(bin::take, files_windows::change::rename, &step, &stopped, &ask);
-                let let_go = |below: &Path| {
-                    let (answer, answered) = channel();
-                    tell(News::LetGo { below: below.into(), answer });
-                    answered.recv_timeout(PATIENCE).unwrap_or(false)
-                };
-                while let Ok(job) = orders.recv() {
-                    goes.begin();
-                    let cut =
-                        if let Job::Move { paths, cut, .. } = &job { cut.map(|cut| (cut, paths.len())) } else { None };
-                    let told = all.run(job, &let_go);
-                    if let (Some((sequence, count)), Told::Brought { files, .. }) = (cut, &told)
-                        && files.iter().filter(|file| file.from.is_some()).count() == count
-                    {
-                        // Another program may hold it; then it only offers files that are gone.
-                        let _ = clip::forget(sequence);
-                    }
-                    tell(News::Told(told, all.again()));
-                }
-            });
-            Changes { jobs, flow, replies, ended }
+    /// Has `job` done, after those before it that are about the same files: `News::Told` with the number that this gives.
+    pub fn change(&mut self, job: Job) -> u64 {
+        self.changes.last += 1;
+        let number = self.changes.last;
+        let (replies, replied) = channel();
+        let (board, flow) = (self.changes.board.clone(), Arc::new(Flow::default()));
+        self.changes.going.retain(|number, _| board.is_going(*number));
+        self.changes.going.insert(number, Going { flow: flow.clone(), replies });
+        board.enter(number, flow.clone());
+        let over = Over { board: board.clone(), number };
+        self.work("files-change", move |tell| {
+            let _over = over;
+            let waits = || tell(News::Waits(number));
+            if !board.start(number, &job, &waits) {
+                return tell(News::Told(number, Told::Stopped, None));
+            }
+            let step = |step| tell(News::Step(number, step));
+            let stopped = || flow.stopped();
+            let ask = |clash| {
+                tell(News::Clash(number, clash));
+                replied.recv().ok().flatten()
+            };
+            let large = |cost, between: &[&Path]| {
+                // One that cannot be told counts as the same as others of that kind.
+                let drives =
+                    || between.iter().map(|path| files_windows::change::drive(path).unwrap_or_default()).collect();
+                board.large(number, cost, drives, &waits)
+            };
+            let rename = files_windows::change::rename;
+            let mut all = Changer::new(bin::take, rename, &step, &stopped, &ask, &large, board.clone(), number - 1);
+            let let_go = |below: &Path| {
+                let (answer, answered) = channel();
+                tell(News::LetGo { below: below.into(), answer });
+                answered.recv_timeout(PATIENCE).unwrap_or(false)
+            };
+            let cut = if let Job::Move { paths, cut, .. } = &job { cut.map(|cut| (cut, paths.len())) } else { None };
+            let told = all.run(job, &let_go);
+            if let (Some((sequence, count)), Told::Brought { files, .. }) = (cut, &told)
+                && files.iter().filter(|file| file.from.is_some()).count() == count
+            {
+                // Another program may hold it; then it only offers files that are gone.
+                let _ = clip::forget(sequence);
+            }
+            tell(News::Told(number, told, all.again()));
         });
-        if changes.jobs.send(job).is_ok() {
-            self.changes = Some(changes);
+        number
+    }
+
+    /// The answer to the last `News::Clash` of this job; None when none of it is to be done.
+    pub fn reply(&self, job: u64, reply: Option<Reply>) {
+        if let Some(going) = self.changes.going.get(&job) {
+            let _ = going.replies.send(reply);
         }
     }
 
-    /// The answer to the last `News::Clash`; None when none of the job is to be done.
-    pub fn reply(&self, reply: Option<Reply>) {
-        if let Some(changes) = &self.changes {
-            let _ = changes.replies.send(reply);
+    /// Has this job wait with copying, or go on.
+    pub fn pause(&self, job: u64, paused: bool) {
+        if let Some(going) = self.changes.going.get(&job) {
+            going.flow.pause(paused);
+            self.changes.board.look_again();
         }
     }
 
-    /// Has the copy going on wait, or go on.
-    pub fn pause(&self, paused: bool) {
-        if let Some(changes) = &self.changes {
-            changes.flow.pause(paused);
-        }
-    }
-
-    /// Ends the job going on. What is copied whole by then stays.
-    pub fn stop(&self) {
-        if let Some(changes) = &self.changes {
-            changes.flow.stop();
+    /// Ends this job. What is copied whole by then stays.
+    pub fn stop(&self, job: u64) {
+        if let Some(going) = self.changes.going.get(&job) {
+            going.flow.stop();
+            self.changes.board.look_again();
         }
     }
 

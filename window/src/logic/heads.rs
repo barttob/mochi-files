@@ -114,6 +114,7 @@ impl State {
         self.end_naming();
         match target.inner() {
             Target::Pick(_) | Target::Picker | Target::Line(_) | Target::Menu => {}
+            Target::Jobs | Target::Job(_) => {}
             Target::Place(index) => {
                 (self.typing, self.picking, self.menu) = (None, None, None);
                 self.open_menu(*index);
@@ -123,7 +124,7 @@ impl State {
                     self.pick_columns(Some(*column));
                 }
             }
-            _ => (self.picking, self.menu) = (None, None),
+            _ => (self.picking, self.menu, self.tabs.looking) = (None, None, None),
         }
     }
 
