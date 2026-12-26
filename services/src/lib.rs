@@ -21,6 +21,7 @@ mod pipe;
 mod places;
 pub mod preview;
 mod read;
+pub mod search;
 pub mod shell;
 
 use std::collections::HashMap;
@@ -37,6 +38,7 @@ use files_core::config::Config;
 use files_core::entry::{Entry, Order};
 use files_core::favourites::Favourites;
 use files_core::names;
+use files_core::search::Query;
 use files_fresh::{crash, install, update};
 use files_windows::watch::Stop;
 use files_windows::{clip, open};
@@ -56,6 +58,7 @@ use flow::Flow;
 use follow::Follow;
 pub use places::{Group, Place};
 pub use preview::Seen;
+pub use search::Searched;
 
 /// The first argument that makes this program the helper with an administrator's rights; `help_admin` is its whole life.
 pub const ADMIN: &str = change::ROLE;
@@ -91,6 +94,16 @@ pub enum News {
     Found {
         text: String,
         found: Result<Found, String>,
+    },
+    /// Others that this search has found, in order. The first ones come as a `Part`.
+    More {
+        asked: u64,
+        entries: Vec<Entry>,
+    },
+    /// The search is over.
+    Searched {
+        asked: u64,
+        end: Searched,
     },
     /// The folders in the one typed as `text`.
     Folders {
@@ -304,6 +317,24 @@ impl Desk {
         let mut now = std::mem::take(&mut self.panes[pane]);
         self.follow(&mut now, folder, hidden, order, parts);
         self.panes[pane] = now;
+    }
+
+    /// Asks for what `query` finds in `folder` and below, for the pane 0 or 1: `News::Part`, `News::More` as often as there are
+    /// more, and `News::Searched`. Ends the read before it in that pane. Changes made meanwhile are not followed.
+    pub fn search(&mut self, pane: usize, folder: PathBuf, query: Query, hidden: bool, order: Order) {
+        self.leave(pane);
+        self.panes[pane].folder.clone_from(&folder);
+        let (asked, latest) = (self.asked, self.panes[pane].latest.clone());
+        self.work("files-search", move |tell| {
+            let overtaken = || latest.load(Ordering::Relaxed) != asked;
+            search::run(&folder, query, hidden, order, &overtaken, &|told| {
+                tell(match told {
+                    search::Told::First(entries) => News::Part { asked, entries },
+                    search::Told::More(entries) => News::More { asked, entries },
+                    search::Told::Done(end) => News::Searched { asked, end },
+                });
+            });
+        });
     }
 
     /// The same for a folder in a column beside them, as long as `keep_beside` names the number this gives.

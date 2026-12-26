@@ -1,7 +1,6 @@
 //! Copying, cutting and pasting files from the window, and showing where they went.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -16,8 +15,7 @@ use super::{Ask, State};
 pub struct Cut {
     /// The number of the clipboard with them.
     sequence: u32,
-    folder: PathBuf,
-    names: HashSet<OsString>,
+    paths: HashSet<PathBuf>,
 }
 
 impl State {
@@ -37,12 +35,8 @@ impl State {
 
     /// These are on the clipboard now, put there from here.
     pub fn clipped(&mut self, files: Files) {
-        let folder = files.paths.first().and_then(|path| path.parent()).filter(|_| files.cut);
-        let cut = folder.map(|folder| {
-            let names = files.paths.iter().filter_map(|path| path.file_name()).map(Into::into).collect();
-            Arc::new(Cut { sequence: files.sequence, folder: folder.into(), names })
-        });
-        self.set_cut(cut);
+        let cut = files.cut.then(|| Cut { sequence: files.sequence, paths: files.paths.into_iter().collect() });
+        self.set_cut(cut.map(Arc::new));
     }
 
     /// Something else is on the clipboard by now, when its number is not the one of the files cut here.
@@ -62,7 +56,7 @@ impl State {
 
     /// Whether `entry` is shown fainter than others: hidden files, and those that are cut and about to go.
     pub fn is_faint(&self, entry: &Entry) -> bool {
-        let cut = |cut: &Arc<Cut>| cut.folder == *self.here() && cut.names.contains(entry.file_name());
+        let cut = |cut: &Arc<Cut>| cut.paths.contains(&self.here().join(entry.file_name()));
         entry.hidden || self.cut.as_ref().is_some_and(cut)
     }
 

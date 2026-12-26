@@ -15,6 +15,7 @@ mod places;
 mod preview;
 mod programs;
 mod question;
+mod search;
 mod tabs;
 
 use std::collections::{HashMap, HashSet};
@@ -24,9 +25,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use files_core::changes::{Change, Mark, apply};
+use files_core::changes::{Change, Mark, apply, merge};
 use files_core::config::Config;
-use files_core::entry::{Column, Counted, Entry, Order, starting_with};
+use files_core::entry::{Column, Counted, Entry, Order, sort, starting_with};
 use files_core::history::{History, Step};
 use files_core::typed;
 use files_core::views::{Kind, View, Views};
@@ -44,6 +45,7 @@ pub use places::{Carry, FAVOURITE_LINES};
 pub use preview::Preview;
 pub use programs::Programs;
 pub use question::Question;
+pub use search::Search;
 pub use tabs::{Shown, Tabs};
 
 /// Letters typed closer together than this look for one name.
@@ -59,6 +61,8 @@ const ICONS: usize = 2000;
 const TILE_ICONS: usize = 300;
 /// Pictures of files take more: bytes kept beside those in sight.
 const THUMBNAILS: usize = 4 << 20;
+/// So many files that were found are sorted at once.
+const SORTS: usize = 5000;
 /// How wide a tile of the grid is at least, and how high, DIPs.
 pub const TILE: (f32, f32) = (124.0, 156.0);
 
@@ -176,6 +180,9 @@ pub enum Target {
     Path,
     /// By its index in `Typing::offers`.
     Offer(usize),
+    /// The field to find files with, or the button for it; and what ends that.
+    Search,
+    SearchClose,
     /// Counts what is in the folders that are chosen.
     Count,
     /// By its index among the tabs.
@@ -416,6 +423,10 @@ pub struct State {
     pub grip: Option<f32>,
     /// The path is being typed.
     pub typing: Option<Typing>,
+    /// Files are looked for here and below.
+    pub search: Option<Search>,
+    /// The folder a search was left from last, and what was looked for.
+    searched_before: Option<(PathBuf, String)>,
     /// Columns are being chosen, with the keyboard on this line.
     pub picking: Option<usize>,
     /// The pointer holds the heading or the edge of a column.
@@ -502,6 +513,8 @@ impl State {
             glides: false,
             grip: None,
             typing: None,
+            search: None,
+            searched_before: None,
             picking: None,
             head: None,
             icons: HashMap::new(),
@@ -573,7 +586,11 @@ impl State {
         let moved = self.history.step(step);
         let left = from.parent() == Some(self.here());
         let name = left.then(|| from.file_name().map(OsStr::to_os_string)).flatten();
-        moved.then(|| self.arrive(name))
+        let ask = moved.then(|| self.arrive(name));
+        if moved && step != Step::Up {
+            self.search_again(&from);
+        }
+        ask
     }
 
     /// Whether nothing of the folder being read is shown yet.
@@ -586,6 +603,7 @@ impl State {
         if let Some(other) = &mut self.other {
             other.forget_counts();
         }
+        self.leave_search();
         let left = (self.kind == Kind::Columns).then(|| self.leave());
         let view = self.views.of(self.here());
         self.order = view.order;
@@ -636,6 +654,7 @@ impl State {
         };
         self.problem = problem;
         self.ahead.clear();
+        self.first_found();
         let old = self.show(entries);
         self.wanted = None;
         old
@@ -645,6 +664,7 @@ impl State {
     pub fn part(&mut self, entries: Vec<Entry>) -> Vec<Entry> {
         self.partial = true;
         self.problem = None;
+        self.first_found();
         self.show(entries)
     }
 
@@ -717,12 +737,22 @@ impl State {
             let told = std::mem::take(&mut changes);
             told.into_iter().for_each(|change| self.news(change, &mut changes));
         }
+        self.alter(|entries, order, marks| apply(entries, changes, order, marks));
+    }
+
+    /// A search has found these too, which are in order.
+    pub fn found_more(&mut self, more: Vec<Entry>) {
+        self.alter(|entries, order, marks| merge(entries, more, order, marks));
+    }
+
+    /// Changes the list in place. What is in sight, under the cursor and where a range began stays that.
+    fn alter(&mut self, change: impl FnOnce(&mut Vec<Entry>, Order, &mut [Mark])) {
         let mark = |index: Option<usize>| index.map(Mark::on_entry);
         // At the very top, what is new there is to be seen.
         let first = self.first();
         let marks = [mark(self.cursor), mark(self.anchor), (self.goal > 0.0).then(|| Mark::at_place(first))];
         let mut kept: Vec<Mark> = marks.into_iter().flatten().collect();
-        apply(&mut self.entries, changes, self.order, &mut kept);
+        change(&mut self.entries, self.order, &mut kept);
         let last = self.entries.len().checked_sub(1);
         let mut kept = kept.into_iter();
         let [cursor, anchor, top] = marks.map(|mark| mark.and_then(|_| Some(kept.next()?.index.min(last?))));
@@ -1022,8 +1052,9 @@ impl State {
     pub fn next_kind(&self) -> Kind {
         match self.coming {
             Kind::Details => Kind::Grid,
-            Kind::Grid => Kind::Columns,
-            Kind::Columns => Kind::Details,
+            // What a search finds is in many folders.
+            Kind::Grid if self.search.is_none() => Kind::Columns,
+            Kind::Grid | Kind::Columns => Kind::Details,
         }
     }
 
@@ -1034,8 +1065,17 @@ impl State {
 
     /// Shows the folder as `kind` from now on. What is at the top stays there, and the cursor stays in sight.
     fn set_kind(&mut self, kind: Kind) {
+        if kind == Kind::Columns && self.search.is_some() {
+            return;
+        }
         self.coming = kind;
         self.remember();
+        self.show_kind(kind);
+    }
+
+    /// The same without keeping it for this folder.
+    fn show_kind(&mut self, kind: Kind) {
+        self.coming = kind;
         if self.arriving || self.kind == kind {
             return;
         }
@@ -1170,7 +1210,10 @@ impl State {
         if self.actions().is_some_and(|actions| actions.at == At::Middle) {
             return self.actions_mut().map(|actions| &mut actions.text);
         }
-        self.typing.as_mut().map(|typing| &mut typing.text)
+        if self.typing.is_some() {
+            return self.typing.as_mut().map(|typing| &mut typing.text);
+        }
+        self.search_field()
     }
 
     /// The same, but only for a name.
@@ -1201,7 +1244,7 @@ impl State {
             }
             return None;
         }
-        let typing = self.typing.as_mut()?;
+        let Some(typing) = &mut self.typing else { return self.edit_search(edit, clipboard) };
         (typing.text.apply(edit, clipboard) == edit::Change::Text).then(|| typing.changed()).flatten()
     }
 
@@ -1322,6 +1365,9 @@ impl State {
             }
             return None;
         }
+        if self.typing.is_none() {
+            return self.search_field()?.set(text).then(|| self.search_changed()).flatten();
+        }
         let typing = self.typing.as_mut()?;
         typing.text.set(text).then(|| typing.changed()).flatten()
     }
@@ -1411,7 +1457,13 @@ impl State {
             return self.seek(text);
         }
         self.typing = None;
+        self.leave_field();
         match target {
+            Target::Search => {
+                self.find();
+                None
+            }
+            Target::SearchClose => self.end_search(),
             Target::Path => {
                 self.type_path();
                 None
@@ -1465,6 +1517,13 @@ impl State {
                 self.order = self.order.clicked(*column);
                 self.remember();
                 self.bring = true;
+                if self.query().is_some() && !self.reading && self.entries.len() <= SORTS {
+                    // Finding them again could take long.
+                    let mut entries = self.entries.clone();
+                    sort(&mut entries, self.order);
+                    self.show(entries);
+                    return None;
+                }
                 Some(self.refresh())
             }
         }
@@ -1507,6 +1566,9 @@ impl State {
         }
         if self.picking_key(key, held) || self.menu_key(key, held) {
             return None;
+        }
+        if let (true, ask) = self.search_key(key, held) {
+            return ask;
         }
         match (key, held.alt) {
             (vk::D, true) => {
@@ -1560,6 +1622,10 @@ impl State {
             }
             (vk::Z | vk::Y, _) if held.ctrl => {
                 self.ask_for(if key == vk::Z && !held.shift { Job::Undo } else { Job::Redo });
+                return None;
+            }
+            (vk::F, _) if held.ctrl => {
+                self.find();
                 return None;
             }
             (vk::K, _) if held.ctrl => {
@@ -1666,6 +1732,9 @@ impl State {
         }
         if let Some(typing) = &mut self.typing {
             return typing.text.type_char(ch).then(|| typing.changed()).flatten();
+        }
+        if let Some(field) = self.search_field() {
+            return field.type_char(ch).then(|| self.search_changed()).flatten();
         }
         if let Some(line) = self.picking {
             if ch == ' ' {

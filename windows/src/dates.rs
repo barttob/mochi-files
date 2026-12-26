@@ -2,8 +2,10 @@
 
 use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{
-    DYNAMIC_TIME_ZONE_INFORMATION, FileTimeToSystemTime, SystemTimeToTzSpecificLocalTimeEx,
+    DYNAMIC_TIME_ZONE_INFORMATION, FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx,
+    TzSpecificLocalTimeToSystemTimeEx,
 };
 use windows::core::PCWSTR;
 
@@ -19,6 +21,27 @@ pub fn words(utc: i64) -> String {
 /// The local day of `utc` as it can be in the name of a file, and sorts well there: `2026-12-17`.
 pub fn day(utc: i64) -> String {
     local(utc, None).map(|day| format!("{:04}-{:02}-{:02}", day.wYear, day.wMonth, day.wDay)).unwrap_or_default()
+}
+
+/// The year, month and day now, where the user is.
+pub fn today() -> (i64, i64, i64) {
+    let now = unsafe { GetLocalTime() };
+    (now.wYear.into(), now.wMonth.into(), now.wDay.into())
+}
+
+/// When this day begins where the user is, in seconds since 1970-01-01 UTC. None for one that Windows does not know.
+pub fn begins(day: (i64, i64, i64)) -> Option<i64> {
+    begins_in(day, None)
+}
+
+fn begins_in((year, month, day): (i64, i64, i64), zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -> Option<i64> {
+    let local =
+        SYSTEMTIME { wYear: year.try_into().ok()?, wMonth: month as u16, wDay: day as u16, ..Default::default() };
+    let (mut utc, mut file) = (SYSTEMTIME::default(), FILETIME::default());
+    unsafe { TzSpecificLocalTimeToSystemTimeEx(zone.map(std::ptr::from_ref), &local, &mut utc) }.ok()?;
+    unsafe { SystemTimeToFileTime(&utc, &mut file) }.ok()?;
+    let ticks = u64::from(file.dwHighDateTime) << 32 | u64::from(file.dwLowDateTime);
+    Some((ticks / 10_000_000) as i64 - TO_1970)
 }
 
 /// The clock in `zone` at `utc`; without one it is the user's, with the rules of that year.
@@ -70,6 +93,12 @@ mod tests {
         // Noon UTC in January and July 2026.
         let hours = [1_768_478_400, 1_784_116_800].map(|utc| local(utc, Some(&zone)).unwrap().wHour);
         assert_eq!(hours, [13, 14]);
+        // The day the clock goes forward, 2026-03-29, begins in winter and the next one in summer.
+        let days = [29, 30].map(|day| begins_in((2026, 3, day), Some(&zone)).unwrap());
+        assert_eq!(days, [1_774_738_800, 1_774_821_600]);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let today = begins(today()).unwrap();
+        assert!((today..today + 26 * 3600).contains(&now));
         assert!(words(1_768_478_400).contains("26"), "{}", words(1_768_478_400));
         assert_eq!((words(i64::MAX), day(i64::MAX)), (String::new(), String::new()));
         assert_eq!(day(1_768_478_400), "2026-01-15");

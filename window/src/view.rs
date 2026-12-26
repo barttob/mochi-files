@@ -15,7 +15,7 @@ use files_core::favourites::{Favourite, Favourites};
 use files_core::history::Step;
 use files_core::sizes;
 use files_core::views::Kind;
-use files_services::{Answer, Clash, Count, Files, Group, Place, Replace, Seen};
+use files_services::{Answer, Clash, Count, Files, Group, Place, Replace, Searched, Seen};
 use mochi_core::events::Picture;
 use mochi_core::time::LocalTime;
 use mochi_glaze::{Rgba, TextSize, Theme};
@@ -24,7 +24,7 @@ use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
 use crate::logic::{
-    Action, Area, At, FAVOURITE_LINES, Part, Programs, Question, Shown, Spot, State, Taken, Target, Wants,
+    Action, Area, At, FAVOURITE_LINES, Part, Programs, Question, Search, Shown, Spot, State, Taken, Target, Wants,
 };
 
 const SIDEBAR: f32 = 204.0;
@@ -37,6 +37,8 @@ const INSET: f32 = 10.0;
 const BAR: f32 = 44.0;
 const HEAD: f32 = 30.0;
 const FOOTER: f32 = 34.0;
+/// The path has a button beside it to find files from this width on.
+const FINDS: f32 = 320.0;
 /// How wide each of two folders side by side is at least, and what is between them: the scroll bar of the left one, a
 /// line and as much again.
 const PANE_LEAST: f32 = 260.0;
@@ -1266,6 +1268,14 @@ impl Draw<'_> {
         self.back(button, false, false, pointed);
         self.kinds(button, state.next_kind());
         self.look.hits.push((button, Target::Kind));
+        if state.search.is_none() && rect.w >= FINDS {
+            rect.w -= STEP;
+            let button = place(rect);
+            let pointed = self.hovers(&Target::Search);
+            self.back(button, false, false, pointed);
+            self.icon(button, glyph::SEARCH, 13.0, p.text_muted);
+            self.look.hits.push((button, Target::Search));
+        }
         rect.w -= 4.0;
         let steps =
             [(Step::Back, glyph::CHEVRON_LEFT), (Step::Forward, glyph::CHEVRON_RIGHT), (Step::Up, glyph::ARROW_UP)];
@@ -1296,6 +1306,10 @@ impl Draw<'_> {
             self.look.ops.extend(typing.text.draw(inside, caret, &font, p.accent, self.theme, self.measure));
             return field;
         }
+        if let Some(search) = &state.search {
+            self.search(state, search, field);
+            return field;
+        }
         // Under the crumbs that lead elsewhere: all that is left opens the path for typing.
         if field.w > 0.0 {
             self.look.hits.push((field, Target::Path));
@@ -1324,6 +1338,36 @@ impl Draw<'_> {
             }
         }
         field
+    }
+
+    /// The field to find files with, in place of the path.
+    fn search(&mut self, state: &State, search: &Search, field: RectF) {
+        let p = self.theme.palette;
+        self.fill(field, 8.0, p.raised.with_alpha(16));
+        if search.typing && self.frame.active && !self.there {
+            let ring = field.inset(1.0);
+            self.look.ops.push(DrawOp::Stroke { rect: ring, radius: 8.0, colour: p.focus, width: 2.0 });
+        }
+        self.look.hits.push((field, Target::Search));
+        self.icon(RectF::new(field.x + INSET, field.y, ICON, field.h), glyph::SEARCH, 13.0, p.text_muted);
+        let close = RectF::new(field.right() - field.h, field.y, field.h, field.h);
+        let pointed = self.hovers(&Target::SearchClose);
+        self.icon(close, glyph::CLOSE, 9.0, if pointed { p.text } else { p.text_muted });
+        self.look.hits.push((close, Target::SearchClose));
+        let x = field.x + INSET + ICON + 6.0;
+        let inside = RectF::new(x, field.y, (close.x - x).max(0.0), field.h);
+        let font = self.font(TextSize::Body);
+        if search.text.is_empty() {
+            let words = format!("Find in {} and below, also by type:pdf  size:>10MB  date:week", state.title());
+            let after = RectF { x: inside.x + 3.0, w: (inside.w - 3.0).max(0.0), ..inside };
+            self.text(after, words, TextSize::Body, p.text_muted);
+        }
+        if search.typing {
+            let caret = font.size * 1.4;
+            self.look.ops.extend(search.text.draw(inside, caret, &font, p.accent, self.theme, self.measure));
+        } else if !search.text.is_empty() {
+            self.text(inside, search.text.to_string(), TextSize::Body, p.text);
+        }
     }
 
     /// The sign for a way to show folders, in the middle of `rect`: four squares, three columns or three lines.
@@ -1662,6 +1706,14 @@ impl Draw<'_> {
                 let (size, colour) =
                     if column == Column::Name { (TextSize::Body, p.text) } else { (TextSize::Caption, p.text_muted) };
                 let colour = if name || column != Column::Name { colour } else { p.text_muted };
+                if let Some(folder) = entry.folder_below().filter(|_| column == Column::Name) {
+                    // Where it was found, as far as its name leaves room.
+                    let after = self.measure.text(&text, &self.font(size)).0 + 14.0;
+                    let room = RectF::new(x + after, rect.y, width - 6.0 - after, rect.h);
+                    if room.w > 30.0 {
+                        self.text(room, folder.to_string_lossy(), TextSize::Caption, p.text_muted);
+                    }
+                }
                 self.text(RectF::new(x, rect.y, width - 6.0, rect.h), text, size, colour);
             }
             // Only what is in sight of it takes clicks.
@@ -1692,7 +1744,10 @@ impl Draw<'_> {
         let p = self.theme.palette;
         let (text, colour) = match &state.notice {
             Some(notice) => (notice.clone(), if state.is_glad() { p.text } else { p.warning }),
-            None => (state.doing().unwrap_or_else(|| summary(state)), p.text_muted),
+            None => match state.search.as_ref().and_then(|search| search.problem.clone()) {
+                Some(problem) => (problem, p.warning),
+                None => (state.doing().unwrap_or_else(|| summary(state)), p.text_muted),
+            },
         };
         let mut room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
         let front = state.in_front();
@@ -1803,17 +1858,21 @@ pub(crate) fn sides(entry: &Entry, other: &Entry, date: fn(i64) -> String) -> [S
 fn empty(state: &State) -> Option<&str> {
     match &state.problem {
         Some(problem) => Some(problem),
-        None if state.entries.is_empty() && !state.reading => Some("Nothing in here"),
+        None if state.entries.is_empty() && !state.reading => {
+            Some(if state.query().is_some() { "Nothing found" } else { "Nothing in here" })
+        }
         None => None,
     }
 }
 
 /// What the footer says.
 pub fn summary(state: &State) -> String {
+    let found = state.found_words();
     if state.reading && state.entries.is_empty() {
-        return "Reading…".into();
+        return found.unwrap_or("Reading…".into());
     }
     let count = match state.entries.len() {
+        _ if found.is_some() => found.unwrap_or_default(),
         count if state.partial => format!("{count} items so far"),
         1 => "1 item".to_string(),
         count => format!("{count} items"),
@@ -1825,7 +1884,7 @@ pub fn summary(state: &State) -> String {
             // Nearly always the one under the cursor; the whole list is long to go through for each frame.
             let cursor = state.cursor.and_then(|cursor| state.entries.get(cursor)).filter(|entry| entry.chosen);
             let only = cursor.or_else(|| state.entries.iter().find(|entry| entry.chosen));
-            only.map_or(String::new(), |entry| entry.name.clone())
+            only.map_or(String::new(), |entry| entry.file_name().to_string_lossy().into_owned())
         }
         chosen => format!("{chosen} chosen"),
     };
@@ -1868,7 +1927,7 @@ fn action_glyph(action: Action) -> char {
         Action::Pocket => glyph::POCKET,
         Action::Pin => glyph::PIN,
         Action::Keep => glyph::BOOKMARK,
-        Action::Count | Action::Path => glyph::SEARCH,
+        Action::Count | Action::Path | Action::Find => glyph::SEARCH,
         Action::OpenWith => glyph::ALL_APPS,
         Action::Properties => glyph::INFO,
         Action::More => glyph::SETTINGS,
@@ -2164,6 +2223,23 @@ pub fn samples() -> Vec<(&'static str, State)> {
     let lines: Vec<String> = words.repeat(9).lines().map(String::from).collect();
     let text = look_at(34, Seen::Text { lines: Arc::new(lines), cut: false });
     let nothing = look_at(36, Seen::Online);
+    let mut search = list.clone();
+    search.press(&Target::Search, 1, Modifiers::default());
+    "kyoto date:year".chars().for_each(|ch| _ = search.type_char(ch, now));
+    let (day, size) = (86_400, 4_400_000);
+    let below = |name: &str, folder: &str, i: i64| {
+        let entry =
+            Entry::new(name.into(), !name.contains('.'), size + 700_000 * i as u64, 1_798_000_000 - i * day, false);
+        entry.below(folder.as_ref())
+    };
+    search.part(vec![
+        below("Kyoto on foot", r"Temples and gardens", 0),
+        below("kyoto 1.jpg", "", 1),
+        below("kyoto at night.jpg", r"Food\Nishiki market", 2),
+        below("Kyoto, a map for the first two days.pdf", r"Temples and gardens\Maps and tickets", 3),
+        below("tram to kyoto.mp4", "Food", 4),
+    ]);
+    search.searched(Searched { missed: 1, more: false });
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -2203,6 +2279,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("dragged", dragged),
         ("kept", kept),
         ("typing", typing),
+        ("search", search),
         ("empty", empty),
         ("gone", gone),
     ]

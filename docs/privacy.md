@@ -33,6 +33,9 @@ Deleted files are in Windows' Recycle Bin. Mochi Files keeps no list of them onc
 | Mochi Shell's `mochi.toml`, and from the running shell which profiles apply | to look the same |
 | Your wallpaper, Windows' dark mode and accent colour | for its colours |
 
+Finding files (Ctrl+F) reads the names, sizes and dates in the folder and all below it, on a server too when the folder is on one. No file is opened, and neither
+what you look for nor what is found is kept.
+
 A file is read to show what is in it only when you press Space on it or choose "Look into it", and while that is open each one the cursor goes to. Nothing of
 it is kept by Mochi Files. Of a film, and other files it does not know, it asks Windows for the thumbnail, which Windows may keep, as for Explorer. Files that are only online are
 not opened for it.

@@ -52,6 +52,7 @@ pub enum Action {
     Redo,
     ChooseAll,
     Refresh,
+    Find,
     Path,
     Up,
     Back,
@@ -76,7 +77,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 46] = [
+const ALL: [Action; 47] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -101,6 +102,7 @@ const ALL: [Action; 46] = [
     Action::Redo,
     Action::ChooseAll,
     Action::Refresh,
+    Action::Find,
     Action::Path,
     Action::Up,
     Action::Back,
@@ -182,6 +184,7 @@ impl Action {
             Self::Redo => "redo",
             Self::ChooseAll => "choose_all",
             Self::Refresh => "refresh",
+            Self::Find => "find",
             Self::Path => "path",
             Self::Up => "up",
             Self::Back => "back",
@@ -244,6 +247,7 @@ impl Action {
             Self::Redo => "redo",
             Self::ChooseAll => "select all",
             Self::Refresh => "refresh reload",
+            Self::Find => "search look for filter where",
             Self::Path => "address location open folder",
             Self::Up => "parent",
             Self::Sort(Column::Modified) => "order date time newest oldest",
@@ -328,7 +332,7 @@ impl State {
         let folder = || self.entries.iter().any(|entry| entry.chosen && entry.folder);
         match action {
             Action::Open => self.only().is_some(),
-            Action::Rename => self.only().is_some() || self.chosen.count > 1,
+            Action::Rename => self.only().is_some() || (self.chosen.count > 1 && self.query().is_none()),
             Action::Preview => self.may_preview() && any,
             Action::OpenTab => self.only().is_some_and(|entry| entry.folder),
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
@@ -344,7 +348,7 @@ impl State {
             Action::ChooseAll => self.chosen.count < self.entries.len(),
             Action::Rows => self.kind() != Kind::Details,
             Action::Grid => self.kind() != Kind::Grid,
-            Action::InColumns => self.kind() != Kind::Columns,
+            Action::InColumns => self.kind() != Kind::Columns && self.search.is_none(),
             Action::Split => self.wide || self.other().is_some(),
             Action::ReopenTab => self.tabs.may_reopen(),
             _ => true,
@@ -385,6 +389,7 @@ impl State {
             Action::Redo => "Do again what was undone",
             Action::ChooseAll => "Choose everything",
             Action::Refresh => "Read the folder again",
+            Action::Find => "Find here and below…",
             Action::Path => "Go to a path…",
             Action::Up => "Go to the folder above",
             Action::Back => "Back",
@@ -453,7 +458,7 @@ impl State {
     /// A key with a shortcut, as that of the action it stands for.
     pub(super) fn by_shortcut(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
         // Without Ctrl or Alt it means something else where a name is typed, in a panel or among the places.
-        let typed = self.name_field().is_some() || self.typing.is_some();
+        let typed = self.name_field().is_some() || self.typing.is_some() || self.search_field().is_some();
         let busy = typed || self.picking.is_some() || self.menu.is_some() || self.area != Area::List;
         if busy && !held.ctrl && !held.alt {
             return self.usual_key(key, held);
@@ -578,6 +583,9 @@ impl State {
                 self.ask_for_programs(path, at.unwrap_or(At::Cursor))
             }
             (None, Action::More) => {
+                if self.is_spread() {
+                    return None;
+                }
                 let at = if let Some(At::Pointer(x, y)) = at { Some((x, y)) } else { None };
                 Some(Ask::Shell { wish: Wish::Menu, paths: self.chosen_paths(), at })
             }
@@ -601,7 +609,10 @@ impl State {
     }
 
     /// Asks for the properties of what is chosen, or of the folder.
-    pub(super) fn properties(&self) -> Option<Ask> {
+    pub(super) fn properties(&mut self) -> Option<Ask> {
+        if self.is_spread() {
+            return None;
+        }
         let mut paths = self.chosen_paths();
         if paths.is_empty() {
             paths.push(self.here().into());

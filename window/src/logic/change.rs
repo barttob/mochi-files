@@ -129,6 +129,11 @@ impl State {
     /// Begins to type another name for the entry under the cursor, in place, or one for all when several are chosen.
     pub(super) fn rename(&mut self) {
         if self.chosen.count > 1 && !self.arriving {
+            if self.query().is_some() {
+                // They could be in as many folders.
+                self.notice = Some("Several files can get other names together only in their own folder".into());
+                return;
+            }
             return self.rename_many();
         }
         let Some(entry) = self.cursor.and_then(|cursor| self.entries.get(cursor)).filter(|_| !self.arriving) else {
@@ -149,7 +154,8 @@ impl State {
         match names::check(&name) {
             Ok(new) if new == entry.name => {}
             Ok(new) => {
-                let (from, to) = (self.here().join(&old), self.here().join(new));
+                let from = self.here().join(&old);
+                let to = from.with_file_name(new);
                 self.ask_for(Job::Rename { from, to });
             }
             Err(problem) => {
@@ -185,7 +191,8 @@ impl State {
             Told::Restored { back, problem } => {
                 self.notice = problem.or(self.notice.take());
                 self.restored(back);
-                None
+                // Those further down are not shown again by that.
+                self.query().is_some().then(|| self.refresh())
             }
             Told::Made { path, entry, fresh } => {
                 self.show_change(&path, Change::Is(entry));
@@ -215,7 +222,7 @@ impl State {
                     // The name typed is there again, to be changed a little.
                     let new = to.file_name()?.to_string_lossy().into_owned();
                     let folder = self.entries[self.cursor?].folder;
-                    self.renaming = Some((from.file_name()?.to_os_string(), typed(&new, names::stem(&new, folder))));
+                    self.renaming = Some((self.name_of(&from)?, typed(&new, names::stem(&new, folder))));
                 }
                 None
             }
@@ -230,10 +237,10 @@ impl State {
 
     /// Chooses the entry with this path and nothing else, when its folder is the one in use.
     fn put_on(&mut self, path: &Path) -> bool {
-        if self.is_about_chosen() || path.parent() != Some(self.here()) {
+        if self.is_about_chosen() {
             return false;
         }
-        let Some(index) = path.file_name().and_then(|name| self.position(name)) else { return false };
+        let Some(index) = self.name_of(path).and_then(|name| self.position(&name)) else { return false };
         self.area = Area::List;
         self.choose(index, Modifiers::default());
         self.reveal();

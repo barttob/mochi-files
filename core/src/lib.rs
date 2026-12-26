@@ -10,6 +10,7 @@ pub mod history;
 pub mod keys;
 pub mod names;
 pub mod rename;
+pub mod search;
 pub mod session;
 pub mod sizes;
 pub mod stands;

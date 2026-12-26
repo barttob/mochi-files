@@ -297,7 +297,11 @@ mod tests {
         std::fs::create_dir_all(&at).unwrap();
         let file = at.join("zażółć 🍡.txt");
         std::fs::write(&file, "x").unwrap();
-        let data = Items::of(std::slice::from_ref(&file)).unwrap().data().unwrap();
+        // From another folder, as a search finds them.
+        let other = at.join("below").join("other.txt");
+        std::fs::create_dir(at.join("below")).unwrap();
+        std::fs::write(&other, "x").unwrap();
+        let data = Items::of(&[file.clone(), other.clone()]).unwrap().data().unwrap();
 
         let heard: Rc<RefCell<Vec<(Hear, Over)>>> = Rc::default();
         let log = heard.clone();
@@ -318,8 +322,9 @@ mod tests {
         assert_eq!(effect, DROPEFFECT_NONE, "or its source would delete them");
 
         let heard = heard.borrow();
-        let same = |a: &PathBuf| std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(&file).unwrap();
-        assert!(matches!(&heard[0].0, Hear::Enter(files) if files.len() == 1 && same(&files[0])));
+        let same = |a: &PathBuf, b: &PathBuf| std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap();
+        let both = |files: &[PathBuf]| files.len() == 2 && same(&files[0], &file) && same(&files[1], &other);
+        assert!(matches!(&heard[0].0, Hear::Enter(files) if both(files)));
         assert!(heard[1].1.ctrl && heard[1].1.moves && !heard[2].1.moves && heard[2].1.copy);
         assert_eq!(heard.last().unwrap().0, Hear::Drop);
         std::fs::remove_dir_all(&at).unwrap();

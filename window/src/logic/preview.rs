@@ -174,8 +174,8 @@ impl State {
         if self.preview.as_ref().is_none_or(|preview| preview.on != of) || !self.may_preview() {
             return;
         }
-        let name = of.as_ref().and_then(|(path, _)| path.file_name());
-        let Some(index) = name.and_then(|name| self.position(name)) else { return };
+        let name = of.as_ref().and_then(|(path, _)| self.name_of(path));
+        let Some(index) = name.and_then(|name| self.position(&name)) else { return };
         let entry = self.entries[index].clone();
         if let Some(preview) = &mut self.preview {
             preview.show(of, entry, seen);

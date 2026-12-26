@@ -12,7 +12,7 @@ they are.
 
 **What works now:** one window for all folders, which opens where it was on the screens there are, with tabs in the title strip or the sidebar that come back
 after a restart, each with one folder or two side by side. It reads folders off the interface thread, follows their changes in
-place, sorts, goes back, forward and up, goes to typed paths, shows rows (with columns to
+place, sorts, goes back, forward and up, goes to typed paths, finds files here and below, shows rows (with columns to
 choose, move and widen) or a grid as each folder remembers it, or folders beside those that hold them, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders,
 favourites and drives, shows icons of programs and shortcuts, counts what is in folders, shows what is in a file with Space or beside the list, and small pictures of that in a grid, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders
@@ -57,6 +57,8 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
   What moves is moved by `frames.rs`, whose thread is there only while something does.
 - **An action is its key.** Whatever can be done goes into `logic/actions.rs` too, with other words for it, and its name and usual key into
   `core/src/keys.rs` and `docs/config.md` ([0022](docs/decisions/0022-actions.md), [0027](docs/decisions/0027-shortcuts.md)). Windows sends Ctrl, Shift and Alt as keys of their own first: test keys that way.
+- **A name can be a way.** What a search has found is an `Entry` whose `file_name` is the path below the folder. Go from a path to a row with `State::name_of`, never with
+  `Path::file_name` ([0031](docs/decisions/0031-finding.md)).
 - **The cursor belongs to a name, not a place.** After a refresh or a change it is on the same file, or on what took its place.
   What is chosen goes with its files too, and nothing is ever chosen in place of one that is gone.
 

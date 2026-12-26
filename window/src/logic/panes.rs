@@ -59,6 +59,7 @@ impl State {
         self.renaming = None;
         self.picking = None;
         self.menu = None;
+        self.leave_field();
         self.close_preview();
         self.question = None;
         self.notice = None;

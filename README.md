@@ -76,6 +76,7 @@ There is no release to download yet.
 | Ctrl+Shift+R, double click on it | name this tab |
 | Backspace, Alt+Up | the folder above |
 | Alt+Left, Alt+Right | back, forward |
+| Ctrl+F, or the magnifier | find files here and below while you type. `*.pdf`, `type:photo`, `size:>10MB` and `date:week` work too: see `docs/config.md`. Enter goes to the list, Escape ends it |
 | Ctrl+L, Alt+D, or a click beside the path | type a path. `~`, `%TEMP%` and `shell:startup` work too; Tab completes a folder's name |
 | Tab | to the places at the left, and back; of two folders side by side to the other one first |
 | Letters | the next name that starts with them |

@@ -388,6 +388,9 @@ impl Files {
         match self.state.pane(right) {
             Some(state) => {
                 let (hidden, parts) = (state.config.view.hidden, state.is_arriving());
+                if let Some(query) = state.query().cloned() {
+                    return self.desk.search(pane, state.here().to_path_buf(), query, hidden, state.order);
+                }
                 self.desk.read(pane, state.here().to_path_buf(), hidden, state.order, parts);
             }
             None => self.desk.leave(pane),
@@ -516,6 +519,16 @@ impl Files {
                 News::Changes { asked, changes } => {
                     if let Some(state) = self.answered(asked) {
                         state.changed(changes);
+                    }
+                }
+                News::More { asked, entries } => {
+                    if let Some(state) = self.answered(asked) {
+                        state.found_more(entries);
+                    }
+                }
+                News::Searched { asked, end } => {
+                    if let Some(state) = self.answered(asked) {
+                        state.searched(end);
                     }
                 }
                 News::Found { text, found } => {

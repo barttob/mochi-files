@@ -105,6 +105,37 @@ impl Fates {
     }
 }
 
+/// Puts `new` among `entries`, both in `order`, and keeps `marks` right. Of one that is in both, the new one stays. For many this
+/// takes a fraction of what `apply` does.
+pub fn merge(entries: &mut Vec<Entry>, new: Vec<Entry>, order: Order, marks: &mut [Mark]) {
+    let old = std::mem::replace(entries, Vec::with_capacity(entries.len() + new.len()));
+    let count = old.len();
+    let mut new = new.into_iter().peekable();
+    // In their order in the list, so that all of them are moved in one go.
+    let mut at: Vec<usize> = (0..marks.len()).collect();
+    at.sort_unstable_by_key(|&mark| marks[mark].index);
+    let mut at = at.into_iter().peekable();
+    for (i, entry) in old.into_iter().enumerate() {
+        while let Some(before) = new.next_if(|new| order.compare(new, &entry).is_lt()) {
+            entries.push(before);
+        }
+        while let Some(mark) = at.next_if(|&mark| marks[mark].index == i) {
+            marks[mark].index = entries.len();
+        }
+        match new.next_if(|new| order.compare(new, &entry).is_eq()) {
+            Some(mut new) => {
+                (new.chosen, new.kept) = (entry.chosen, entry.kept);
+                entries.push(new);
+            }
+            None => entries.push(entry),
+        }
+    }
+    entries.extend(new);
+    for mark in at {
+        marks[mark].index += entries.len() - count;
+    }
+}
+
 /// Makes `entries`, which are in `order`, what they are after `changes`, and keeps `marks` right. What was chosen
 /// stays chosen, under a new name too.
 pub fn apply(entries: &mut Vec<Entry>, changes: Vec<Change>, order: Order, marks: &mut [Mark]) {
@@ -271,5 +302,28 @@ mod tests {
             apply(&mut entries, changes, Order::default(), &mut [Mark::on_entry(5000)]);
             println!("{:?}", start.elapsed());
         }
+    }
+
+    #[test]
+    fn many_new_ones_go_where_they_belong_and_marks_with_their_entries() {
+        let entry = |name: &str| Entry::new(name.into(), !name.contains('.'), 0, 0, false);
+        let list = |names: &str| {
+            let mut out: Vec<Entry> = names.split_whitespace().map(entry).collect();
+            crate::entry::sort(&mut out, Order::default());
+            out
+        };
+        let mut entries = list("b d.txt f.txt");
+        entries[1].chosen = true;
+        let mut marks = [2, 0, 1, 3].map(Mark::on_entry);
+        merge(&mut entries, list("a c d.txt e.txt g.txt"), Order::default(), &mut marks);
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c", "d.txt", "e.txt", "f.txt", "g.txt"]);
+        assert!(entries[3].chosen);
+        assert_eq!(marks.map(|mark| mark.index), [5, 1, 3, 7]);
+        merge(&mut entries, Vec::new(), Order::default(), &mut marks);
+        assert_eq!((entries.len(), marks[0].index), (7, 5));
+        let mut none = Vec::new();
+        merge(&mut none, list("x y"), Order::default(), &mut []);
+        assert_eq!(none.len(), 2);
     }
 }

@@ -1,7 +1,7 @@
 //! Deleting from the window: into the Recycle Bin at once, and for good only after a question that says so.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use files_core::changes::Change;
@@ -107,8 +107,7 @@ impl State {
         let paths: Vec<PathBuf> = back.iter().map(|(path, _)| path.clone()).collect();
         let mut entries = back.into_iter();
         self.show_changes(&paths, |_| entries.next().map(|(_, entry)| Change::Is(entry)));
-        let here = paths.iter().filter(|path| path.parent() == Some(self.here()));
-        let here: HashSet<&OsStr> = here.filter_map(|path| path.file_name()).collect();
+        let here: HashSet<OsString> = paths.iter().filter_map(|path| self.name_of(path)).collect();
         let back = self.entries.iter().enumerate().filter(|(_, entry)| here.contains(entry.file_name()));
         let here: Vec<usize> = back.map(|(index, _)| index).collect();
         if let (Some(&first), false) = (here.first(), self.is_about_chosen()) {
@@ -135,8 +134,9 @@ impl State {
             for (folder, changes) in &folders {
                 let near = state.neighbours_mut().filter(|near| near.here() == *folder && !near.arriving);
                 near.for_each(|near| near.changed(changes.clone()));
-                if state.here() == *folder && !state.arriving {
-                    state.changed(changes.clone());
+                let here = if state.arriving { Vec::new() } else { state.changes_here(folder, changes) };
+                if !here.is_empty() {
+                    state.changed(here);
                 }
             }
         });

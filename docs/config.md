@@ -99,6 +99,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `redo` | `Ctrl+Y` | do again |
 | `choose_all` | `Ctrl+A` | choose everything |
 | `refresh` | `F5` | read the folder again |
+| `find` | `Ctrl+F` | find files in the folder and below |
 | `path` | `Ctrl+L` | type a path (Alt+D does too) |
 | `up` | `Alt+Up` | the folder above |
 | `back` | `Alt+Left` | back |
@@ -122,3 +123,22 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `jobs` | `Ctrl+J` | what is going on |
 | `actions` | `Ctrl+K` | the list of everything |
 | `update` | none | look for a newer version |
+
+## Finding files
+
+No setting, but the words that Ctrl+F knows. All that is written has to fit.
+
+| Written | Finds |
+| --- | --- |
+| `may report` | names with both words in them, in any order. Capitals do not matter |
+| `"may report"` | names with just that in them |
+| `*.pdf`, `img_????.jpg` | whole names: `*` is anything, `?` one character |
+| `type:pdf`, `type:jpg,png` | files with one of these endings |
+| `type:folder`, `file`, `photo`, `video`, `music`, `document`, `archive`, `program`, `code` | what people call them |
+| `size:10MB` | files that large or larger. `size:0` finds empty ones |
+| `size:>1.5GB`, `size:<100KB`, `size:1MB..20MB` | between these sizes |
+| `date:today`, `yesterday`, `week`, `month`, `year` | changed then, or in the last 7, 30 or 365 days |
+| `date:2026`, `date:2026-05`, `date:2026-05-17` | changed in that year or month, or on that day |
+| `date:>2026-05-17`, `date:<week`, `date:2024..2025` | after that, before that, between them |
+
+Hidden files are found only when they are shown (`[view] hidden`).

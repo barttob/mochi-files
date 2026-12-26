@@ -65,6 +65,9 @@ enum Subject {
     Step(Step),
     Crumb(PathBuf),
     Path,
+    /// The field to find files with, or the button for it; and what ends that.
+    Search,
+    SearchClose,
     Offers,
     Offer(String),
     Columns,
@@ -161,6 +164,13 @@ impl Draft<'_> {
             self.nodes[field].focusable = true;
             self.nodes[field].text = Some(typing.text.to_string());
             typed = Some(field);
+        } else if let Some(search) = &state.search {
+            let field = self.add(bar, Role::Field, Subject::Search, format!("Find in {} and below", state.title()));
+            self.nodes[field].rect = self.hit(&Target::Search);
+            self.nodes[field].focusable = true;
+            self.nodes[field].text = Some(search.text.to_string());
+            self.nodes[field].help = search.problem.clone().unwrap_or("Also by type:, size: and date:".into());
+            typed = search.typing.then_some(field);
         } else {
             let crumbs = state.crumbs();
             let last = crumbs.len() - 1;
@@ -184,6 +194,7 @@ impl Draft<'_> {
         };
         for (target, subject, name) in [
             (Target::Kind, Subject::Kind, kind),
+            (Target::SearchClose, Subject::SearchClose, "End the search"),
             (Target::Split, Subject::Split, "Two folders side by side"),
             (Target::ClosePane, Subject::ClosePane, "Close this folder"),
         ] {
@@ -780,6 +791,8 @@ impl Aloud {
             Subject::Again => Target::Again,
             Subject::Stop(number) => Target::Stop(*number),
             Subject::Kind => Target::Kind,
+            Subject::Search => Target::Search,
+            Subject::SearchClose => Target::SearchClose,
             Subject::Split => Target::Split,
             Subject::ClosePane => Target::ClosePane,
             Subject::Window
@@ -812,6 +825,7 @@ impl Aloud {
 fn items(state: &State) -> String {
     match state.entries.len() {
         _ if state.partial => "Reading…".into(),
+        _ if state.query().is_some() => state.found_words().unwrap_or_default(),
         0 => "Nothing in here".into(),
         1 => "1 item".into(),
         count => format!("{count} items"),
@@ -837,6 +851,9 @@ fn about(entry: &Entry, frame: &Frame) -> String {
     if !date.is_empty() {
         out.push_str(", changed ");
         out.push_str(&date);
+    }
+    if let Some(folder) = entry.folder_below() {
+        out.push_str(&format!(", in {}", folder.display()));
     }
     out
 }
@@ -872,6 +889,10 @@ fn remark(state: &State, frame: &Frame) -> Option<String> {
     }
     if let Some(typing) = &state.typing {
         return typing.offers.get(typing.offer?).cloned();
+    }
+    if let Some(search) = state.search.as_ref().filter(|search| search.typing) {
+        // How many there are, once that is known.
+        return search.problem.clone().or_else(|| state.found_words().filter(|_| !state.reading));
     }
     let chosen = state.chosen;
     let counted = || state.cursor.and_then(|i| state.entries.get(i)).is_some_and(|e| e.counted != Counted::No);
@@ -1125,6 +1146,18 @@ mod tests {
         assert!(state.preview.is_none());
         let (scene, said) = tell(&mut Aloud::default(), &mut sample("photo"), true);
         assert_eq!(said.as_deref(), Some("6000 × 4000"), "{:?}", focused(&scene));
+    }
+
+    #[test]
+    fn a_search_is_a_field_that_says_how_many_it_has_found_and_where() {
+        let mut state = sample("search");
+        let mut aloud = Aloud::default();
+        let (scene, said) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Find in Kyoto and below");
+        assert_eq!(said.as_deref(), Some("5 found, 1 folder could not be looked into"));
+        assert!(node(&scene, "tram to kyoto.mp4").help.ends_with(", in Food"));
+        aloud.act(&mut state, node(&scene, "End the search").id, Act::Do);
+        assert!(state.search.is_none());
     }
 
     #[test]

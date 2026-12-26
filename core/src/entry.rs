@@ -2,13 +2,14 @@
 
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 
 /// A file or folder in a listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     /// For showing. Not always the real one: see `file_name`.
     pub name: String,
-    /// The real name, kept only when it is not valid Unicode and `name` has stand-ins.
+    /// The real name, kept only when it is not valid Unicode and `name` has stand-ins, or when it is the way to a file below.
     real: Option<Box<OsStr>>,
     /// `name` in lower case, kept because sorting and typing ahead compare it all the time.
     key: String,
@@ -67,6 +68,24 @@ impl Entry {
     /// The name Windows knows it by, which tells it from every other in its folder.
     pub fn file_name(&self) -> &OsStr {
         self.real.as_deref().unwrap_or(OsStr::new(&self.name))
+    }
+
+    /// The same file in `folder` below the one that is shown, for what a search has found: its real name is the way there.
+    pub fn below(mut self, folder: &Path) -> Self {
+        let name = Path::new(self.file_name()).file_name().unwrap_or(self.file_name()).to_os_string();
+        let path = folder.join(&name).into_os_string();
+        self.real = (path != self.name.as_str()).then(|| path.into_boxed_os_str());
+        self
+    }
+
+    /// The folder it is in, below the one that is shown; None when it is in that itself.
+    pub fn folder_below(&self) -> Option<&Path> {
+        self.real.as_ref().and_then(|real| Path::new(real).parent()).filter(|folder| !folder.as_os_str().is_empty())
+    }
+
+    /// Its name in lower case.
+    pub(crate) fn key(&self) -> &str {
+        &self.key
     }
 
     /// The extension in lower case, without its dot; empty for folders and names without one.
