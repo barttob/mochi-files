@@ -84,6 +84,8 @@ pub struct Options {
     pub stands_file: Option<PathBuf>,
     /// Where what is going on is kept, if the settings want that.
     pub jobs_file: Option<PathBuf>,
+    /// The folder for the names on the drives, if the settings want them.
+    pub names: Option<PathBuf>,
     /// Folders opened from elsewhere come here, when this is the window for them.
     pub post: Option<Post>,
     /// Opened beside another.
@@ -126,6 +128,7 @@ struct Files {
     /// What is going on, for Mochi Shell, once that is wanted.
     keep_jobs: Option<Keep<String>>,
     jobs_file: Option<PathBuf>,
+    names: Option<PathBuf>,
     standing: Standing,
     /// Dropped after `keep`: whoever is the first window next reads what that has written.
     post: Option<Post>,
@@ -238,6 +241,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         favourites_then: Favourites::default(),
         keep_jobs: None,
         jobs_file: options.jobs_file,
+        names: options.names,
         standing,
         post: options.post,
         again: options.again,
@@ -388,8 +392,8 @@ impl Files {
         match self.state.pane(right) {
             Some(state) => {
                 let (hidden, parts) = (state.config.view.hidden, state.is_arriving());
-                if let Some(query) = state.query().cloned() {
-                    return self.desk.search(pane, state.here().to_path_buf(), query, hidden, state.order);
+                if let Some(text) = state.asked().map(String::from) {
+                    return self.desk.search(pane, state.here().to_path_buf(), text, hidden, state.order);
                 }
                 self.desk.read(pane, state.here().to_path_buf(), hidden, state.order, parts);
             }
@@ -598,6 +602,7 @@ impl Files {
                     self.ask(ask);
                 }
                 News::Settings(Ok(config)) => {
+                    self.desk.keep_index(config.find.index, self.names.clone());
                     let ask = self.state.set_config(config);
                     self.ask(ask);
                     self.fit();

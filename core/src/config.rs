@@ -14,6 +14,7 @@ use crate::keys::Keys;
 pub struct Config {
     pub view: View,
     pub tabs: Tabs,
+    pub find: Find,
     pub shell: Shell,
     pub updates: Updates,
     pub keys: Keys,
@@ -24,6 +25,13 @@ pub struct Config {
 pub struct Updates {
     /// GitHub is asked once a day for a newer version. Without it only when the user asks.
     pub daily: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Find {
+    /// The names on the drives are kept, so that finding files takes no time.
+    pub index: bool,
 }
 
 /// Together with Mochi Shell, while it runs.
@@ -110,6 +118,9 @@ pub const TEMPLATE: &str = "\
 # restore = true                # open the tabs of the last window again
 # sidebar = false               # tabs below the places in the sidebar, for those who have many
 
+# [find]
+# index = false                 # keep the names of all files on your drives, on this PC only, and find them at once
+
 # [shell]                       # only while Mochi Shell runs
 # peek = true                   # the Blob says that a long job is over, when you are elsewhere
 # jobs = false                  # keep jobs.txt, which says what is going on, for a Bit of your own
@@ -146,6 +157,7 @@ mod tests {
             .replace("# preview", "preview")
             .replace("# restore", "restore")
             .replace("# sidebar", "sidebar")
+            .replace("# index", "index")
             .replace("# peek", "peek")
             .replace("# jobs", "jobs")
             .replace("# daily", "daily")
@@ -156,6 +168,7 @@ mod tests {
         assert_eq!(written.view.remember, default.view.remember);
         assert_eq!((written.view.thumbnails, written.view.preview), (true, false));
         assert_eq!((&written.shell, &written.updates), (&default.shell, &default.updates));
+        assert_eq!((&written.find, written.find.index), (&default.find, false));
         assert!(crate::keys::COMMANDS.iter().all(|(name, _)| written.keys.of(name) == default.keys.of(name)));
         assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());
         assert_eq!(Config::parse(TEMPLATE).unwrap(), default);

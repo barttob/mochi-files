@@ -37,3 +37,4 @@ and hold here too unless one here says otherwise.
 | [0029](0029-preview.md) | Space shows what is in a file, and a helper looks into it | Accepted |
 | [0030](0030-thumbnails.md) | A grid shows what is in pictures, and the preview can stay beside the list | Accepted |
 | [0031](0031-finding.md) | Ctrl+F finds files here and below, and what is found is a list like any other | Accepted |
+| [0032](0032-index.md) | An index of the names on the drives, which catches up from the drives' own journals | Accepted |

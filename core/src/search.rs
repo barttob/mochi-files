@@ -1,7 +1,7 @@
 //! What a search looks for: parts of names, and what `type:`, `size:` and `date:` say. Dates stay as they are written until
 //! `Query::by` gives them the clock.
 
-use crate::entry::Entry;
+use crate::entry::{Entry, extension};
 
 /// Kinds of files by the words people have for them.
 const GROUPS: [(&[&str], &[&str]); 7] = [
@@ -79,6 +79,22 @@ pub struct Filter {
     query: Query,
     /// Seconds since 1970-01-01 UTC: from the first, before the second.
     changed: Option<(i64, i64)>,
+}
+
+/// What a search looks at of a file or folder.
+#[derive(Clone, Copy, Debug)]
+pub struct Known<'a> {
+    /// Its name in lower case.
+    pub key: &'a str,
+    pub folder: bool,
+    pub size: u64,
+    pub modified: i64,
+}
+
+impl<'a> From<&'a Entry> for Known<'a> {
+    fn from(entry: &'a Entry) -> Self {
+        Self { key: entry.key(), folder: entry.folder, size: entry.size, modified: entry.modified }
+    }
 }
 
 /// The clock where the user is.
@@ -284,12 +300,13 @@ impl Type {
         }
     }
 
-    fn has(&self, entry: &Entry) -> bool {
+    fn has(&self, entry: &Known) -> bool {
+        let extension = || extension(entry.key, entry.folder);
         match self {
             Self::Folder => entry.folder,
             Self::File => !entry.folder,
-            Self::Group(group) => group.contains(&entry.extension()),
-            Self::Extension(extension) => !entry.folder && entry.extension() == extension,
+            Self::Group(group) => group.contains(&extension()),
+            Self::Extension(wanted) => !entry.folder && extension() == wanted,
         }
     }
 }
@@ -317,11 +334,11 @@ fn whole(pattern: &[char], name: &str) -> bool {
 }
 
 impl Filter {
-    pub fn has(&self, entry: &Entry) -> bool {
+    pub fn has(&self, entry: &Known) -> bool {
         let query = &self.query;
         let named = |word: &Word| match word {
-            Word::Part(part) => entry.key().contains(part.as_str()),
-            Word::Whole(pattern) => whole(pattern, entry.key()),
+            Word::Part(part) => entry.key.contains(part.as_str()),
+            Word::Whole(pattern) => whole(pattern, entry.key),
         };
         query.words.iter().all(named)
             && (query.types.is_empty() || query.types.iter().any(|kind| kind.has(entry)))
@@ -352,7 +369,8 @@ mod tests {
                 Some((Day::On(day), _)) => day,
                 _ => panic!("{at}"),
             });
-            filter.has(&Entry::new(name.clone().into(), !name.contains('.'), size, begins(changed), false))
+            let entry = Entry::new(name.clone().into(), !name.contains('.'), size, begins(changed), false);
+            filter.has(&Known::from(&entry))
         };
         names.split(' ').filter(is).collect::<Vec<_>>().join(" ")
     }

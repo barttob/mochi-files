@@ -15,6 +15,7 @@ mod follow;
 pub mod hand;
 mod helper;
 pub mod icons;
+pub mod index;
 pub mod keep;
 mod mochi;
 mod pipe;
@@ -35,7 +36,7 @@ use std::time::{Duration, Instant};
 
 use files_core::changes::Change;
 use files_core::config::Config;
-use files_core::entry::{Entry, Order};
+use files_core::entry::{Entry, Order, sort};
 use files_core::favourites::Favourites;
 use files_core::names;
 use files_core::search::Query;
@@ -259,6 +260,9 @@ pub struct Desk {
     previews: Option<Sender<preview::Wanted>>,
     /// The same for small pictures of what is in files.
     thumbs: Option<Sender<icons::Wanted>>,
+    /// The names on the drives, if the user wants that, and what was wanted last.
+    index: Arc<index::Index>,
+    indexed: Option<bool>,
     changes: Changes,
     /// To the thread that uses the clipboard, once something was copied or pasted.
     clips: Option<Sender<Clip>>,
@@ -291,6 +295,8 @@ impl Desk {
             icons: None,
             previews: None,
             thumbs: None,
+            index: Arc::default(),
+            indexed: None,
             changes: Changes::default(),
             clips: None,
             _settings: None,
@@ -319,14 +325,22 @@ impl Desk {
         self.panes[pane] = now;
     }
 
-    /// Asks for what `query` finds in `folder` and below, for the pane 0 or 1: `News::Part`, `News::More` as often as there are
+    /// Asks for what `text` finds in `folder` and below, for the pane 0 or 1: `News::Part`, `News::More` as often as there are
     /// more, and `News::Searched`. Ends the read before it in that pane. Changes made meanwhile are not followed.
-    pub fn search(&mut self, pane: usize, folder: PathBuf, query: Query, hidden: bool, order: Order) {
+    pub fn search(&mut self, pane: usize, folder: PathBuf, text: String, hidden: bool, order: Order) {
         self.leave(pane);
         self.panes[pane].folder.clone_from(&folder);
-        let (asked, latest) = (self.asked, self.panes[pane].latest.clone());
+        let (asked, latest, index) = (self.asked, self.panes[pane].latest.clone(), self.index.clone());
         self.work("files-search", move |tell| {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
+            if let Some((mut entries, end)) = index.find(&folder, &text, hidden, &overtaken) {
+                sort(&mut entries, order);
+                tell(News::Part { asked, entries });
+                tell(News::Searched { asked, end });
+                return;
+            }
+            // One that is wrong is never asked for.
+            let Some(query) = Query::parse(&text).ok().filter(|_| !overtaken()) else { return };
             search::run(&folder, query, hidden, order, &overtaken, &|told| {
                 tell(match told {
                     search::Told::First(entries) => News::Part { asked, entries },
@@ -335,6 +349,14 @@ impl Desk {
                 });
             });
         });
+    }
+
+    /// Whether there is to be an index of the names on the drives, with its files in `folder`.
+    pub fn keep_index(&mut self, wanted: bool, folder: Option<PathBuf>) {
+        if self.indexed.replace(wanted) != Some(wanted) {
+            let index = self.index.clone();
+            self.work("files-index", move |_| index.set(wanted, folder));
+        }
     }
 
     /// The same for a folder in a column beside them, as long as `keep_beside` names the number this gives.

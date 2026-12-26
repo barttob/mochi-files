@@ -20,6 +20,8 @@ pub struct Search {
     pub typing: bool,
     /// What the list shows, or will show. None while nothing is asked for: then it is the folder.
     query: Option<Query>,
+    /// The text it was made of.
+    asked: String,
     /// What is wrong with the text. The list stays that of the last one that was right.
     pub problem: Option<String>,
     /// Another text than the last was asked for: the list begins anew with it.
@@ -33,6 +35,11 @@ impl State {
     /// What the list is to show in place of the folder.
     pub fn query(&self) -> Option<&Query> {
         self.search.as_ref()?.query.as_ref()
+    }
+
+    /// The same as it was written.
+    pub fn asked(&self) -> Option<&str> {
+        self.query().and(self.search.as_ref()).map(|search| search.asked.as_str())
     }
 
     /// Goes to the field, which is there from now on.
@@ -89,7 +96,7 @@ impl State {
             self.coming = Kind::Columns;
         }
         if search.query.is_some() {
-            self.searched_before = Some((self.of.clone(), search.text.to_string()));
+            self.searched_before = Some((self.of.clone(), search.asked));
         }
     }
 
@@ -101,8 +108,8 @@ impl State {
         if in_columns {
             self.coming = Kind::Details;
         }
-        let text = Editor::from(text.as_str());
-        self.search = Some(Search { text, query: Some(query), in_columns, ..Search::default() });
+        let (text, asked) = (Editor::from(text.as_str()), text);
+        self.search = Some(Search { text, query: Some(query), asked, in_columns, ..Search::default() });
         self.wanted = self.name_of(from);
     }
 
@@ -133,6 +140,7 @@ impl State {
             return None;
         }
         (search.query, search.anew, search.end) = (query, true, Searched::default());
+        search.asked = search.text.to_string();
         Some(self.refresh())
     }
 

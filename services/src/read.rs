@@ -11,7 +11,7 @@ use files_core::entry::Entry;
 const READ_ONLY: u32 = 0x1;
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
-const FOLDER: u32 = 0x10;
+pub(crate) const FOLDER: u32 = 0x10;
 /// OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: looking into one would download it.
 pub(crate) const ONLINE_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 /// Kinds of files that bring an icon.
@@ -72,7 +72,7 @@ pub(crate) fn entry(name: OsString, attributes: u32, size: u64, written: u64, hi
         return None;
     }
     let folder = attributes & FOLDER != 0;
-    let modified = (written / 10_000_000) as i64 - TO_1970;
+    let modified = seconds(written);
     let mut entry = Entry::new(name, folder, if folder { 0 } else { size }, modified, is_hidden);
     // Windows looks for a folder's own icon only when it has one of these marks, and so does this.
     let own = if folder { attributes & (READ_ONLY | SYSTEM) != 0 } else { OWN_ICON.contains(&entry.extension()) };
@@ -80,6 +80,11 @@ pub(crate) fn entry(name: OsString, attributes: u32, size: u64, written: u64, hi
     entry.own_icon = own && here;
     entry.pictured = !folder && here && PICTURED.contains(&entry.extension());
     Some(entry)
+}
+
+/// A time of Windows' in seconds since 1970-01-01.
+pub(crate) fn seconds(written: u64) -> i64 {
+    (written / 10_000_000) as i64 - TO_1970
 }
 
 /// Why a folder cannot be read, for people.

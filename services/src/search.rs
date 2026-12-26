@@ -29,7 +29,7 @@ const NEXT: Duration = Duration::from_millis(100);
 /// So much longer for each one there is already, since the whole list is gone through again.
 const EACH: Duration = Duration::from_micros(2);
 /// RECALL_ON_OPEN on a folder: what is in it is not known on this PC.
-const FOLDER_ONLINE: u32 = 0x4_0000;
+pub(crate) const FOLDER_ONLINE: u32 = 0x4_0000;
 
 /// What there is to tell of a search.
 #[derive(Debug)]
@@ -131,7 +131,7 @@ impl Search<'_> {
                     had.missed = true;
                 }
             }
-            if self.filter.has(&found) {
+            if self.filter.has(&(&found).into()) {
                 had.found.push(found.below(folder));
             }
         }
@@ -181,6 +181,14 @@ impl Teller<'_> {
     }
 }
 
+/// `query` by the clock where the user is.
+pub(crate) fn filter(query: Query) -> Filter {
+    let (year, month, day) = dates::today();
+    let today = search::day(year, month, day).unwrap_or(0);
+    let begins = |day| dates::begins(search::date(day)).unwrap_or(day * 86_400);
+    query.by(&Clock { today, begins: &begins })
+}
+
 /// Finds what `query` asks for in `root` and below, until it is `overtaken`. Hidden files count only when they are shown.
 pub(crate) fn run(
     root: &Path,
@@ -190,10 +198,7 @@ pub(crate) fn run(
     overtaken: &dyn Fn() -> bool,
     tell: &dyn Fn(Told),
 ) {
-    let (year, month, day) = dates::today();
-    let today = search::day(year, month, day).unwrap_or(0);
-    let begins = |day| dates::begins(search::date(day)).unwrap_or(day * 86_400);
-    let filter = query.by(&Clock { today, begins: &begins });
+    let filter = filter(query);
     let first = Waiting { folders: [PathBuf::new()].into(), busy: 0 };
     let (waiting, news, ended) = (Mutex::new(first), Condvar::new(), AtomicBool::new(false));
     let search = &Search { root, filter, hidden, waiting, news, ended };

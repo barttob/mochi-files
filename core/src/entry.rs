@@ -43,6 +43,14 @@ pub enum Counted {
     Done,
 }
 
+/// The same of a name in lower case.
+pub(crate) fn extension(key: &str, folder: bool) -> &str {
+    match key.rsplit_once('.') {
+        Some((stem, extension)) if !folder && !stem.is_empty() => extension,
+        _ => "",
+    }
+}
+
 impl Entry {
     pub fn new(name: OsString, folder: bool, size: u64, modified: i64, hidden: bool) -> Self {
         let (name, real) = match name.into_string() {
@@ -90,10 +98,7 @@ impl Entry {
 
     /// The extension in lower case, without its dot; empty for folders and names without one.
     pub fn extension(&self) -> &str {
-        match self.key.rsplit_once('.') {
-            Some((stem, extension)) if !self.folder && !stem.is_empty() => extension,
-            _ => "",
-        }
+        extension(&self.key, self.folder)
     }
 
     /// What it is in words, such as `PDF file`.

@@ -135,7 +135,7 @@ fn run(file: &Path, sessions: &Receiver<Option<String>>, settle: Duration) {
 }
 
 /// Writes a new file beside `file` and then gives it the name, so that a crash never leaves half of one.
-fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }

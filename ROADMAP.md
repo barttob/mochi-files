@@ -164,7 +164,8 @@ reports and the privacy page are there.
 - [x] Ctrl+F finds in this folder and below as you type; with `type:`, `size:` and `date:`
   - [ ] Tried: a server, a hard disk, a cloud drive, Narrator
   - [ ] Other names for several files that were found in different folders
-- [ ] An index of names for the drives, kept up to date, at low priority; off means no process and no file
+- [x] An index of names for the drives, kept up to date, at low priority; off means no process and no file
+  - [ ] Tried: a hard disk, ejecting a drive, ReFS
 - [ ] The shell's Pop can ask it (a change in the shell)
 - [ ] Opening folders with this program instead of Explorer, Win+E too, back with one click and on uninstalling
 - [ ] `docs/system-changes.md`: every key it writes and what undoes it

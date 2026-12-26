@@ -34,7 +34,7 @@ Deleted files are in Windows' Recycle Bin. Mochi Files keeps no list of them onc
 | Your wallpaper, Windows' dark mode and accent colour | for its colours |
 
 Finding files (Ctrl+F) reads the names, sizes and dates in the folder and all below it, on a server too when the folder is on one. No file is opened, and neither
-what you look for nor what is found is kept.
+what you look for nor what is found is kept. Only with `[find] index = true` are the names kept: see below.
 
 A file is read to show what is in it only when you press Space on it or choose "Look into it", and while that is open each one the cursor goes to. Nothing of
 it is kept by Mochi Files. Of a film, and other files it does not know, it asks Windows for the thumbnail, which Windows may keep, as for Explorer. Files that are only online are
@@ -53,6 +53,7 @@ their thumbnails; `[view] thumbnails = false` ends that.
 | `%LOCALAPPDATA%\MochiFiles\favourites.txt` | the folders you put in the sidebar and what you call them there, as plain text. Removing the last one deletes the file. `favourites.unreadable` as above |
 | `%LOCALAPPDATA%\MochiFiles\window.txt` | where the window was on each of the last 20 sets of screens: their places, sizes and scales, and the window's. `window.unreadable` as above |
 | `%LOCALAPPDATA%\MochiFiles\jobs.txt` | only with `[shell] jobs = true`: what is being copied, moved or deleted just now and where to, in one line of plain text. Empty when nothing is. Switching it off deletes the file |
+| `%LOCALAPPDATA%\MochiFiles\names` | only with `[find] index = true`: a file for each drive with the names, sizes and dates of all files and folders on it that you may see, with no text from inside them. **Whoever can read your files can read this list too.** Setting it back to `false` deletes them |
 | `%LOCALAPPDATA%\MochiFiles\crashes` | when Mochi Files ends by itself: the time, the version, and where in the program it happened. The words of the mistake may name a file. The last 20 are kept. **Nothing sends them**; each says where to, if you want to |
 | `%LOCALAPPDATA%\MochiFiles\update-check.txt`, `update` | when a newer version was looked for last, and a downloaded one until it is installed |
 

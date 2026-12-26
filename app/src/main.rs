@@ -32,6 +32,7 @@ fn main() -> ExitCode {
         Role::Thumbs => Some(files_services::icons::PICTURES),
         Role::Preview => Some(files_services::preview::ROLE),
         Role::Shell => Some(files_services::shell::ROLE),
+        Role::Index(_) => Some(files_services::index::ROLE),
         Role::Admin(_) => Some(files_services::ADMIN),
         _ => None,
     };
@@ -62,6 +63,7 @@ fn main() -> ExitCode {
             let favourites_file = file("favourites.txt").filter(|_| !alone);
             let stands_file = file("window.txt").filter(|_| !alone);
             let jobs_file = file("jobs.txt").filter(|_| !alone);
+            let names = file("names").filter(|_| !alone);
             let mut again = vec!["--new-window".into()];
             if let Some(config) = &config {
                 again.extend(["--config".into(), config.into()]);
@@ -86,6 +88,7 @@ fn main() -> ExitCode {
                 stands,
                 stands_file: stands_file.filter(|_| post.is_some()),
                 jobs_file,
+                names,
                 post,
                 new_window,
                 again,
@@ -100,6 +103,7 @@ fn main() -> ExitCode {
         Role::Thumbs => files_services::icons::help_pictures().map_err(|error| error.to_string()),
         Role::Preview => files_services::preview::help().map_err(|error| error.to_string()),
         Role::Shell => files_services::shell::help().map_err(|error| error.to_string()),
+        Role::Index(folder) => files_services::index::help(folder).map_err(|error| error.to_string()),
         Role::Admin(name) => files_services::help_admin(&name).map_err(|error| error.to_string()),
         Role::Setup(kind) => setup::run(kind).map_err(|error| error.to_string()).and_then(|removed| {
             // The last thing done: it goes once this process has ended.

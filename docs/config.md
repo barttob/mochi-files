@@ -23,6 +23,15 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 | `restore` | `true` | `false` begins with one tab each time, keeps no list of tabs and deletes the last one |
 | `sidebar` | `false` | `true` shows the tabs in the sidebar, below the places. A window too narrow for a sidebar has them in the title strip |
 
+## [find]
+
+| Option | Default | Values |
+| --- | --- | --- |
+| `index` | `false` | `true` keeps the names of all files on the drives in your PC, so that Ctrl+F finds them at once. That takes about 55 MB on the disk, and of memory while a window is open, for each million files. `false` ends that and deletes them |
+
+It works on drives with NTFS that keep a journal of their changes, as `C:` always does. Others are searched as before: folder by folder. For a drive of your own, an administrator can begin one
+with `fsutil usn createjournal m=33554432 a=4194304 D:`.
+
 ## [shell]
 
 What Mochi Files does together with Mochi Shell, while that runs. Without it nothing here has an effect, but for the file.
@@ -126,7 +135,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 
 ## Finding files
 
-No setting, but the words that Ctrl+F knows. All that is written has to fit.
+The words that Ctrl+F knows. All that is written has to fit.
 
 | Written | Finds |
 | --- | --- |
