@@ -1879,6 +1879,7 @@ pub fn summary(state: &State) -> String {
     };
     let chosen = state.chosen;
     let what = match chosen.count {
+        0 if state.archived => return format!("{count}   ·   In an archive: they can be copied out, not changed"),
         0 => return count,
         1 => {
             // Nearly always the one under the cursor; the whole list is long to go through for each frame.
@@ -1920,6 +1921,7 @@ fn action_glyph(action: Action) -> char {
         Action::Cut => '\u{E8C6}',
         Action::Copy => glyph::COPY,
         Action::CopyPath => glyph::LINK,
+        Action::Unpack => ARCHIVE,
         Action::Rename | Action::NameTab => glyph::EDIT,
         Action::Delete | Action::DeleteForGood => glyph::DELETE,
         Action::Preview | Action::PreviewBeside => glyph::PICTURE,
@@ -1953,6 +1955,9 @@ fn action_glyph(action: Action) -> char {
     }
 }
 
+/// Windows' sign for an archive.
+const ARCHIVE: char = '\u{F012}';
+
 fn glyph_of(entry: &Entry, theme: &Theme) -> (char, Rgba) {
     if entry.folder {
         return (glyph::FOLDER, theme.palette.accent);
@@ -1964,6 +1969,7 @@ fn glyph_of(entry: &Entry, theme: &Theme) -> (char, Rgba) {
         "exe" | "msi" => glyph::APP,
         "ps1" | "cmd" | "bat" | "sh" => glyph::TERMINAL,
         "lnk" | "url" => glyph::LINK,
+        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "zst" => ARCHIVE,
         _ => glyph::FILE,
     };
     (glyph, theme.palette.text_muted)
@@ -2245,6 +2251,12 @@ pub fn samples() -> Vec<(&'static str, State)> {
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
     typing.offered(r"~\Pictures\", ["Kyoto", "Kyoto 2024", "Kobe, two days"].map(String::from).into());
     typing.typing.as_mut().expect("just opened").offer = Some(1);
+    let mut archive = State::new(r"C:\Users\mochi\Downloads\Kyoto.zip".into());
+    archive.places.clone_from(&list.places);
+    archive.archived = true;
+    let folder = |name: &str| Entry::new(name.into(), true, 0, 1_798_200_000, false);
+    let files = vec![folder("photos"), file("tickets.pdf", 184_000, 3), file("older.zip", 5_400_000, 9)];
+    archive.listed(Ok(files));
     vec![
         ("list", list),
         ("several", several),
@@ -2280,6 +2292,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("kept", kept),
         ("typing", typing),
         ("search", search),
+        ("archive", archive),
         ("empty", empty),
         ("gone", gone),
     ]

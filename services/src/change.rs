@@ -32,12 +32,15 @@ pub use bring::{Answer, Clash, Replace, Reply};
 use many::Named;
 
 use crate::copy::{Step, erase};
-use crate::read;
+use crate::{archive, read};
 
 /// How often a free name is looked for.
 const TRIES: u32 = 10_000;
 /// How long a folder is tried again that this program itself held, by watching one below it.
 const HELD: Duration = Duration::from_secs(1);
+
+/// Said whenever somebody tries.
+pub const CLOSED: &str = "Nothing can be changed in an archive. Copy out of it what you need";
 
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_SHARING_VIOLATION: i32 = 32;
@@ -77,6 +80,8 @@ pub enum Job {
         /// The number of the clipboard they were cut to, which is to forget them once they are there.
         cut: Option<u32>,
     },
+    /// Unpack these archives, each beside itself under a name that is free.
+    Unpack(Vec<PathBuf>),
     /// Undo the last job, and do the last one undone again.
     Undo,
     Redo,
@@ -85,6 +90,20 @@ pub enum Job {
 }
 
 impl Job {
+    /// Whether it would change something in an archive, which nothing here does.
+    fn is_closed(&self) -> bool {
+        match self {
+            Self::NewFolder(folder) | Self::NewFile(folder) => archive::is(folder),
+            Self::Rename { from, .. } => archive::has(from),
+            Self::RenameAll(pairs) => pairs.first().is_some_and(|(from, _)| archive::has(from)),
+            Self::Delete { paths, .. } => paths.iter().any(|path| archive::has(path)),
+            Self::Copy { into, .. } => archive::is(into),
+            Self::Move { paths, into, .. } => archive::is(into) || paths.iter().any(|path| archive::has(path)),
+            Self::AsAdmin(job) => job.is_closed(),
+            Self::Unpack(_) | Self::Undo | Self::Redo => false,
+        }
+    }
+
     /// What it does, whoever does it.
     pub fn inner(&self) -> &Self {
         match self {
@@ -347,6 +366,9 @@ impl<'a> Changer<'a> {
     pub(crate) fn run(&mut self, job: Job, let_go: &dyn Fn(&Path) -> bool) -> Told {
         self.at += 1;
         (self.again, self.rights) = (None, false);
+        if job.is_closed() {
+            return Told::Refused { job, problem: CLOSED.into() };
+        }
         let done = match &job {
             Job::NewFolder(folder) => self.new_one(folder, true),
             Job::NewFile(folder) => self.new_one(folder, false),
@@ -375,6 +397,7 @@ impl<'a> Changer<'a> {
                 }
                 Ok(told)
             }
+            Job::Unpack(paths) => Ok(self.unpack_all(paths, let_go)),
             Job::Undo => self.undo(let_go),
             Job::Redo => self.redo(let_go),
             // With what rights is not for this to say.
@@ -1259,6 +1282,76 @@ pub(crate) mod tests {
         }
         assert_eq!((names(&locked), folder.names()), ("a".into(), "a, b, locked".into()));
         assert_eq!(fs::read(locked.join("a")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn files_come_out_of_an_archive_and_never_into_one() {
+        let folder = Folder::new("archive");
+        let zip = folder.at("Pack.zip");
+        archive::tests::make(&zip, &[("a.txt", "from the archive"), ("dir/in/b.txt", "b"), ("dir/empty/", "")]);
+        let before = fs::read(&zip).unwrap();
+        fs::create_dir(folder.at("to")).unwrap();
+        fs::write(folder.at("to").join("a.txt"), "mine").unwrap();
+        let both = |_: Clash| Some(Reply { answer: Answer::KeepBoth, all: true });
+        let mut all = Changer { ask: &both, ..changer() };
+        let mut run = |job: Job| all.run(job, &never);
+        let inside = [zip.join("a.txt"), zip.join("dir")].to_vec();
+        run(Job::Copy { paths: inside.clone(), into: folder.at("to") });
+        let to = |name: &str| folder.at("to").join(name);
+        assert_eq!(names(&folder.at("to")), "a (2).txt, a.txt, dir");
+        assert_eq!(fs::read(to("a (2).txt")).unwrap(), b"from the archive");
+        assert_eq!((fs::read(to("a.txt")).unwrap(), names(&to("dir"))), (b"mine".to_vec(), "empty, in".into()));
+        assert_eq!(fs::read(to(r"dir\in\b.txt")).unwrap(), b"b");
+        // 2026-05-17 12:30:10 by the clock here, for what the archive dates.
+        let date = |path: PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(date(to("a (2).txt")), date(to(r"dir\empty")));
+        assert_eq!(deleted(run(Job::Undo)), (2, 0, None));
+        assert_eq!(names(&folder.at("to")), "a.txt");
+        run(Job::Redo);
+        assert_eq!(names(&folder.at("to")), "a (2).txt, a.txt, dir");
+
+        for job in [
+            Job::Copy { paths: vec![to("a.txt")], into: zip.clone() },
+            Job::Move { paths: vec![to("a.txt")], into: zip.join("dir"), cut: None },
+            Job::Move { paths: inside.clone(), into: folder.at("to"), cut: None },
+            Job::Delete { paths: inside.clone(), for_good: true },
+            Job::Delete { paths: inside, for_good: false },
+            Job::NewFolder(zip.clone()),
+            Job::NewFile(zip.join("dir")),
+            Job::Rename { from: zip.join("a.txt"), to: zip.join("b.txt") },
+        ] {
+            assert_eq!(refused(run(job)), CLOSED);
+        }
+        assert_eq!((fs::read(&zip).unwrap(), fs::read(to("a.txt")).unwrap()), (before, b"mine".to_vec()));
+    }
+
+    #[test]
+    fn an_archive_is_unpacked_beside_itself_whole_or_not_at_all() {
+        let folder = Folder::new("unpack");
+        let mut all = changer();
+        let mut run = |job: Job| all.run(job, &never);
+        archive::tests::make(&folder.at("Pack.zip"), &[("a", "1"), ("b", "2")]);
+        fs::write(folder.at("broken.zip"), "PK").unwrap();
+        fs::write(folder.at("Pack"), "a file of the user's").unwrap();
+        let both = Job::Unpack(vec![folder.at("Pack.zip"), folder.at("broken.zip")]);
+        let (files, problem) = brought(run(both));
+        assert_eq!(files, [(false, "Pack (2)".into())]);
+        assert!(problem.is_some_and(|words| words.contains("broken.zip cannot be unpacked: ")));
+        assert_eq!(names(&folder.at("Pack (2)")), "a, b");
+        for _ in 0..2 {
+            assert_eq!(deleted(run(Job::Undo)), (1, 0, None));
+            assert_eq!(folder.names(), "Pack, Pack.zip, broken.zip");
+            run(Job::Redo);
+            assert_eq!(names(&folder.at("Pack (2)")), "a, b", "unpacked again, and not the archive copied");
+        }
+        // One damaged byte in the second file: nothing of the first stays.
+        let mut bytes = fs::read(folder.at("Pack.zip")).unwrap();
+        let at = bytes.windows(4).rposition(|four| four == b"???2").unwrap() + 3;
+        bytes[at] = b'3';
+        fs::write(folder.at("Pack.zip"), bytes).unwrap();
+        let (files, problem) = brought(run(Job::Unpack(vec![folder.at("Pack.zip")])));
+        assert!(files.is_empty() && problem.is_some_and(|words| words == "b cannot be unpacked: it is damaged"));
+        assert_eq!(folder.names(), "Pack, Pack (2), Pack.zip, broken.zip");
     }
 
     #[test]

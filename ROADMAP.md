@@ -177,7 +177,11 @@ reports and the privacy page are there.
 
 ## Phase 7: made to fit
 
-- [ ] Archives open like folders: ZIP first, with a decision record for the dependency or its absence
+- [x] ZIP files open like folders, and are unpacked beside themselves; without a dependency ([0034](docs/decisions/0034-archives.md))
+  - [ ] Tried: a file opened from one with its program, a server, hundreds of thousands of files, Narrator
+  - [ ] Copied and dragged out of one to other programs
+  - [ ] 7z, RAR and tar, to look into and unpack
+  - [ ] Making a ZIP file
 - [ ] A settings window like Tune, or a section in Tune: decide with a record
 - [ ] What the bars and the sidebar show, arranged by dragging
 - [ ] Rules for folders: which view, order and columns, by what is in them

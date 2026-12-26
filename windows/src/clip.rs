@@ -17,7 +17,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::Shell::{CFSTR_PREFERREDDROPEFFECT, DROPFILES, DragQueryFileW, HDROP};
-use windows::core::{Error, Result};
+use windows::core::{Error, Result, w};
 
 /// Windows' numbers for text and for a list of paths.
 const CF_UNICODETEXT: u32 = 13;
@@ -92,17 +92,36 @@ fn put(format: u32, bytes: &[u8]) -> Result<()> {
 
 /// Puts these files on the clipboard, to be copied or, when `cut`, moved. Gives its number with them.
 pub fn set(paths: &[PathBuf], cut: bool) -> Result<u32> {
-    let mut list = vec![0u8; size_of::<DROPFILES>()];
-    list[offset_of!(DROPFILES, pFiles)] = size_of::<DROPFILES>() as u8;
-    list[offset_of!(DROPFILES, fWide)] = 1;
-    let units = paths.iter().flat_map(|path| path.as_os_str().encode_wide().chain([0])).chain([0]);
-    list.extend(units.flat_map(u16::to_le_bytes));
+    let list = list(paths);
     let _open = Opened::new()?;
     unsafe { EmptyClipboard() }?;
     // First, since files without it would be copied.
     put(effect(), &(if cut { MOVE } else { COPY | LINK }).to_le_bytes())?;
     put(CF_HDROP, &list)?;
     Ok(sequence())
+}
+
+/// Puts files that are in archives on the clipboard, to be copied. Only this program knows such paths, so others are not offered
+/// any files at all.
+pub fn set_archived(paths: &[PathBuf]) -> Result<u32> {
+    let list = list(paths);
+    let _open = Opened::new()?;
+    unsafe { EmptyClipboard() }?;
+    put(archived(), &list)?;
+    Ok(sequence())
+}
+
+fn archived() -> u32 {
+    unsafe { RegisterClipboardFormatW(w!("MochiFiles.Archived")) }
+}
+
+fn list(paths: &[PathBuf]) -> Vec<u8> {
+    let mut list = vec![0u8; size_of::<DROPFILES>()];
+    list[offset_of!(DROPFILES, pFiles)] = size_of::<DROPFILES>() as u8;
+    list[offset_of!(DROPFILES, fWide)] = 1;
+    let units = paths.iter().flat_map(|path| path.as_os_str().encode_wide().chain([0])).chain([0]);
+    list.extend(units.flat_map(u16::to_le_bytes));
+    list
 }
 
 /// Puts `text` on the clipboard, letter for letter even where it is not valid Unicode.
@@ -120,10 +139,9 @@ fn effect() -> u32 {
 /// The files on the clipboard, if there are any.
 pub fn get() -> Result<Option<Files>> {
     let _open = Opened::new()?;
-    if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_err() {
-        return Ok(None);
-    }
-    let list = HDROP(unsafe { GetClipboardData(CF_HDROP) }?.0);
+    let there = |format: &u32| unsafe { IsClipboardFormatAvailable(*format) }.is_ok();
+    let Some(format) = [CF_HDROP, archived()].into_iter().find(there) else { return Ok(None) };
+    let list = HDROP(unsafe { GetClipboardData(format) }?.0);
     Ok(Some(Files {
         // SAFETY: the list is valid while the clipboard is open.
         paths: unsafe { listed(list) },

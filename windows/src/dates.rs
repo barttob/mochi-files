@@ -35,8 +35,27 @@ pub fn begins(day: (i64, i64, i64)) -> Option<i64> {
 }
 
 fn begins_in((year, month, day): (i64, i64, i64), zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>) -> Option<i64> {
-    let local =
-        SYSTEMTIME { wYear: year.try_into().ok()?, wMonth: month as u16, wDay: day as u16, ..Default::default() };
+    utc([year.try_into().ok()?, month as u16, day as u16, 0, 0, 0], zone)
+}
+
+/// When the user's clock showed this year, month, day, hour, minute and second, in seconds since 1970-01-01 UTC.
+pub fn at(clock: [u16; 6]) -> Option<i64> {
+    utc(clock, None)
+}
+
+fn utc(
+    [year, month, day, hour, minute, second]: [u16; 6],
+    zone: Option<&DYNAMIC_TIME_ZONE_INFORMATION>,
+) -> Option<i64> {
+    let local = SYSTEMTIME {
+        wYear: year,
+        wMonth: month,
+        wDay: day,
+        wHour: hour,
+        wMinute: minute,
+        wSecond: second,
+        ..Default::default()
+    };
     let (mut utc, mut file) = (SYSTEMTIME::default(), FILETIME::default());
     unsafe { TzSpecificLocalTimeToSystemTimeEx(zone.map(std::ptr::from_ref), &local, &mut utc) }.ok()?;
     unsafe { SystemTimeToFileTime(&utc, &mut file) }.ok()?;
@@ -102,5 +121,7 @@ mod tests {
         assert!(words(1_768_478_400).contains("26"), "{}", words(1_768_478_400));
         assert_eq!((words(i64::MAX), day(i64::MAX)), (String::new(), String::new()));
         assert_eq!(day(1_768_478_400), "2026-01-15");
+        assert_eq!(utc([2026, 7, 15, 14, 0, 30], Some(&zone)), Some(1_784_116_830));
+        assert_eq!(at([2026, 2, 30, 0, 0, 0]), None);
     }
 }

@@ -7,10 +7,13 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use files_windows::change::{self, Id, Refused, exact};
 use files_windows::copy;
+
+use crate::archive::{self, Archive, Node};
 
 /// How often a free name is looked for.
 pub(crate) const TRIES: u32 = 10_000;
@@ -75,15 +78,19 @@ impl Item {
 }
 
 /// Everything that is to be copied for one file or folder, as it was when it was looked at.
-#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
     from: PathBuf,
     /// Folders before what is in them.
     items: Vec<Item>,
+    /// The archive that they are in, with where each of them is in that.
+    packed: Option<(Arc<Archive>, Vec<Node>)>,
 }
 
 impl Plan {
     pub(crate) fn new(from: &Path, stopped: &dyn Fn() -> bool) -> Result<Self, Trouble> {
+        if let Some(source) = archive::source(from) {
+            return source.and_then(|(archive, way)| Self::unpacks(from, archive, &way)).map_err(at(from));
+        }
         let data = fs::symlink_metadata(exact(from)).map_err(at(from))?;
         let mut items = vec![Item::new(PathBuf::new(), &data)];
         let mut next = 0;
@@ -107,7 +114,19 @@ impl Plan {
         }
         // Drives give names in orders of their own, and two lists are to be compared.
         items.sort_unstable_by(|a, b| a.below.cmp(&b.below));
-        Ok(Self { from: from.into(), items })
+        Ok(Self { from: from.into(), items, packed: None })
+    }
+
+    fn unpacks(from: &Path, archive: Arc<Archive>, way: &Path) -> io::Result<Self> {
+        let mut nodes = archive.plan(way)?;
+        nodes.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+        let item = |(below, node): (PathBuf, Node)| {
+            let kind = if node.folder { Kind::Folder } else { Kind::File };
+            // Its date is only for telling whether an original has changed, and nothing is moved out of an archive.
+            (Item { below, kind, size: node.size, modified: 0 }, node)
+        };
+        let (items, nodes) = nodes.into_iter().map(item).unzip();
+        Ok(Self { from: from.into(), items, packed: Some((archive, nodes)) })
     }
 
     pub(crate) fn cost(&self) -> u64 {
@@ -120,7 +139,7 @@ impl Plan {
 
     /// Whether everything is still as it was looked at, so that nothing written since would go with the original.
     pub(crate) fn still(&self, stopped: &dyn Fn() -> bool) -> bool {
-        Self::new(&self.from, stopped).is_ok_and(|now| now == *self)
+        Self::new(&self.from, stopped).is_ok_and(|now| now.items == self.items)
     }
 
     /// Copies it to `to`, or the next free name after that when `free`. Gives the name it has and which file it is. When
@@ -149,13 +168,18 @@ impl Plan {
     }
 
     fn fill(&self, to: &Path, moved: bool, meter: &mut Meter, made: &mut bool) -> Result<(), Trouble> {
-        for item in &self.items {
+        for (i, item) in self.items.iter().enumerate() {
             let (from, to) = (item.of(&self.from), item.of(to));
             meter.stop().map_err(at(&from))?;
-            match item.kind {
-                Kind::Folder => fs::create_dir(exact(&to)),
-                Kind::Link => copy::link(&from, &to),
-                Kind::File => copy::file(&from, &to, &mut |bytes| meter.go_on(bytes.min(item.size))),
+            match (item.kind, &self.packed) {
+                (Kind::File, Some((archive, nodes))) => {
+                    // Unlike Windows, which leaves nothing of a file that it could not copy, this may have begun one.
+                    *made |= i == 0;
+                    archive.unpack(&nodes[i], &to, &mut |bytes| meter.go_on(bytes.min(item.size)))
+                }
+                (Kind::Folder, _) => fs::create_dir(exact(&to)),
+                (Kind::Link, _) => copy::link(&from, &to),
+                (Kind::File, None) => copy::file(&from, &to, &mut |bytes| meter.go_on(bytes.min(item.size))),
             }
             .map_err(at(&from))?;
             // From here on it is ours; what fails above leaves nothing.
@@ -166,9 +190,13 @@ impl Plan {
             meter.finished(item.size);
         }
         // Whatever is put into a folder changes its date.
-        for item in self.items.iter().rev().filter(|item| item.kind == Kind::Folder) {
-            let from = item.of(&self.from);
-            copy::marks(&from, &item.of(to), moved).map_err(at(&from))?;
+        for (i, item) in self.items.iter().enumerate().rev().filter(|(_, item)| item.kind == Kind::Folder) {
+            let (from, to) = (item.of(&self.from), item.of(to));
+            match &self.packed {
+                Some((_, nodes)) => Archive::date_folder(&nodes[i], &to),
+                None => copy::marks(&from, &to, moved),
+            }
+            .map_err(at(&from))?;
         }
         if self.is_whole(to, moved) { Ok(()) } else { Err(at(&self.from)(io::ErrorKind::UnexpectedEof.into())) }
     }
@@ -176,7 +204,11 @@ impl Plan {
     /// Whether everything is at `to`, with as many bytes when `sized`: a file that a program writes to may have grown.
     fn is_whole(&self, to: &Path, sized: bool) -> bool {
         let Ok(copy) = Self::new(to, &|| false) else { return false };
-        let size = |item: &Item| fs::symlink_metadata(exact(&item.of(&self.from))).map(|data| data.len()).ok();
+        let size = |item: &Item| match self.packed {
+            Some(_) => Some(item.size),
+            None => fs::symlink_metadata(exact(&item.of(&self.from))).map(|data| data.len()).ok(),
+        };
+        let sized = sized || self.packed.is_some();
         copy.items.len() == self.items.len()
             && copy.items.iter().zip(&self.items).all(|(copy, item)| {
                 (&copy.below, copy.kind) == (&item.below, item.kind)

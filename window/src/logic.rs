@@ -468,6 +468,8 @@ pub struct State {
     arriving: bool,
     /// More of the folder is still to come.
     pub partial: bool,
+    /// It is an archive, or in one: nothing in it can be changed.
+    pub archived: bool,
     /// The name to put the cursor on once that folder is read.
     wanted: Option<OsString>,
     /// Bring the cursor into sight once the folder is read.
@@ -538,6 +540,7 @@ impl State {
             config: Config::default(),
             arriving: true,
             partial: false,
+            archived: false,
             wanted: None,
             bring: false,
             typed: String::new(),
@@ -615,7 +618,7 @@ impl State {
         }
         self.arriving = true;
         self.begin = false;
-        self.partial = false;
+        (self.partial, self.archived) = (false, false);
         self.typing = None;
         self.renaming = None;
         self.picking = None;
@@ -1378,7 +1381,24 @@ impl State {
         // Until something of the folder is read, the rows are those of the one before.
         let entry = self.entries.get(index).filter(|_| !self.arriving)?;
         let path = self.here().join(entry.file_name());
-        if entry.folder { self.go(path) } else { Some(Ask::Open(path)) }
+        if self.leads_on(entry) { self.go(path) } else { Some(Ask::Open(path)) }
+    }
+
+    /// Whether `entry` opens in the window: a folder, or an archive that is not in another one.
+    fn leads_on(&self, entry: &Entry) -> bool {
+        entry.folder || self.is_archive(entry)
+    }
+
+    fn is_archive(&self, entry: &Entry) -> bool {
+        self.config.view.archives && !self.archived && entry.extension() == "zip"
+    }
+
+    /// Whether nothing can be changed here, which is said then.
+    fn is_closed(&mut self) -> bool {
+        if self.archived {
+            self.notice = Some(files_services::CLOSED.into());
+        }
+        self.archived
     }
 
     /// The left button came down on `target`, for the `clicks`th time in a row.
@@ -1618,6 +1638,9 @@ impl State {
                 return None;
             }
             (vk::N | vk::F, _) if held.ctrl && held.shift => {
+                if self.is_closed() {
+                    return None;
+                }
                 let here = self.here().to_path_buf();
                 self.ask_for(if key == vk::N { Job::NewFolder(here) } else { Job::NewFile(here) });
                 return None;
@@ -1638,7 +1661,9 @@ impl State {
             (vk::C | vk::X, _) if held.ctrl && !held.shift && self.area == Area::List => {
                 return self.clip(key == vk::X);
             }
-            (vk::V, _) if held.ctrl && !held.shift => return Some(Ask::Paste(self.here().to_path_buf())),
+            (vk::V, _) if held.ctrl && !held.shift => {
+                return (!self.is_closed()).then(|| Ask::Paste(self.here().to_path_buf()));
+            }
             (vk::P, _) if held.ctrl && !held.shift => return self.with_only(Self::pause),
             (vk::PERIOD, _) if held.ctrl => return self.with_only(Self::stop),
             (vk::J, _) if held.ctrl => {

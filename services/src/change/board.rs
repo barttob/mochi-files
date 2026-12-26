@@ -121,6 +121,10 @@ impl Touch {
             Job::NewFolder(folder) | Job::NewFile(folder) => files([folder.join("New").as_path()]),
             Job::Rename { from, to } => files([from.as_path(), to]),
             Job::RenameAll(pairs) => files(pairs.iter().flat_map(|(from, to)| [from.as_path(), to])),
+            Job::Unpack(paths) => {
+                let beside: Vec<PathBuf> = paths.iter().map(|path| path.with_extension("")).collect();
+                files(paths.iter().chain(&beside).map(PathBuf::as_path))
+            }
             Job::Delete { paths, .. } => files(paths.iter().map(PathBuf::as_path)),
             Job::Copy { paths, into } | Job::Move { paths, into, .. } => brings(paths, into),
         })

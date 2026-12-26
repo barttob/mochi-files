@@ -7,7 +7,7 @@ use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
 use windows::Win32::Foundation::{GENERIC_READ, SIZE};
-use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+use windows::Win32::Globalization::{CP_ACP, CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICBitmapDecoder, IWICBitmapFrameDecode,
@@ -180,10 +180,19 @@ fn turn(pixels: Vec<u8>, width: u32, height: u32, orientation: u16) -> Vec<u8> {
 
 /// Text from before Unicode, by the letters this Windows is set to.
 pub fn old_text(bytes: &[u8]) -> String {
+    by_letters(CP_ACP, bytes)
+}
+
+/// The same by those of DOS, which names in archives have.
+pub fn dos_text(bytes: &[u8]) -> String {
+    by_letters(CP_OEMCP, bytes)
+}
+
+fn by_letters(page: u32, bytes: &[u8]) -> String {
     let flags = MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0);
-    let count = unsafe { MultiByteToWideChar(CP_ACP, flags, bytes, None) };
+    let count = unsafe { MultiByteToWideChar(page, flags, bytes, None) };
     let mut out = vec![0; count.max(0) as usize];
-    let count = unsafe { MultiByteToWideChar(CP_ACP, flags, bytes, Some(&mut out)) };
+    let count = unsafe { MultiByteToWideChar(page, flags, bytes, Some(&mut out)) };
     String::from_utf16_lossy(&out[..count.max(0) as usize])
 }
 

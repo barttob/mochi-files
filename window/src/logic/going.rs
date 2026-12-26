@@ -31,6 +31,7 @@ impl Going {
         let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let to = |paths: &[PathBuf], into: &Path| format!("{} to {}", question::what(paths), name(into));
         let (words, what) = match job.inner() {
+            Job::Unpack(paths) => ("Unpacking", question::what(paths)),
             Job::NewFolder(folder) | Job::NewFile(folder) => ("Making something new", format!("in {}", name(folder))),
             Job::Rename { from, .. } => ("Renaming", name(from)),
             Job::RenameAll(pairs) => ("Renaming", format!("{} items", pairs.len())),

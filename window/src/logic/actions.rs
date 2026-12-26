@@ -8,6 +8,7 @@ use files_core::entry::{Column, Entry};
 use files_core::history::Step;
 use files_core::keys;
 use files_core::views::Kind;
+use files_services::Job;
 use files_services::shell::Wish;
 use mochi_core::hotkey::{self, Hotkey};
 use mochi_ui::edit::{Editor, Modifiers};
@@ -33,6 +34,7 @@ pub enum Action {
     Cut,
     Copy,
     CopyPath,
+    Unpack,
     Rename,
     Delete,
     DeleteForGood,
@@ -79,7 +81,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 48] = [
+const ALL: [Action; 49] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -87,6 +89,7 @@ const ALL: [Action; 48] = [
     Action::Cut,
     Action::Copy,
     Action::CopyPath,
+    Action::Unpack,
     Action::Rename,
     Action::Delete,
     Action::DeleteForGood,
@@ -131,7 +134,7 @@ const ALL: [Action; 48] = [
 ];
 
 /// The short menu, when something is chosen and when nothing is.
-const FOR_CHOSEN: [Action; 14] = [
+const FOR_CHOSEN: [Action; 15] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -139,6 +142,7 @@ const FOR_CHOSEN: [Action; 14] = [
     Action::Cut,
     Action::Copy,
     Action::CopyPath,
+    Action::Unpack,
     Action::Rename,
     Action::Delete,
     Action::Pocket,
@@ -170,6 +174,7 @@ impl Action {
             Self::Cut => "cut",
             Self::Copy => "copy",
             Self::CopyPath => "copy_path",
+            Self::Unpack => "unpack",
             Self::Rename => "rename",
             Self::Delete => "delete",
             Self::DeleteForGood => "delete_for_good",
@@ -237,6 +242,7 @@ impl Action {
             Self::Cut => "move",
             Self::Copy => "duplicate",
             Self::CopyPath => "clipboard full name",
+            Self::Unpack => "extract decompress unzip zip archive",
             Self::Rename => "name replace number batch bulk",
             Self::Delete => "recycle bin remove trash",
             Self::DeleteForGood => "permanently remove erase",
@@ -335,11 +341,33 @@ impl State {
     fn can(&self, action: Action) -> bool {
         let any = self.chosen.count > 0;
         let folder = || self.entries.iter().any(|entry| entry.chosen && entry.folder);
+        // Nothing is changed in an archive, and nobody else knows a path in one.
+        let closed = [
+            Action::OpenWith,
+            Action::Cut,
+            Action::Rename,
+            Action::Delete,
+            Action::DeleteForGood,
+            Action::Pocket,
+            Action::Pin,
+            Action::Terminal,
+            Action::Properties,
+            Action::More,
+            Action::Paste,
+            Action::NewFolder,
+            Action::NewFile,
+        ];
+        if self.archived && closed.contains(&action) {
+            return false;
+        }
         match action {
             Action::Open => self.only().is_some(),
             Action::Rename => self.only().is_some() || (self.chosen.count > 1 && self.query().is_none()),
             Action::Preview => self.may_preview() && any,
-            Action::OpenTab => self.only().is_some_and(|entry| entry.folder),
+            Action::OpenTab => self.only().is_some_and(|entry| self.leads_on(entry)),
+            Action::Unpack => {
+                any && self.entries.iter().filter(|entry| entry.chosen).all(|entry| self.is_archive(entry))
+            }
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
             Action::Update => self.tabs.updates,
@@ -376,6 +404,8 @@ impl State {
             Action::Copy => "Copy",
             Action::CopyPath if several => "Copy the paths",
             Action::CopyPath => "Copy the path",
+            Action::Unpack if several => "Unpack them here",
+            Action::Unpack => "Unpack it here",
             Action::Rename if several => return format!("Rename {} items…", self.chosen.count),
             Action::Rename => "Rename",
             Action::Delete => "Delete",
@@ -602,6 +632,10 @@ impl State {
                 None
             }
             (None, Action::Update) => Some(Ask::LookForUpdate),
+            (None, Action::Unpack) => {
+                self.ask_for(Job::Unpack(self.chosen_paths()));
+                None
+            }
             (None, Action::Instead) => Some(Ask::Instead(self.tabs.instead != Some(true))),
             (None, Action::Pocket) => Some(Ask::Pocket(self.chosen_paths())),
             (None, Action::Pin) => self.to_pin().map(Ask::Pin),
@@ -619,7 +653,7 @@ impl State {
 
     /// Asks for the properties of what is chosen, or of the folder.
     pub(super) fn properties(&mut self) -> Option<Ask> {
-        if self.is_spread() {
+        if self.is_spread() || self.is_closed() {
             return None;
         }
         let mut paths = self.chosen_paths();
@@ -895,6 +929,43 @@ mod tests {
         s.key(vk::ENTER, NONE);
         assert_eq!(s.jobs().len(), 1);
         assert_eq!(s.key(u16::from(b'O'), CTRL), Some(Ask::Open(at("c.txt"))));
+    }
+
+    #[test]
+    fn an_archive_opens_like_a_folder_in_which_nothing_can_be_changed() {
+        let mut s = state();
+        let file = |name: &str| Entry::new(name.into(), false, 5, 0, false);
+        s.listed(Ok(vec![file("a.zip"), file("b.txt")]));
+        s.press(&Target::Row(0), 1, NONE);
+        assert!(s.can(Action::Unpack) && s.can(Action::OpenTab));
+        s.press(&Target::Row(1), 1, CTRL);
+        assert!(!s.can(Action::Unpack), "a text is chosen too");
+        s.press(&Target::Row(0), 1, NONE);
+        s.act(Action::Unpack);
+        assert_eq!(s.jobs(), [Job::Unpack(vec![at("a.zip")])]);
+        assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Read));
+        assert_eq!(s.here(), at("a.zip"));
+        s.archived = true;
+        s.listed(Ok(vec![Entry::new("dir".into(), true, 0, 0, false), file("in.zip"), file("b.txt")]));
+        s.press(&Target::Row(2), 1, NONE);
+        for (key, held) in
+            [(vk::F2, NONE), (vk::DELETE, NONE), (vk::X, CTRL), (vk::V, CTRL), (vk::N, BOTH), (vk::ENTER, ALT)]
+        {
+            s.notice = None;
+            assert_eq!(s.key(key, held), None);
+            assert_eq!(s.notice.as_deref(), Some(files_services::CLOSED));
+        }
+        assert!(s.jobs().is_empty() && s.renaming().is_none() && s.question.is_none());
+        let out = vec![at("a.zip").join("b.txt")];
+        assert_eq!(s.key(vk::C, CTRL), Some(Ask::Clip { paths: out, cut: false }));
+        assert!(!s.lift(2, (0.0, 0.0)));
+        // One in another is opened like any file.
+        assert_eq!(s.open(1), Some(Ask::Open(at("a.zip").join("in.zip"))));
+        assert_eq!(s.key(vk::BACKSPACE, NONE), Some(Ask::Read));
+        assert!(!s.archived, "out again");
+        s.config.view.archives = false;
+        s.listed(Ok(vec![file("a.zip")]));
+        assert_eq!(s.open(0), Some(Ask::Open(at("a.zip"))));
     }
 
     #[test]

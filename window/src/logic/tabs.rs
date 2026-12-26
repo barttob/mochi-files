@@ -471,7 +471,7 @@ impl State {
             Target::Near(slot, inner) => {
                 let Target::Row(index) = **inner else { return None };
                 let near = self.neighbour(*slot)?;
-                let entry = near.entries.get(index).filter(|entry| entry.folder && !near.arriving)?;
+                let entry = near.entries.get(index).filter(|entry| near.leads_on(entry) && !near.arriving)?;
                 near.here().join(entry.file_name())
             }
             Target::Tab(index) | Target::CloseTab(index) => return self.close_tab(*index),
@@ -485,7 +485,7 @@ impl State {
 
     /// Opens the folder at `index` in a tab of its own, which waits. Files do nothing.
     pub(super) fn open_beside(&mut self, index: usize) -> Option<Ask> {
-        let entry = self.entries.get(index).filter(|entry| entry.folder && !self.arriving)?;
+        let entry = self.entries.get(index).filter(|entry| self.leads_on(entry) && !self.arriving)?;
         self.open_tab(self.here().join(entry.file_name()), false)
     }
 

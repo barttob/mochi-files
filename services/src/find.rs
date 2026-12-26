@@ -7,7 +7,7 @@ use files_core::entry::{Order, sort};
 use files_core::typed;
 use files_windows::known::{self, Known};
 
-use crate::read;
+use crate::{archive, read};
 
 /// Where a typed path leads: a folder, and the name to go to in it when the path is a file's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,10 +31,28 @@ fn path(text: &str, here: &Path) -> Option<PathBuf> {
     std::path::absolute(path).ok()
 }
 
+/// Where a path goes on in an archive. That of an archive itself with a backslash at its end leads into it.
+fn in_archive(path: &Path) -> Option<Found> {
+    let there = |path: &Path| archive::folder(path, true).is_some_and(|there| there.is_ok());
+    if !archive::has(path) {
+        return None;
+    }
+    let folder: PathBuf = path.components().collect();
+    if there(&folder) {
+        return Some(Found { folder, name: None });
+    }
+    let name = folder.file_name()?.to_os_string();
+    let entry = archive::entry(&folder)?.ok()?;
+    (!entry.folder).then_some(Found { folder: folder.parent()?.into(), name: Some(name) })
+}
+
 /// Looks where `text` leads. Asks the disk or a server.
 pub(crate) fn find(text: &str, here: &Path) -> Result<Found, String> {
     let nothing = || format!("There is no folder or file {}", text.trim());
     let path = path(text, here).ok_or_else(nothing)?;
+    if let Some(found) = in_archive(&path) {
+        return Ok(found);
+    }
     let data = std::fs::metadata(&path).map_err(|error| match error.kind() {
         std::io::ErrorKind::PermissionDenied => read::words(&error),
         _ => nothing(),
@@ -79,6 +97,13 @@ mod tests {
         assert!(find("shell:RecycleBinFolder", &at).is_err() && find("shell:nonsense", &at).is_err());
         assert_eq!(folders("", &at, false), ["sub"]);
         assert_eq!(folders("nope\\", &at, false), [""; 0]);
+        archive::tests::make(&at.join("a.zip"), &[("in/b.txt", "")]);
+        assert_eq!(find("a.zip", &at), Ok(Found { folder: at.clone(), name: Some("a.zip".into()) }));
+        assert_eq!(find(r"a.zip\", &at), folder(at.join("a.zip")));
+        assert_eq!(find("a.zip/in", &at), folder(at.join(r"a.zip\in")));
+        assert_eq!(find("a.zip/in/b.txt", &at).unwrap().name, Some("b.txt".into()));
+        assert!(find("a.zip/no", &at).is_err());
+        assert_eq!(folders(r"a.zip\", &at, false), ["in"]);
         std::fs::remove_dir_all(&at).unwrap();
     }
 }

@@ -78,11 +78,14 @@ pub struct View {
     pub thumbnails: bool,
     /// What is in the file under the cursor is shown beside the list.
     pub preview: bool,
+    /// ZIP files open like folders.
+    pub archives: bool,
 }
 
 impl Default for View {
     fn default() -> Self {
-        Self { hidden: false, row_height: Spanned::new(0..0, 32.0), remember: true, thumbnails: true, preview: false }
+        let row_height = Spanned::new(0..0, 32.0);
+        Self { hidden: false, row_height, remember: true, thumbnails: true, preview: false, archives: true }
     }
 }
 
@@ -113,6 +116,7 @@ pub const TEMPLATE: &str = "\
 # remember = true               # each folder's own view and order, and the columns, also after a restart
 # thumbnails = true             # in a grid, pictures, films and PDFs show what is in them
 # preview = false               # what is in the file under the cursor, beside the list; Alt+P does it for one window
+# archives = true               # ZIP files open like folders; false leaves them to their program
 
 # [tabs]
 # restore = true                # open the tabs of the last window again

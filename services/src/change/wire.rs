@@ -239,7 +239,8 @@ kinds! {
         6 Undo,
         7 Redo,
         8 AsAdmin(job),
-        9 RenameAll(pairs)
+        9 RenameAll(pairs),
+        10 Unpack(paths)
     }
     Told {
         0 Made { path, entry, fresh },

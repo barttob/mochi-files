@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 use files_core::entry::Entry;
 
+use crate::archive;
+
 const READ_ONLY: u32 = 0x1;
 const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
@@ -42,6 +44,9 @@ pub(crate) fn folder(
     overtaken: &dyn Fn() -> bool,
     part: &mut dyn FnMut(&[Entry]),
 ) -> io::Result<Vec<Entry>> {
+    if let Some(archived) = archive::folder(folder, hidden) {
+        return archived;
+    }
     let mut out = Vec::new();
     let (start, mut next) = (Instant::now(), PART);
     for (i, found) in std::fs::read_dir(folder)?.enumerate() {
@@ -92,6 +97,7 @@ pub(crate) fn words(error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::NotFound => "This folder is gone".into(),
         io::ErrorKind::PermissionDenied => "Windows does not let you look into this folder".into(),
+        io::ErrorKind::InvalidData => format!("This archive cannot be read: {error}"),
         _ => format!("This folder cannot be read: {error}"),
     }
 }

@@ -5,6 +5,7 @@
 //! gone can hold one up for a minute; the next folder must not wait for it. `Pane::latest` lets an overtaken read stop
 //! early and its answer be dropped.
 
+mod archive;
 pub mod bin;
 mod change;
 mod copy;
@@ -48,7 +49,7 @@ use mochi_windows::elevation;
 use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
-pub use change::{Answer, Brought, Clash, Job, Replace, Reply, Told};
+pub use change::{Answer, Brought, CLOSED, Clash, Job, Replace, Reply, Told};
 use change::{Board, Changer, Talk};
 pub use copy::Step;
 pub use count::Count;
@@ -80,6 +81,8 @@ pub enum News {
     Folder {
         asked: u64,
         entries: Result<Vec<Entry>, String>,
+        /// It is an archive, or in one: nothing in it can be changed.
+        archived: bool,
     },
     /// Some of what that folder holds, in order; `Folder` follows with everything.
     Part {
@@ -335,14 +338,21 @@ impl Desk {
         let (asked, latest, index) = (self.asked, self.panes[pane].latest.clone(), self.index.clone());
         self.work("files-search", move |tell| {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
+            // One that is wrong is never asked for.
+            let query = Query::parse(&text).ok();
+            let archived = query.as_ref().and_then(|query| search::in_archive(&folder, query, hidden, order));
+            if let Some((entries, end)) = archived {
+                tell(News::Part { asked, entries });
+                tell(News::Searched { asked, end });
+                return;
+            }
             if let Some((mut entries, end)) = index.find(&folder, &text, hidden, &overtaken) {
                 sort(&mut entries, order);
                 tell(News::Part { asked, entries });
                 tell(News::Searched { asked, end });
                 return;
             }
-            // One that is wrong is never asked for.
-            let Some(query) = Query::parse(&text).ok().filter(|_| !overtaken()) else { return };
+            let Some(query) = query.filter(|_| !overtaken()) else { return };
             search::run(&folder, query, hidden, order, &overtaken, &|told| {
                 tell(match told {
                     search::Told::First(entries) => News::Part { asked, entries },
@@ -390,13 +400,13 @@ impl Desk {
         // Without one the folder is read all the same.
         pane.following = Stop::new().ok();
         pane.folder.clone_from(&folder);
-        let follow = Follow { folder, hidden, order, parts, stop: pane.following.clone() };
+        let follow = Follow { folder: folder.clone(), hidden, order, parts, stop: pane.following.clone() };
         self.work("files-folder", move |tell| {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
             follow.run(&overtaken, &|told| {
                 tell(match told {
                     follow::Told::Part(entries) => News::Part { asked, entries },
-                    follow::Told::All(entries) => News::Folder { asked, entries },
+                    follow::Told::All(entries) => News::Folder { asked, entries, archived: archive::is(&folder) },
                     follow::Told::Changes(changes) => News::Changes { asked, changes },
                 });
             });
@@ -556,6 +566,7 @@ impl Desk {
             if installed {
                 update::tidy();
             }
+            archive::tidy();
         });
     }
 
@@ -676,6 +687,11 @@ impl Desk {
             self.work("files-clipboard", move |tell| {
                 while let Ok(order) = orders.recv() {
                     let news = match order {
+                        Clip::Put { paths, .. } if paths.iter().any(|path| archive::has(path)) => {
+                            // They stay where they are, whatever was asked for.
+                            clip::set_archived(&paths)
+                                .map(|sequence| Some(News::Clipped(Files { paths, cut: false, sequence })))
+                        }
                         Clip::Put { paths, cut } => {
                             clip::set(&paths, cut).map(|sequence| Some(News::Clipped(Files { paths, cut, sequence })))
                         }
@@ -737,7 +753,18 @@ impl Desk {
     /// Opens a file with its program, as a double click in Explorer does.
     pub fn open(&self, path: PathBuf) {
         self.work("files-open", move |tell| {
-            if let Err(error) = open::file(&path) {
+            let archived = archive::has(&path);
+            if archived && archive::starts(&path) {
+                let words = "seldom works out of an archive. Unpack that first, with Ctrl+K and \"unpack\"";
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                return tell(News::Failed(format!("{name} {words}")));
+            }
+            let file = if archived { archive::take_out(&path, u64::MAX) } else { Ok(path.clone()) };
+            let file = match file {
+                Ok(file) => file,
+                Err(error) => return tell(News::Failed(format!("Cannot open {}: {error}", path.display()))),
+            };
+            if let Err(error) = open::file(&file) {
                 tell(News::Failed(format!("Cannot open {}: {}", path.display(), error.message())));
             }
         });

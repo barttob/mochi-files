@@ -128,6 +128,9 @@ impl State {
 
     /// Begins to type another name for the entry under the cursor, in place, or one for all when several are chosen.
     pub(super) fn rename(&mut self) {
+        if self.is_closed() {
+            return;
+        }
         if self.chosen.count > 1 && !self.arriving {
             if self.query().is_some() {
                 // They could be in as many folders.

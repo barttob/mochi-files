@@ -80,6 +80,14 @@ write down what you find.
 - A folder is behind with the dates and sizes of its files until a while after they are closed. Before deciding by them, ask the
   file itself (`symlink_metadata`, not `DirEntry::metadata`).
 
+## Archives
+
+- `services/src/archive/` reads ZIP files. `archive::is` says whether a folder is an archive or in one, `archive::has` whether a path is of something in one, and `D:\a.zip\` with its backslash is all
+  that is in it. No other call of Windows knows such paths.
+- What an archive says is never trusted: not its names, its sizes or its places ([0034](decisions/0034-archives.md)).
+- Explorer packs files of 2 GB and more with Deflate64, which most libraries do not know.
+- Unpacked files need the archive's `Zone.Identifier`, or Windows does not ask before starting a program from the internet.
+
 ## Windows' shell
 
 - **Other programs' extensions never run in this process.** Context menus, property sheets, thumbnails, previews and overlay

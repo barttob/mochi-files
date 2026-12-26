@@ -94,7 +94,8 @@ impl State {
         let (there, inner) = if let Target::There(inner) = target { (true, &**inner) } else { (false, target) };
         let Target::Row(index) = *inner else { return false };
         let state = if there { self.other() } else { Some(&*self) };
-        let Some(state) = state.filter(|state| !state.arriving) else { return false };
+        // Files in an archive have no path that another program could take.
+        let Some(state) = state.filter(|state| !state.arriving && !state.archived) else { return false };
         let chosen = state.entries.get(index).is_some_and(|entry| entry.chosen);
         // One alone is pressed as always, which changes nothing.
         let late = held.ctrl || state.chosen.count > 1;
@@ -111,8 +112,10 @@ impl State {
 
     /// The same after it was pressed. False when it is not chosen by that.
     pub fn lift(&mut self, index: usize, at: (f32, f32)) -> bool {
-        let may =
-            !self.arriving && self.renaming.is_none() && self.entries.get(index).is_some_and(|entry| entry.chosen);
+        let may = !self.arriving
+            && !self.archived
+            && self.renaming.is_none()
+            && self.entries.get(index).is_some_and(|entry| entry.chosen);
         if may {
             self.lift = Some(Lift { index, from: at, late: None });
         }
@@ -163,13 +166,13 @@ impl State {
 
     /// The folder that something dropped on `target` goes into.
     fn leads(&self, target: &Target) -> Option<PathBuf> {
-        let here = || (self.problem.is_none() && !self.arriving).then(|| self.here().to_path_buf());
+        let here = || (self.problem.is_none() && !self.arriving && !self.archived).then(|| self.here().to_path_buf());
         match target {
             Target::There(inner) => self.other()?.leads(inner),
             Target::Near(slot, inner) => self.neighbour(*slot)?.leads(inner),
             Target::Row(index) => {
                 let entry = self.entries.get(*index).filter(|_| !self.arriving)?;
-                if entry.folder { Some(self.here().join(entry.file_name())) } else { here() }
+                if entry.folder && !self.archived { Some(self.here().join(entry.file_name())) } else { here() }
             }
             Target::Space => here(),
             Target::Crumb(path) => Some(path.clone()),
@@ -278,7 +281,7 @@ impl State {
     /// Whether `target` is a folder that opens under files that rest on it.
     fn opens(&self, target: &Target) -> bool {
         match target {
-            Target::Row(index) => self.entries.get(*index).is_some_and(|entry| entry.folder),
+            Target::Row(index) => !self.archived && self.entries.get(*index).is_some_and(|entry| entry.folder),
             Target::Near(slot, inner) => self.neighbour(*slot).is_some_and(|near| near.opens(inner)),
             Target::Crumb(_) | Target::Place(_) => true,
             _ => false,

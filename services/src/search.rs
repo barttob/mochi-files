@@ -14,7 +14,7 @@ use files_core::search::{self, Clock, Filter, Query};
 use files_windows::change::exact;
 use files_windows::dates;
 
-use crate::read;
+use crate::{archive, read};
 
 /// More are of no use to anybody, and each takes room for the way to it.
 pub const MOST: usize = 50_000;
@@ -187,6 +187,20 @@ pub(crate) fn filter(query: Query) -> Filter {
     let today = search::day(year, month, day).unwrap_or(0);
     let begins = |day| dates::begins(search::date(day)).unwrap_or(day * 86_400);
     query.by(&Clock { today, begins: &begins })
+}
+
+/// The same in an archive, in order; None when `root` is not in one.
+pub(crate) fn in_archive(root: &Path, query: &Query, hidden: bool, order: Order) -> Option<(Vec<Entry>, Searched)> {
+    let Ok(all) = archive::everything(root, hidden)? else {
+        return Some((Vec::new(), Searched { missed: 1, more: false }));
+    };
+    let filter = filter(query.clone());
+    let found = all.into_iter().filter(|(_, entry)| filter.has(&entry.into()));
+    let mut found: Vec<Entry> = found.map(|(folder, entry)| entry.below(&folder)).collect();
+    sort(&mut found, order);
+    let more = found.len() > MOST;
+    found.truncate(MOST);
+    Some((found, Searched { missed: 0, more }))
 }
 
 /// Finds what `query` asks for in `root` and below, until it is `overtaken`. Hidden files count only when they are shown.

@@ -50,6 +50,7 @@ There is no release to download yet.
 | Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
 | Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |
 | Ctrl+K | everything that can be done with what is chosen, or with the folder. Type to find it: "path", "sort size", "terminal" |
+| Enter on a ZIP file | look into it like a folder: Space, Ctrl+F and Ctrl+C work in it, nothing in it is ever changed. Ctrl+K, then "unpack" unpacks it beside itself |
 | Ctrl+K, then "pocket" or "box" | while Mochi Shell runs: put files into Pocket, pin a program or folder to Box |
 | A right click, the menu key, Shift+F10 | the same in short. Letters look among everything; "More from Windows" has Windows' own menu |
 | Ctrl+Shift+C | copy the paths of what is chosen, or of the folder, as text |

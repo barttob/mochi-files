@@ -14,6 +14,7 @@ use files_windows::change::exact;
 use files_windows::preview::{Eyes, Image, old_text};
 use mochi_core::events::Picture;
 
+use crate::archive;
 use crate::helper::Helper;
 use crate::pipe::{read, read_path, read_upto, write, write_path};
 use crate::read::ONLINE_ONLY;
@@ -33,6 +34,8 @@ const LINES: usize = 5000;
 const LETTERS: usize = 500;
 /// So much is looked at to tell whether it is text.
 const START: usize = 8 << 10;
+/// The largest file that is taken out of an archive to be looked into.
+const ARCHIVED: u64 = 64 << 20;
 /// Larger pictures are not asked for, pixels each way.
 const LARGEST: u32 = 4096;
 
@@ -289,7 +292,15 @@ pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(Wanted, Seen)) {
         let mut question = Vec::new();
         let most = (order.most.0.clamp(1, LARGEST), order.most.1.clamp(1, LARGEST));
         let _ = write(&mut question, most.0).and_then(|()| write(&mut question, most.1));
-        let _ = write_path(&mut question, &order.path);
+        let file = match archive::has(&order.path) {
+            true => archive::take_out(&order.path, ARCHIVED).ok(),
+            false => Some(order.path.clone()),
+        };
+        let Some(file) = file else {
+            tell(order, Seen::Nothing);
+            continue;
+        };
+        let _ = write_path(&mut question, &file);
         if helper.is_none() {
             helper = Helper::of_role(ROLE, hear).ok();
         }

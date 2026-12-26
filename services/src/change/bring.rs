@@ -16,6 +16,7 @@ use super::{
     Brought, Changer, Done, ERROR_ACCESS_DENIED, ERROR_FILE_TOO_LARGE, ERROR_NOT_SAME_DEVICE, ERROR_PRIVILEGE_NOT_HELD,
     ERROR_REQUEST_ABORTED, Job, Kept, Problem, Told, Turn, entry, from_bin_problem, problem, several, shown, whose,
 };
+use crate::archive;
 use crate::copy::{self, Meter, Plan, Trouble, erase};
 
 /// There is one with the name of a file that is to be copied or moved.
@@ -129,11 +130,42 @@ impl Changer<'_> {
         };
         let froms: Vec<PathBuf> = wanted.iter().map(|one| one.from.clone()).collect();
         let mut passed = self.bring(wanted, moves, let_go);
-        let problem = passed.problem(self, paths.len(), moves);
+        let problem = passed.problem(self, paths.len(), if moves { "moved" } else { "copied" });
         if passed.may_go() {
             let (paths, into) = (passed.left(&froms), into.to_path_buf());
             self.again = Some(if moves { Job::Move { paths, into, cut: None } } else { Job::Copy { paths, into } });
         }
+        self.brought(passed, problem)
+    }
+
+    /// Unpacks archives, each beside itself.
+    pub(super) fn unpack_all(&mut self, paths: &[PathBuf], let_go: LetGo) -> Told {
+        let (mut wanted, mut froms, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+        for path in paths {
+            match archive::to_unpack(path) {
+                Ok((from, name)) => {
+                    wanted.push(Wanted { from, to: path.with_file_name(name), expected: None, name: Name::Free });
+                    froms.push(path.clone());
+                }
+                // They come after all others.
+                Err(error) => {
+                    let trouble = Trouble { path: path.clone(), error };
+                    problems.push((paths.len(), copy_problem(path, path, trouble)));
+                }
+            }
+        }
+        let mut passed = self.bring(wanted, false, let_go);
+        let may_go = passed.may_go();
+        if may_go {
+            self.again = Some(Job::Unpack(passed.left(&froms)));
+        }
+        passed.problems.extend(problems);
+        let problem = passed.problem(self, paths.len(), "unpacked");
+        self.brought(passed, problem)
+    }
+
+    /// Keeps what was done, to be undone, and tells of it.
+    fn brought(&mut self, passed: Passed, problem: Option<String>) -> Told {
         // Something can only be copied of what was to be moved when the original would not go.
         for (list, done) in [(passed.copied, Done::Copied as fn(_) -> _), (passed.moved, Done::Moved)] {
             if !list.is_empty() {
@@ -145,6 +177,7 @@ impl Changer<'_> {
 
     /// Asks about all names that are taken, before anything is changed. None when the user wants none of it after all.
     fn ask_first(&mut self, paths: &[PathBuf], into: &Path, moves: bool) -> Option<Vec<Wanted>> {
+        let _open = paths.first().and_then(|path| archive::source(path));
         let mut wanted = Vec::new();
         let mut clashes = Vec::new();
         for from in paths {
@@ -153,7 +186,7 @@ impl Changer<'_> {
             let beside = real(from.parent()).is_some_and(|folder| real(to.parent()) == Some(folder));
             if !beside
                 && nowhere(from, &to, moves).is_none()
-                && let (Ok(comes), Ok(here)) = (entry(from), entry(&to))
+                && let (Ok(comes), Ok(here)) = (archive::entry(from).unwrap_or_else(|| entry(from)), entry(&to))
             {
                 clashes.push((wanted.len(), comes, here));
             }
@@ -195,6 +228,8 @@ impl Changer<'_> {
     /// Copies or moves files. On the same drive they only get another path; to another one they are copied, and the original
     /// goes when that is whole.
     fn bring(&mut self, wanted: Vec<Wanted>, moves: bool, let_go: LetGo) -> Passed {
+        // Open until all of it is done, instead of once for each file in it.
+        let _open = wanted.first().and_then(|one| archive::source(&one.from));
         let mut out = Passed::default();
         let mut plans = Vec::new();
         for (i, one) in wanted.into_iter().enumerate() {
@@ -492,7 +527,7 @@ impl Changer<'_> {
             Wanted { from, to, expected: Some(pair.id), name: if back { Name::Only } else { pair.name() } }
         });
         let mut passed = self.bring(wanted.collect(), true, let_go);
-        let mut problem = passed.problem(self, all.len(), true);
+        let mut problem = passed.problem(self, all.len(), "moved");
         // What can never be moved must not stand in the way of what was done before it.
         let left = passed.left(&all);
         self.again = passed.may_go().then_some(if back { Job::Undo } else { Job::Redo });
@@ -555,7 +590,7 @@ impl Changer<'_> {
             Wanted { from: pair.from.clone(), to: pair.to.clone(), expected: None, name }
         });
         let mut passed = self.bring(wanted.collect(), false, let_go);
-        let problem = passed.problem(self, all.len(), false);
+        let problem = passed.problem(self, all.len(), "copied");
         for (i, pair) in &passed.copied {
             // Steps after it may be about the copy that was taken away.
             self.became(all[*i].id, pair.id);
@@ -593,9 +628,9 @@ impl Passed {
         if gone { &mut self.moved } else { &mut self.copied }.push((i, pair));
     }
 
-    fn problem(&mut self, all: &mut Changer, count: usize, moves: bool) -> Option<String> {
+    fn problem(&mut self, all: &mut Changer, count: usize, done: &str) -> Option<String> {
         let problems = self.problems.iter().map(|(_, problem)| problem);
-        all.say(several(count, problems, if moves { "moved" } else { "copied" })).or(self.remark.take())
+        all.say(several(count, problems, done)).or(self.remark.take())
     }
 
     /// Those of `all` that may still go another time.
@@ -643,6 +678,10 @@ fn copy_problem(from: &Path, to: &Path, trouble: Trouble) -> Problem {
         (io::ErrorKind::Interrupted, _) | (_, Some(ERROR_REQUEST_ABORTED)) => return stopped(from),
         (io::ErrorKind::NotFound, _) if fs::metadata(exact(into)).is_err() => {
             (format!("the folder {} is gone", shown(into)), true)
+        }
+        // What the archive says about it, or what became of that.
+        (io::ErrorKind::InvalidData | io::ErrorKind::Unsupported, None) => {
+            (format!("{name} cannot be unpacked: {error}"), false)
         }
         (io::ErrorKind::UnexpectedEof, _) => (format!("{name} was changed while it was copied"), true),
         (_, Some(ERROR_FILE_TOO_LARGE)) => (format!("{name} is too large for this drive"), false),

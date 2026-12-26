@@ -41,6 +41,9 @@ pub(super) fn what(paths: &[PathBuf]) -> String {
 impl State {
     /// Deletes what is chosen: into the bin, or `for_good` after a question.
     pub(super) fn delete(&mut self, for_good: bool) {
+        if self.is_closed() {
+            return;
+        }
         if self.arriving {
             return;
         }

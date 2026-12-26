@@ -527,8 +527,12 @@ impl Files {
         let news: Vec<News> = self.desk.news().collect();
         for news in news {
             match news {
-                News::Folder { asked, entries } => {
-                    if let Some(old) = self.answered(asked).map(|state| state.listed(entries)) {
+                News::Folder { asked, entries, archived } => {
+                    let listed = |state: &mut State| {
+                        state.archived = archived;
+                        state.listed(entries)
+                    };
+                    if let Some(old) = self.answered(asked).map(listed) {
                         self.desk.discard(old);
                     }
                 }

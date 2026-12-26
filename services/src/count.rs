@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::archive;
+
 /// How often to say how far it is.
 const BEAT: Duration = Duration::from_millis(200);
 
@@ -17,6 +19,9 @@ pub struct Count {
 /// Adds up the files in `folder` and below, or None once `overtaken`. Links are not followed: what they lead to is
 /// elsewhere, or is this folder again.
 pub(crate) fn folder(folder: &Path, overtaken: &dyn Fn() -> bool, so_far: &dyn Fn(Count)) -> Option<Count> {
+    if let Some(size) = archive::size(folder) {
+        return Some(size.map_or(Count { bytes: 0, missed: true }, |bytes| Count { bytes, missed: false }));
+    }
     let mut count = Count::default();
     let mut waiting: Vec<PathBuf> = vec![folder.to_path_buf()];
     let mut said = Instant::now();
