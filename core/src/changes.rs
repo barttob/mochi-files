@@ -17,6 +17,11 @@ pub enum Change {
     },
 }
 
+/// So many new entries go into a list as it is. For more, a new list is quicker.
+const FEW: usize = 128;
+/// Up to so many are quicker to move all at once.
+const ROTATED: usize = 8;
+
 /// A place in a list, kept right while the list changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mark {
@@ -167,11 +172,13 @@ pub fn apply(entries: &mut Vec<Entry>, changes: Vec<Change>, order: Order, marks
     for mark in marks.iter_mut() {
         mark.index -= out.partition_point(|&i| i < mark.index);
     }
-    let (mut i, mut leaving) = (0, out.into_iter().peekable());
-    entries.retain(|_| {
-        i += 1;
-        leaving.next_if_eq(&(i - 1)).is_none()
-    });
+    if !out.is_empty() {
+        let (mut i, mut leaving) = (0, out.into_iter().peekable());
+        entries.retain(|_| {
+            i += 1;
+            leaving.next_if_eq(&(i - 1)).is_none()
+        });
+    }
 
     let mut new: Vec<(usize, Entry)> =
         fates.new.into_iter().enumerate().filter_map(|(i, entry)| Some((i, entry?))).collect();
@@ -189,6 +196,27 @@ pub fn apply(entries: &mut Vec<Entry>, changes: Vec<Change>, order: Order, marks
             Some(at) if mark.follows || places[at] == mark.index => places[at] + at,
             _ => mark.index + places.partition_point(|&place| place <= mark.index),
         };
+    }
+    if new.len() <= FEW {
+        // In the list itself, from its end: what comes after each new one moves up by as many as are still to come.
+        if entries.capacity() - entries.len() < new.len() {
+            entries.reserve_exact(new.len() + entries.len() / 32);
+        }
+        let mut end = entries.len();
+        entries.extend(new.into_iter().map(|(_, entry)| entry));
+        for (before, place) in places.into_iter().enumerate().rev() {
+            let up = before + 1;
+            if up <= ROTATED {
+                entries[place..end + up].rotate_right(up);
+            } else {
+                // The new ones go down past those that move up, in turn, and the last of them has to end here.
+                (place..end).rev().for_each(|i| entries.swap(i, i + up));
+                let moved = (end - place) % up;
+                entries[place..place + up].rotate_left(moved);
+            }
+            end = place;
+        }
+        return;
     }
     let mut merged = Vec::with_capacity(entries.len() + new.len());
     let mut taken = 0;
@@ -286,6 +314,29 @@ mod tests {
         assert_eq!(entries.len(), 500, "as many new ones as are gone");
     }
 
+    #[test]
+    fn however_many_new_ones_come_each_goes_where_it_belongs() {
+        let mut state = 3u32;
+        let mut next = |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % below
+        };
+        for old in [0, 1, 5, 300] {
+            for count in [1, ROTATED, ROTATED + 1, 60, FEW, FEW + 1] {
+                let mut entries: Vec<Entry> = (0..old).map(|i| file(&format!("{} old {i}", next(500)))).collect();
+                sort(&mut entries, Order::default());
+                let under = entries.get(old / 2).cloned();
+                let new: Vec<Entry> = (0..count).map(|i| file(&format!("{} new {i}", next(500)))).collect();
+                let mut expected = [entries.clone(), new.clone()].concat();
+                sort(&mut expected, Order::default());
+                let mut marks = [Mark::on_entry(old / 2)];
+                apply(&mut entries, new.into_iter().map(Change::Is).collect(), Order::default(), &mut marks);
+                assert_eq!(entries, expected, "{count} into {old}");
+                assert!(under.is_none_or(|under| entries[marks[0].index] == under));
+            }
+        }
+    }
+
     /// Run with `--release --ignored --nocapture`; the budget for the interface thread is 8 ms.
     #[test]
     #[ignore = "measures"]
@@ -325,5 +376,24 @@ mod tests {
         let mut none = Vec::new();
         merge(&mut none, list("x y"), Order::default(), &mut []);
         assert_eq!(none.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "measures"]
+    fn measure_a_busy_moment_after_another() {
+        let mut entries: Vec<Entry> = (0..100_000).map(|i| file(&format!("some file {i}.txt"))).collect();
+        sort(&mut entries, Order::default());
+        for count in [1, 100, 500] {
+            let mut times: Vec<_> = (0..60)
+                .map(|round| {
+                    let changes = (0..count).map(|n| Change::Is(file(&format!("new {round} {n}.txt")))).collect();
+                    let start = std::time::Instant::now();
+                    apply(&mut entries, changes, Order::default(), &mut [Mark::on_entry(5)]);
+                    start.elapsed()
+                })
+                .collect();
+            times.sort();
+            println!("{count} new: middle {:?}, 95 of 100 {:?}", times[30], times[56]);
+        }
     }
 }

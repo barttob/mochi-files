@@ -64,7 +64,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 
 | Path | What |
 | --- | --- |
-| `app/` | `mochi-files.exe`: arguments, `render`, the roles of the helpers (`icons-`, `bin-`, `shell-`, `preview-`, `thumbs-`, `index-` and `admin-helper`), icon and manifest |
+| `app/` | `mochi-files.exe`: arguments, `render`, `benchmark`, the roles of the helpers (`icons-`, `bin-`, `shell-`, `preview-`, `thumbs-`, `index-` and `admin-helper`), icon and manifest |
 | `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
 | `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, ZIP and TAR files (`archive/`), places, the icon helper, counting, the files of tabs, views, favourites and the window's place, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |
@@ -97,6 +97,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p files-core -p files-fresh -p files-services -p files-window -p files-windows -p mochi-files -p mochi-look
 scripts/measure.ps1 [-Record]                        # memory, processor, size and start against the budgets
+target\release\mochi-files benchmark | Out-Host      # speed and memory against the budgets, see docs/benchmarks.md
 scripts/screenshots.ps1                              # the pictures in README.md
 scripts/release.ps1 -Notes "..."                     # a signed release in dist\
 scripts/sync-mochi.ps1 -From <checkout of Mochi>     # the shared code

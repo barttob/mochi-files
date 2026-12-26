@@ -6,6 +6,7 @@
 //! early and its answer be dropped.
 
 mod archive;
+pub mod benchmark;
 pub mod bin;
 mod change;
 mod copy;

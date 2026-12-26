@@ -196,7 +196,8 @@ reports and the privacy page are there.
 
 ## Phase 8: 1.0
 
-- [ ] A speed test inside the program, and `docs/benchmarks.md` that says how to repeat it
+- [x] A speed test inside the program, and [`docs/benchmarks.md`](docs/benchmarks.md) that says how to repeat it
+  - [ ] Run on another PC, and on one with a hard disk
 - [ ] Two weeks on ten PCs without a lost file, a hang or a crash
 - [ ] A screen reader user has used it for a day
 - [ ] Every budget is met on an old laptop with a hard disk

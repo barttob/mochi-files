@@ -96,6 +96,8 @@ are Mochi Shell's: change them there and this window follows at once.
 
 ## For developers
 
+`mochi-files benchmark | Out-Host` measures its speed and memory on your PC; [docs/benchmarks.md](docs/benchmarks.md) says what each line means.
+
 Start with [AGENTS.md](AGENTS.md). It is written for people and coding agents alike.
 
 MIT licence. Thanks to [Arke](https://github.com/Koimsurai/Arke) and

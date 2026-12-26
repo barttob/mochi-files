@@ -14,6 +14,9 @@ Usage:
       --exit-after-ms <n>                  close again, for measuring
   mochi-files render                       draw the window's looks as PNG files, with sample data
       --light  --scale <percent>  --out <folder>
+  mochi-files benchmark                    measure its speed and memory, in a folder of its own
+      --files <n>                          with so many files instead of 100000
+      --no-windows                         without opening windows, for start and memory
   mochi-files settings                     change the settings in a window; --config <file> for others
   mochi-files sizes <folder>               show what takes room in a folder; --config <file> as above
   mochi-files instead-of-explorer on|off   open folders with the installed Mochi Files, or as before
@@ -33,6 +36,7 @@ pub enum Role {
         instead: bool,
     },
     Render(Render),
+    Benchmark(Benchmark),
     /// The window for this file with settings, or for the usual one.
     Settings(Option<PathBuf>),
     /// The window that shows how much room everything in this folder takes, and the settings of the one with folders.
@@ -59,6 +63,13 @@ pub enum Role {
     /// The same with an administrator's rights (`files_services::help_admin`), and the name of its pipes.
     Admin(String),
     Help,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Benchmark {
+    pub files: usize,
+    /// Open windows too, for the start and memory.
+    pub windows: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -108,6 +119,22 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> R
         Some(files_services::ADMIN) => {
             let name = arguments.nth(1).and_then(|name| name.into_string().ok());
             return name.map(Role::Admin).ok_or("it is started by the window alone".into());
+        }
+        Some("benchmark") => {
+            arguments.next();
+            let mut benchmark = Benchmark { files: 100_000, windows: true };
+            while let Some(argument) = arguments.next() {
+                match argument.to_str() {
+                    Some("--no-windows") => benchmark.windows = false,
+                    Some("--files") => {
+                        let count = arguments.next().and_then(|count| count.to_str()?.parse().ok());
+                        let count = count.filter(|count| (1000..=1_000_000).contains(count));
+                        benchmark.files = count.ok_or("--files must be from 1000 to 1000000")?;
+                    }
+                    _ => return Err(format!("benchmark does not know {}", argument.to_string_lossy())),
+                }
+            }
+            return Ok(Role::Benchmark(benchmark));
         }
         Some("render") => {
             arguments.next();
@@ -200,13 +227,24 @@ mod tests {
         assert_eq!(read("instead-of-explorer off"), Ok(Role::Instead(false)));
         assert!(read("instead-of-explorer").is_err());
         assert_eq!(read("settings"), Ok(Role::Settings(None)));
+        let benchmark = Benchmark { files: 5000, windows: false };
+        assert_eq!(read("benchmark --files 5000 --no-windows"), Ok(Role::Benchmark(benchmark)));
         assert_eq!(read("settings --config x.toml"), Ok(Role::Settings(Some("x.toml".into()))));
         assert_eq!(read(r"sizes D:\x"), Ok(Role::Sizes(r"D:\x".into(), None)));
         assert_eq!(read(r"sizes D:\x --config y"), Ok(Role::Sizes(r"D:\x".into(), Some("y".into()))));
         assert!(read("sizes").is_err());
         assert!(matches!(read(""), Ok(Role::Window { folder: None, .. })));
         assert!(matches!(read("render --scale 150 --light"), Ok(Role::Render(Render { light: true, scale: 1.5, .. }))));
-        for wrong in ["a b", "--nope", "--config", "render --scale 5", "render x", "--exit-after-ms x"] {
+        for wrong in [
+            "a b",
+            "--nope",
+            "--config",
+            "render --scale 5",
+            "render x",
+            "benchmark x",
+            "benchmark --files 5",
+            "--exit-after-ms x",
+        ] {
             assert!(read(wrong).is_err(), "{wrong}");
         }
     }

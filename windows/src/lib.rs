@@ -17,6 +17,7 @@ pub mod job;
 pub mod journal;
 pub mod known;
 pub mod list;
+pub mod memory;
 pub mod menu;
 pub mod open;
 pub mod place;

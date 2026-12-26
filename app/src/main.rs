@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 mod args;
+mod benchmark;
 mod render;
 
 use std::path::PathBuf;
@@ -111,6 +112,7 @@ fn main() -> ExitCode {
             files_window::run(options).map_err(|e| e.to_string())
         }
         Role::Render(options) => render::run(&options),
+        Role::Benchmark(options) => benchmark::run(&options),
         Role::Icons => files_services::icons::help().map_err(|error| error.to_string()),
         Role::Bin => files_services::bin::help().map_err(|error| error.to_string()),
         Role::Thumbs => files_services::icons::help_pictures().map_err(|error| error.to_string()),
