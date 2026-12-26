@@ -17,9 +17,10 @@ use files_services::hand::Post;
 use files_services::keep::Keep;
 use files_services::shell::{Question, Wish};
 use files_services::{Desk, News};
+use files_windows::drag::{Effect, Hear, Over, Source, Starter};
 use files_windows::reader::{Act, Reader};
 use files_windows::strip::Strip;
-use files_windows::{dates, place};
+use files_windows::{dates, drag, place};
 use mochi_glaze::{Scheme, Theme};
 use mochi_look::LookWatch;
 use mochi_ui::{DrawOp, edit};
@@ -32,7 +33,7 @@ use mochi_windows::{composition, process};
 
 use crate::aloud::Aloud;
 use crate::frames::Frames;
-use crate::logic::{Ask, Spot, State, Target};
+use crate::logic::{Ask, Spot, State, Target, Wants};
 use crate::stand::Standing;
 use crate::view::{self, Frame, Letters, Look};
 
@@ -51,6 +52,9 @@ const AHEAD_MS: u32 = 60;
 /// How long a job may take before the window says that it is going on. Most are done sooner, and nothing is to blink.
 const DOING_TIMER: usize = 4;
 const DOING_MS: u32 = 300;
+/// While files are over the window: how often it is looked whether they rest on something. Windows tells only of moves.
+const DRAG_TIMER: usize = 5;
+const DRAG_MS: u32 = 100;
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 
@@ -87,8 +91,12 @@ struct Files {
     hover: Option<Target>,
     /// Where the pointer is, while it is over the window or drags a frame.
     pointer: Option<(i32, i32)>,
-    /// How far past the rows in sight a frame is dragged, DIPs, which scrolls them.
+    /// How far past the rows in sight a frame is dragged, DIPs, or how near to their edge files are, which scrolls them.
     beyond: f32,
+    /// Where files are over the window.
+    over: Option<Over>,
+    /// Begins to drag files from here.
+    starter: Option<Starter>,
     frames: Frames,
     letters: Rc<Letters>,
     caption: Option<CaptionButton>,
@@ -195,6 +203,8 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         hover: None,
         pointer: None,
         beyond: 0.0,
+        over: None,
+        starter: None,
         frames: Frames::new(waker),
         letters: Rc::default(),
         caption: None,
@@ -250,9 +260,38 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     window.activate();
     composition::wait_for_frame()?;
     println!("ready startup_ms={}", process::uptime_ms());
+    // After the first frame, which does not have to wait for it. Without them files are cut and pasted all the same.
+    let _drags = (take_files(&slot, window.id().raw()), give_files(&slot, window.id().raw()));
     window::run_message_loop();
     drop(slot.borrow_mut().take());
     Ok(())
+}
+
+type Slot = Rc<RefCell<Option<Files>>>;
+
+/// Has files dropped into the window, as long as this lives.
+fn take_files(slot: &Slot, window: isize) -> Option<drag::Target> {
+    let slot = slot.clone();
+    let hear = move |hear, over| slot.try_borrow_mut().ok()?.as_mut()?.files_over(hear, over);
+    drag::Target::start(window, hear).ok()
+}
+
+/// Has files dragged from the window, as long as this lives.
+fn give_files(slot: &Slot, window: isize) -> Option<Source> {
+    let ends = slot.clone();
+    let ended = move || {
+        if let Ok(mut slot) = ends.try_borrow_mut()
+            && let Some(files) = slot.as_mut()
+        {
+            files.state.drag_ends();
+            files.no_files_over();
+        }
+    };
+    let source = Source::start(window, ended).ok()?;
+    if let Some(files) = slot.borrow_mut().as_mut() {
+        files.starter = Some(source.starter());
+    }
+    Some(source)
 }
 
 impl Files {
@@ -361,6 +400,52 @@ impl Files {
             }
         }
         self.desk.keep_beside(&shown);
+    }
+
+    /// Something is dragged over the window. Gives what letting go does.
+    fn files_over(&mut self, hear: Hear, over: Over) -> Option<Effect> {
+        let drops = hear == Hear::Drop;
+        match hear {
+            Hear::Enter(paths) => {
+                self.state.drag_enters(paths);
+                self.window.set_timer(DRAG_TIMER, DRAG_MS);
+            }
+            Hear::Leave => {
+                self.state.drag_leaves();
+                self.no_files_over();
+                return None;
+            }
+            Hear::Over | Hear::Drop => {}
+        }
+        // Windows asks again and again while nothing moves.
+        let moved = self.over.replace(over) != Some(over);
+        let moves = self.look_under();
+        if drops {
+            self.state.dropped();
+            self.no_files_over();
+        } else if moved {
+            self.paint();
+        }
+        moves.map(|moves| if moves { Effect::Move } else { Effect::Copy })
+    }
+
+    /// Looks what is under the files over the window by now. Whether letting go would move them; None when it does nothing.
+    fn look_under(&mut self) -> Option<bool> {
+        let over = self.over?;
+        let (x, y) = (over.at.0 as f32 / self.scale(), over.at.1 as f32 / self.scale());
+        self.beyond = view::edge(self.look.parts.pane.list, x, y);
+        let (target, slot) = (self.look.hit(x, y).cloned(), view::keep_slot(&self.state, self.size(), x, y));
+        let wants = Wants { ctrl: over.ctrl, shift: over.shift, copy: over.copy, moves: over.moves };
+        self.state.drag_over(target.as_ref(), slot, (x, y), wants, Instant::now())
+    }
+
+    /// There are no files over the window any more.
+    fn no_files_over(&mut self) {
+        self.window.kill_timer(DRAG_TIMER);
+        (self.over, self.beyond) = (None, 0.0);
+        self.paint();
+        // What was dropped is begun as after any other event.
+        self.window.waker().wake();
     }
 
     /// Shows readers the window as it is.
@@ -580,6 +665,19 @@ impl Files {
             self.state.move_tab(to);
             return self.state.tabs.at() != before;
         }
+        if self.state.holds_name() {
+            let at = (pointer.0 as f32 / self.scale(), pointer.1 as f32 / self.scale());
+            if let Some(paths) = self.state.pull(at) {
+                // From here on Windows has the pointer.
+                self.window.release_capture();
+                (self.pointer, self.hover) = (None, None);
+                match self.starter {
+                    Some(starter) => self.desk.drag(starter, paths),
+                    None => self.state.drag_ends(),
+                }
+            }
+            return true;
+        }
         if self.state.carry.is_some() {
             let at = (pointer.0 as f32 / self.scale(), pointer.1 as f32 / self.scale());
             let slot = view::place_slot(&self.state, self.size(), at.0, at.1);
@@ -614,7 +712,10 @@ impl Files {
             // Faster the further away: from two rows a second to a hundred.
             let speed = f64::from(self.beyond) * 24.0;
             self.state.scroll_by(speed.signum() * speed.abs().clamp(64.0, 3200.0) * seconds, false);
-            self.drag();
+            // Where files are over it, `DRAG_TIMER` looks what is under them now.
+            if self.over.is_none() {
+                self.drag();
+            }
         }
     }
 
@@ -655,10 +756,17 @@ impl Files {
         self.look.hit(x as f32 / scale, y as f32 / scale).cloned()
     }
 
-    /// Whether the pointer at `x`, `y` is on the name or the icon of the row at `index`, which was pressed there.
-    fn on_name(&self, index: usize, (x, y): (f32, f32)) -> bool {
-        let Some(entry) = self.state.entries.get(index) else { return false };
-        view::on_name(&self.look, entry, self.state.kind(), &self.theme, self.painter.measurer(), x, y)
+    /// Whether the pointer at `x`, `y` is on the name or the icon of the row at `index` of `state`.
+    fn on_name(&self, state: &State, index: usize, (x, y): (f32, f32)) -> bool {
+        let Some(entry) = state.entries.get(index) else { return false };
+        view::on_name(&self.look, entry, state.kind(), &self.theme, self.painter.measurer(), x, y)
+    }
+
+    /// The same for `target`, in whichever of two folders it is.
+    fn names(&self, target: &Target, at: (f32, f32)) -> bool {
+        let state = if matches!(target, Target::There(_)) { self.state.other() } else { Some(&self.state) };
+        let Target::Row(index) = target.inner() else { return false };
+        state.is_some_and(|state| self.on_name(state, *index, at))
     }
 
     /// Handles one event; false closes the window.
@@ -753,6 +861,7 @@ impl Files {
                 // A heading that was not dragged sorts, and a favourite opens.
                 let clicked = self.state.clicked_head().map(Target::Column);
                 let clicked = self.state.drop_carry().map(Target::Place).or(clicked);
+                self.state.put_down();
                 self.let_go();
                 self.window.release_capture();
                 if let Some(target) = clicked {
@@ -782,20 +891,25 @@ impl Files {
                     return true;
                 }
                 let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
-                let ask = self.state.press(&target, press.clicks, held);
                 self.pointer = Some((x, y));
+                if press.clicks == 1 && self.names(&target, at) && self.state.lift_chosen(&target, at, held) {
+                    self.window.capture();
+                    self.paint();
+                    return true;
+                }
+                let ask = self.state.press(&target, press.clicks, held);
                 // One in the other folder, or in another column, is in the one in use by now.
                 let (inner, near) = match target.inner() {
                     Target::Near(_, inner) => (&**inner, true),
                     inner => (inner, false),
                 };
                 match inner {
-                    // By its name a folder is taken to the sidebar; beside it a frame begins.
+                    // By its name something is dragged; beside it a frame begins.
                     Target::Row(index)
                         if (ask.is_none() || near)
-                            && !(held.ctrl || held.shift)
-                            && self.on_name(*index, at)
-                            && self.state.hold_folder(*index, at) =>
+                            && !held.shift
+                            && self.on_name(&self.state, *index, at)
+                            && self.state.lift(*index, at) =>
                     {
                         self.window.capture();
                     }
@@ -909,6 +1023,11 @@ impl Files {
             WindowEvent::Timer(DOING_TIMER) => {
                 self.window.kill_timer(DOING_TIMER);
                 self.state.say_doing();
+            }
+            WindowEvent::Timer(DRAG_TIMER) => {
+                self.look_under();
+                let ask = self.state.drag_rests(Instant::now());
+                self.ask(ask);
             }
             WindowEvent::Timer(AHEAD_TIMER) => {
                 self.window.kill_timer(AHEAD_TIMER);

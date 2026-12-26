@@ -9,13 +9,11 @@ use mochi_ui::edit::{Editor, Modifiers};
 
 use super::{DRAG, Menu, State, Target, vk};
 
-/// A folder held by the pointer, which carries it once it has moved.
+/// A favourite held by the pointer, which carries it once it has moved.
 #[derive(Clone, Debug)]
 pub struct Carry {
     pub name: String,
     path: PathBuf,
-    /// It is a favourite already.
-    favourite: bool,
     /// Where it was taken hold of and where it is, DIPs in the window.
     from: (f32, f32),
     pub at: (f32, f32),
@@ -78,7 +76,7 @@ impl State {
     }
 
     /// Keeps `path` in the sidebar, before the favourite at `slot`.
-    fn add_favourite(&mut self, path: PathBuf, slot: usize) {
+    pub(super) fn add_favourite(&mut self, path: PathBuf, slot: usize) {
         if let Some(place) = self.places.iter().find(|place| place.path == path) {
             self.notice = Some(format!("{} is in the sidebar already", place.name));
         } else if path.to_str().is_none() {
@@ -217,27 +215,12 @@ impl State {
         self.menu = None;
         self.question = None;
         let place = &self.places[index];
-        self.carry = Some(Carry {
-            name: place.name.clone(),
-            path: place.path.clone(),
-            favourite: true,
-            from: at,
-            at,
-            moved: false,
-            slot: None,
-        });
+        self.carry =
+            Some(Carry { name: place.name.clone(), path: place.path.clone(), from: at, at, moved: false, slot: None });
         true
     }
 
-    /// The left button came down at `at` on the name of the entry at `index`. False when that is no folder.
-    pub fn hold_folder(&mut self, index: usize, at: (f32, f32)) -> bool {
-        let Some(entry) = self.entries.get(index).filter(|entry| entry.folder && !self.arriving) else { return false };
-        let (name, path) = (entry.name.clone(), self.here().join(entry.file_name()));
-        self.carry = Some(Carry { name, path, favourite: false, from: at, at, moved: false, slot: None });
-        true
-    }
-
-    /// The pointer moved to `at` while it holds a folder, over the place for a favourite before that at `slot`.
+    /// The pointer moved to `at` while it holds a favourite, over the place for one before that at `slot`.
     /// Whether that shows.
     pub fn drag_carry(&mut self, at: (f32, f32), slot: Option<usize>) -> bool {
         let Some(carry) = &mut self.carry else { return false };
@@ -246,17 +229,15 @@ impl State {
         carry.moved
     }
 
-    /// The button is up: the folder goes where it was carried. Gives the place that was only clicked.
+    /// The button is up: the favourite goes where it was carried. Gives the place that was only clicked.
     pub fn drop_carry(&mut self) -> Option<usize> {
         let carry = self.carry.take()?;
         let index = self.places.iter().position(|p| p.group == Group::Favourite && p.path == carry.path);
         if !carry.moved {
-            return index.filter(|_| carry.favourite);
+            return index;
         }
-        match (carry.slot, index) {
-            (Some(slot), Some(index)) if carry.favourite => self.move_favourite(index, slot),
-            (Some(slot), _) if !carry.favourite => self.add_favourite(carry.path, slot),
-            _ => {}
+        if let (Some(slot), Some(index)) = (carry.slot, index) {
+            self.move_favourite(index, slot);
         }
         None
     }
@@ -267,7 +248,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::logic::{Area, Ask};
+    use crate::logic::{Area, Ask, Wants};
     use files_core::entry::Entry;
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
@@ -294,10 +275,12 @@ mod tests {
 
     fn carry(state: &mut State, index: usize, slot: Option<usize>) {
         state.press(&Target::Row(index), 1, NONE);
-        assert!(state.hold_folder(index, (300.0, 100.0)));
-        assert!(!state.drag_carry((301.0, 101.0), None), "a hand that trembles carries nothing");
-        assert!(state.drag_carry((50.0, 100.0), slot));
-        assert_eq!(state.drop_carry(), None);
+        assert!(state.lift(index, (300.0, 100.0)) && state.pull((50.0, 100.0)).is_some());
+        state.drag_enters(Vec::new());
+        let wants = Wants { copy: true, moves: true, ..Wants::default() };
+        state.drag_over(None, slot, (50.0, 100.0), wants, Instant::now());
+        assert_eq!(state.dropped(), slot.map(|_| false));
+        state.drag_ends();
     }
 
     #[test]
@@ -310,7 +293,13 @@ mod tests {
         carry(&mut s, 0, None);
         carry(&mut s, 0, Some(0));
         assert_eq!((all(&s).as_str(), s.notice.as_deref()), ("Home b a c Disk", Some("a is in the sidebar already")));
-        assert!(!s.hold_folder(3, (0.0, 0.0)), "a file");
+        carry(&mut s, 0, None);
+        s.press(&Target::Row(3), 1, NONE);
+        assert!(s.lift(3, (300.0, 100.0)) && s.pull((50.0, 100.0)).is_some());
+        s.drag_enters(Vec::new());
+        let wants = Wants { copy: true, moves: true, ..Wants::default() };
+        assert_eq!(s.drag_over(None, Some(0), (50.0, 100.0), wants, Instant::now()), None, "a file is no favourite");
+        s.drag_ends();
 
         assert!(s.hold_place(&Target::Place(1), (50.0, 50.0)) && s.is_held());
         s.drag_carry((50.0, 150.0), Some(3));

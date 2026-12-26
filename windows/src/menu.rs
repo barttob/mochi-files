@@ -9,18 +9,14 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, TerminateProcess};
-use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ASSOC_FILTER_RECOMMENDED, BHID_DataObject, BHID_SFObject, BHID_SFUIObject, CMF_CANRENAME, CMF_EXTENDEDVERBS,
-    CMF_ITEMMENU, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFOEX, GCS_VERBW, IAssocHandler, IContextMenu,
-    IContextMenu2, IContextMenu3, IShellFolder, IShellItem, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT,
-    OPENASINFO, SEE_MASK_UNICODE, SHAssocEnumHandlers, SHCreateItemFromIDList, SHCreateShellItemArrayFromIDLists,
-    SHCreateThreadRef, SHOpenWithDialog, SHParseDisplayName, SHSetInstanceExplorer, SHSetThreadRef,
-    SIGDN_DESKTOPABSOLUTEPARSING,
+    ASSOC_FILTER_RECOMMENDED, BHID_SFObject, BHID_SFUIObject, CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_ITEMMENU,
+    CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFOEX, GCS_VERBW, IAssocHandler, IContextMenu, IContextMenu2,
+    IContextMenu3, IShellFolder, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SEE_MASK_UNICODE,
+    SHAssocEnumHandlers, SHCreateThreadRef, SHOpenWithDialog, SHSetInstanceExplorer, SHSetThreadRef,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows,
@@ -31,8 +27,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Error, HSTRING, IUnknown, Interface, PCSTR, PCWSTR, PSTR, Result, w};
 
-use crate::bin::{name, tidied};
 use crate::com::Com;
+use crate::items::Items;
 use crate::known::take;
 
 /// The numbers that the lines of the menu may have.
@@ -125,38 +121,6 @@ struct Lines(HMENU);
 impl Drop for Lines {
     fn drop(&mut self) {
         let _ = unsafe { DestroyMenu(self.0) };
-    }
-}
-
-/// Paths as the shell has them.
-struct Items(Vec<*mut ITEMIDLIST>);
-
-impl Drop for Items {
-    fn drop(&mut self) {
-        // SAFETY: each came from SHParseDisplayName, which leaves it to the caller.
-        self.0.iter().for_each(|item| unsafe { CoTaskMemFree(Some(item.cast())) });
-    }
-}
-
-impl Items {
-    /// An error when Windows would take another file for one of them.
-    fn of(paths: &[PathBuf]) -> Result<Self> {
-        let mut items = Self(Vec::with_capacity(paths.len()));
-        for path in paths {
-            if tidied(path) {
-                return Err(E_INVALIDARG.into());
-            }
-            let mut item = std::ptr::null_mut();
-            unsafe { SHParseDisplayName(&HSTRING::from(path.as_path()), None, &mut item, 0, None)? };
-            items.0.push(item);
-            let there: IShellItem = unsafe { SHCreateItemFromIDList(item)? };
-            // In other letters it is the same file.
-            let plain = |path: &Path| path.to_string_lossy().to_lowercase();
-            if plain(&name(&there, SIGDN_DESKTOPABSOLUTEPARSING)?) != plain(path) {
-                return Err(E_INVALIDARG.into());
-            }
-        }
-        Ok(items)
     }
 }
 
@@ -255,14 +219,10 @@ impl Shell {
     /// Opens `path` with one of `programs`.
     pub fn open_with(&self, path: &Path, program: &Path) -> Result<()> {
         let item = Items::of(&[path.to_path_buf()])?;
-        let item: IShellItem = unsafe { SHCreateItemFromIDList(item.0[0])? };
         let is = |handler: &IAssocHandler| unsafe { handler.GetName() }.is_ok_and(|name| take(name) == *program);
         // It was there a moment ago.
         let handler = handlers(path).into_iter().find(is).ok_or_else(|| Error::from(E_FAIL))?;
-        unsafe {
-            let file: IDataObject = item.BindToHandler(None, &BHID_DataObject)?;
-            handler.Invoke(&file)
-        }
+        unsafe { handler.Invoke(&item.data()?) }
     }
 
     /// Has Windows ask with which program to open `path`, and open it with that. Comes back when that is over. Calls
@@ -289,14 +249,11 @@ impl Shell {
 
     fn of(&self, folder: &Path, paths: &[PathBuf]) -> Result<IContextMenu> {
         if paths.is_empty() {
-            let item = Items::of(&[folder.to_path_buf()])?;
-            let item: IShellItem = unsafe { SHCreateItemFromIDList(item.0[0])? };
+            let item = Items::of(&[folder.to_path_buf()])?.first()?;
             let folder: IShellFolder = unsafe { item.BindToHandler(None, &BHID_SFObject)? };
             return unsafe { folder.CreateViewObject(self.owner) };
         }
-        let items = Items::of(paths)?;
-        let list: Vec<*const ITEMIDLIST> = items.0.iter().map(|item| item.cast_const()).collect();
-        unsafe { SHCreateShellItemArrayFromIDLists(&list)?.BindToHandler(None, &BHID_SFUIObject) }
+        unsafe { Items::of(paths)?.array()?.BindToHandler(None, &BHID_SFUIObject) }
     }
 
     fn track(&self, menu: &IContextMenu, lines: &Lines) -> Chosen {
@@ -444,18 +401,5 @@ mod tests {
         let found = programs(Path::new(r"C:\x.txt"));
         assert!(!found.is_empty() && found.iter().all(|(name, id)| !name.is_empty() && !id.as_os_str().is_empty()));
         assert!(programs(Path::new(r"C:\x")).is_empty());
-    }
-
-    #[test]
-    fn a_name_that_windows_tidies_is_never_taken_for_another() {
-        let at = std::env::temp_dir().join(format!("mochi-files-items-{}", std::process::id()));
-        std::fs::create_dir_all(&at).unwrap();
-        std::fs::write(at.join("a.txt"), "x").unwrap();
-        let _com = Com::start();
-        assert!(Items::of(&[at.join("a.txt")]).is_ok() && Items::of(&[at.join("A.TXT")]).is_ok());
-        let other = Items::of(&[at.join("a.txt"), at.join("a.txt.")]).err().unwrap();
-        assert!(is_other_file(&other), "{other}");
-        assert!(Items::of(&[at.join("gone")]).is_err());
-        std::fs::remove_dir_all(&at).unwrap();
     }
 }

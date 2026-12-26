@@ -17,7 +17,7 @@ choose, move and widen) or a grid as each folder remembers it, or folders beside
 favourites and drives, shows icons of programs and shortcuts, counts what is in folders, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders
 and files, copies, moves and renames them and deletes them to the Recycle Bin, with undo, or for good after a question; it never
-replaces one without asking. Everything it can do is in one list, on Ctrl+K and in short on a right click. Everything else is in the ROADMAP.
+replaces one without asking. Files are dragged within it, to other programs and from them. Everything it can do is in one list, on Ctrl+K and in short on a right click. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 

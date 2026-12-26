@@ -19,7 +19,7 @@ use mochi_ui::edit::{Editor, Modifiers};
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Action, Area, At, FAVOURITE_LINES, Programs, Question, Shown, Spot, State, Taken, Target};
+use crate::logic::{Action, Area, At, FAVOURITE_LINES, Programs, Question, Shown, Spot, State, Taken, Target, Wants};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -76,6 +76,11 @@ const JOB_BUTTON: f32 = 30.0;
 /// How wide the menu of a favourite is, and at most what follows the pointer when it carries a folder.
 const MENU: f32 = 240.0;
 const CARRIED: f32 = 220.0;
+/// The same for files, with what will be done with them; and how near to the line between two favourites a folder is kept there.
+const DRAGGED: f32 = 360.0;
+const KEEP: f32 = 7.0;
+/// How near to the top and bottom of a list files scroll it that are dragged there.
+const EDGE_SCROLLS: f32 = 28.0;
 /// The list of actions: how wide it is, whole and short, how many are in sight at most, and what is above them: what
 /// they are about, and the field to find one in.
 const ACTIONS: (f32, f32) = (440.0, 280.0);
@@ -304,6 +309,15 @@ pub fn pulled(state: &State, size: (f32, f32), grip: f32, y: f32) -> Option<f64>
     (way > 0.0).then(|| f64::from((y - grip - track.y) / way) * state.end())
 }
 
+/// How far the list in use is to be scrolled by files dragged to `x`, `y`: above 0 down, the more the nearer to its edge.
+pub fn edge(list: RectF, x: f32, y: f32) -> f32 {
+    if !list.contains(x, y) || list.h < 4.0 * EDGE_SCROLLS {
+        return 0.0;
+    }
+    let (up, down) = (list.y + EDGE_SCROLLS - y, y - (list.bottom() - EDGE_SCROLLS));
+    if up > 0.0 { -up } else { down.max(0.0) }
+}
+
 /// Which spot of the list in use is at `x`, `y` in a window of this size, and how far above (below 0) or below the
 /// rows in sight that is. The spot itself never leaves them, so a frame grows only as far as one can see.
 pub fn spot(state: &State, size: (f32, f32), x: f32, y: f32) -> (Spot, f32) {
@@ -378,6 +392,25 @@ pub fn place_slot(state: &State, size: (f32, f32), x: f32, y: f32) -> Option<usi
     let seen = places_seen(state, size);
     let below = seen.iter().find(|(_, rect)| y < rect.y + rect.h / 2.0).map_or(usize::MAX, |(i, _)| *i);
     Some(below.clamp(first, first + count) - first)
+}
+
+/// The same for a folder that could also go into the places: only between two, or below all of them.
+pub fn keep_slot(state: &State, size: (f32, f32), x: f32, y: f32) -> Option<usize> {
+    let slot = place_slot(state, size, x, y)?;
+    let seen = places_seen(state, size);
+    let below = seen.last().is_none_or(|(_, last)| y > last.bottom());
+    (below || (y - slot_line(state, &seen, slot)).abs() <= KEEP).then_some(slot)
+}
+
+/// Where the line is that shows that a folder would go before the favourite at `slot`, with these places in sight.
+fn slot_line(state: &State, seen: &[(usize, RectF)], slot: usize) -> f32 {
+    let place = slot + state.places.iter().take_while(|place| place.group == Group::Own).count();
+    match (seen.iter().find(|(i, _)| *i == place), seen.iter().rfind(|(i, _)| *i < place)) {
+        // Under the last one of its group rather than in the gap to the next.
+        (_, Some((_, above))) => above.bottom(),
+        (Some((_, below)), None) => below.y,
+        (None, None) => PLACES_FROM,
+    }
 }
 
 /// Whether `x`, `y` is on the icon or the name of `entry`, in whose row or tile it is.
@@ -502,6 +535,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.actions(state, pane.list);
         draw.programs(state, pane.list);
         draw.carried(state);
+        draw.dragged(state);
         draw.question(state);
         draw.taken(state);
     });
@@ -746,14 +780,9 @@ impl Draw<'_> {
 
     /// The line where a folder that is carried would go among the places in sight.
     fn slot(&mut self, state: &State, seen: &[(usize, RectF)]) {
-        let Some(slot) = state.carry.as_ref().filter(|carry| carry.moved).and_then(|carry| carry.slot) else { return };
-        let place = slot + state.places.iter().take_while(|place| place.group == Group::Own).count();
-        let y = match (seen.iter().find(|(i, _)| *i == place), seen.iter().rfind(|(i, _)| *i < place)) {
-            // Under the last one of its group rather than in the gap to the next.
-            (_, Some((_, above))) => above.bottom(),
-            (Some((_, below)), None) => below.y,
-            (None, None) => PLACES_FROM,
-        };
+        let carried = state.carry.as_ref().filter(|carry| carry.moved).and_then(|carry| carry.slot);
+        let Some(slot) = carried.or(state.keeps_at()) else { return };
+        let y = slot_line(state, seen, slot);
         self.fill(RectF::new(PAD, y - 1.0, SIDEBAR - 2.0 * PAD, 2.0), 1.0, self.theme.palette.accent);
     }
 
@@ -1005,6 +1034,35 @@ impl Draw<'_> {
         self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), glyph::FOLDER, 15.0, p.accent);
         let room = RectF::new(rect.x + NAME_FROM, rect.y, rect.w - NAME_FROM - INSET, rect.h);
         self.text(room, carry.name.clone(), TextSize::Body, p.text);
+    }
+
+    /// Files that are dragged over the window: what they would go into, and what letting go does, beside the pointer.
+    fn dragged(&mut self, state: &State) {
+        let Some((drag, (words, does))) = state.dragged().zip(state.drag_words()) else { return };
+        let p = self.theme.palette;
+        let on = drag.on.as_ref();
+        let into = self.look.hits.iter().rev().find(|(_, target)| Some(target) == on).map(|(rect, _)| *rect);
+        if let Some(rect) = into {
+            let mut inner = on.map(Target::inner);
+            if let Some(Target::Near(_, near)) = inner {
+                inner = Some(near);
+            }
+            let whole = inner == Some(&Target::Space);
+            let (rect, radius) = if whole { (rect, 6.0) } else { (rect.inset(1.0), (rect.h / 2.0).min(10.0)) };
+            if !whole {
+                self.fill(rect, radius, p.accent.with_alpha(40));
+            }
+            let ring = rect.inset(1.0);
+            self.look.ops.push(DrawOp::Stroke { rect: ring, radius, colour: p.focus, width: 2.0 });
+        }
+        let wide = self.measure.text(&words, &self.font(TextSize::Body)).0 + 2.0 + 2.0 * INSET;
+        let wide = wide.min(DRAGGED).min(self.frame.width - 2.0 * PANEL_EDGE);
+        // On the other side of the pointer where there is no room left.
+        let x = if drag.at.0 + 12.0 + wide > self.frame.width { drag.at.0 - 12.0 - wide } else { drag.at.0 + 12.0 };
+        let rect = RectF::new(x.max(PANEL_EDGE), (drag.at.1 + 16.0).min(self.frame.height - PLACE), wide, PLACE);
+        self.panel(rect);
+        let room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
+        self.text(room, words, TextSize::Body, if does { p.text } else { p.text_muted });
     }
 
     /// Back, forward and up, then the path, or the field it is typed in, whose place this gives. When the path is too
@@ -1349,6 +1407,10 @@ impl Draw<'_> {
     fn list(&mut self, state: &State, list: RectF) {
         let p = self.theme.palette;
         if let Some(words) = empty(state) {
+            if state.problem.is_none() {
+                // Something can be dropped and made in there.
+                self.look.hits.push((list, Target::Space));
+            }
             let middle = RectF::new(list.x, list.y + list.h * 0.36, list.w, 40.0);
             let glyph = if state.problem.is_some() { glyph::WARNING } else { glyph::FOLDER };
             self.icon(middle, glyph, 30.0, p.text_muted);
@@ -1842,9 +1904,24 @@ pub fn samples() -> Vec<(&'static str, State)> {
     ]));
     let mut carried = menu.clone();
     menu.press_right(Some(&Target::Place(5)));
-    carried.press(&Target::Row(1), 1, Modifiers::default());
-    carried.hold_folder(1, (300.0, 150.0));
+    carried.hold_place(&Target::Place(5), (90.0, 210.0));
     carried.drag_carry((90.0, 262.0), Some(2));
+    let now = std::time::Instant::now();
+    let wants = Wants { copy: true, moves: true, ..Wants::default() };
+    let mut dragged = list.clone();
+    press(&mut dragged, 4, false);
+    press(&mut dragged, 5, true);
+    dragged.lift(5, (300.0, 230.0));
+    dragged.pull((320.0, 200.0));
+    let mut kept = carried.clone();
+    dragged.drag_enters(Vec::new());
+    dragged.drag_over(Some(&Target::Row(1)), None, (420.0, 150.0), wants, now);
+    kept.let_go();
+    press(&mut kept, 0, false);
+    kept.lift(0, (300.0, 120.0));
+    kept.pull((320.0, 150.0));
+    kept.drag_enters(Vec::new());
+    kept.drag_over(None, Some(1), (90.0, 262.0), wants, now);
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -1875,6 +1952,8 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("columns", columns),
         ("menu", menu),
         ("carried", carried),
+        ("dragged", dragged),
+        ("kept", kept),
         ("typing", typing),
         ("empty", empty),
         ("gone", gone),

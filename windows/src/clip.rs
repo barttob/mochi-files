@@ -124,19 +124,27 @@ pub fn get() -> Result<Option<Files>> {
         return Ok(None);
     }
     let list = HDROP(unsafe { GetClipboardData(CF_HDROP) }?.0);
-    // SAFETY (both): the list is valid while the clipboard is open.
+    Ok(Some(Files {
+        // SAFETY: the list is valid while the clipboard is open.
+        paths: unsafe { listed(list) },
+        cut: number(effect()).is_some_and(|effect| effect & (MOVE | COPY) == MOVE),
+        sequence: sequence(),
+    }))
+}
+
+/// The files in a list of Windows'.
+///
+/// # Safety
+/// `list` has to be one, and valid.
+pub(crate) unsafe fn listed(list: HDROP) -> Vec<PathBuf> {
+    // SAFETY (all): as the caller says.
     let count = unsafe { DragQueryFileW(list, u32::MAX, None) };
     let path = |i| {
         let mut name = vec![0; unsafe { DragQueryFileW(list, i, None) } as usize + 1];
         let long = unsafe { DragQueryFileW(list, i, Some(&mut name)) } as usize;
         PathBuf::from(OsString::from_wide(&name[..long]))
     };
-    let paths = (0..count).map(path).filter(|path| path.is_absolute()).collect();
-    Ok(Some(Files {
-        paths,
-        cut: number(effect()).is_some_and(|effect| effect & (MOVE | COPY) == MOVE),
-        sequence: sequence(),
-    }))
+    (0..count).map(path).filter(|path| path.is_absolute()).collect()
 }
 
 fn number(format: u32) -> Option<u32> {

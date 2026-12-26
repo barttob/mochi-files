@@ -122,7 +122,9 @@ reports and the privacy page are there.
     - [ ] Both tried with a real mouse and keyboard, and listened to with Narrator
 - [x] "More" in it has Windows' own, run in a helper process
     - [ ] Tried with a program in it that hangs, on a server, and on screens of different scales
-- [ ] Dragging within the window, to and from other programs, to tabs and places; folders open under a resting drag
+- [x] Dragging within the window, to and from other programs, to tabs and places; folders open under a resting drag
+    - [ ] Tried by hand, with other programs than Explorer, and between screens of different scales
+    - [ ] What other programs have only as data: from mail, browsers and archives
 - [ ] Renaming many: find and replace, numbers, dates, letters; every new name shown before
 - [x] Open a terminal here, copy the path
 - [x] Open with, properties

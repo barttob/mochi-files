@@ -54,7 +54,7 @@ as a tag's, use `palette.on_surface(colour)`.
 | The keyboard is here | a 2 DIP ring in `focus`, 1 DIP inside. A list whose chosen row shows it already needs none |
 | Cannot be used | the same place, its text at alpha 90; never removed, so nothing jumps |
 | A frame dragged to choose | `accent` at 24, with a 1 DIP line in the accent, corners 4 |
-| Dragged over a target | the target as chosen; what is dragged follows the pointer, lifted (`mochi_ui::preview::item`) |
+| Dragged over a target | the target with `accent` at 40 and a 2 DIP ring in `focus`, a whole list with the ring alone; beside the pointer a panel of one line that says what letting go does, in `text_muted` when it does nothing |
 
 ### Light
 

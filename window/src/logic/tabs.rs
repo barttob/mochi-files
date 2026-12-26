@@ -9,6 +9,7 @@ use files_core::views::{Kind, View, Views};
 use files_services::{Clash, Group, Job};
 use mochi_ui::edit::{Editor, Modifiers};
 
+use super::drag::{Drag, Lifted};
 use super::{Ask, Going, State, Taken, Target, vk};
 
 /// Closed tabs that can come back.
@@ -51,6 +52,9 @@ pub struct Tabs {
     /// A job waits to hear what to do where a name is taken, and others behind it, by their numbers.
     pub taken: Option<Taken>,
     pub(super) clashes: Vec<(u64, Clash)>,
+    /// Files over the window, and those that are dragged from here, wherever they are.
+    pub(super) drag: Option<Drag>,
+    pub(super) lifted: Option<Lifted>,
     /// The window was to close meanwhile, and does when asked again.
     pub(super) leaving: bool,
     /// In the sidebar: how many there is room for, and how many are above those in sight.
@@ -216,6 +220,12 @@ impl State {
             Some(other) => format!("{} | {}", self.title(), other.title()),
             None => self.title(),
         }
+    }
+
+    /// The folder in use in the tab at `index`.
+    pub(super) fn tab_folder(&self, index: usize) -> Option<PathBuf> {
+        let tab = self.tabs.list.get(index)?;
+        Some(tab.state.as_deref().unwrap_or(self).here().to_path_buf())
     }
 
     pub fn shown_tabs(&self) -> Vec<Shown> {

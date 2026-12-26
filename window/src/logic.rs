@@ -5,6 +5,7 @@ mod actions;
 mod change;
 mod clash;
 mod clip;
+mod drag;
 mod going;
 mod heads;
 mod near;
@@ -34,6 +35,7 @@ use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
 pub use actions::{Action, At, Menu};
 pub use clash::Taken;
+pub use drag::{Drag, Wants};
 pub use going::Going;
 pub use places::{Carry, FAVOURITE_LINES};
 pub use programs::Programs;
@@ -375,6 +377,8 @@ pub struct State {
     /// Counts the entries that are `Entry::chosen`.
     pub chosen: Chosen,
     hold: Option<Hold>,
+    /// The pointer holds the name of an entry.
+    lift: Option<drag::Lift>,
     /// How far the list is scrolled, DIPs, and where to it glides. A million rows are too long for an `f32`.
     pub scroll: f64,
     goal: f64,
@@ -409,7 +413,7 @@ pub struct State {
     pub question: Option<Question>,
     /// What was cut here, for as long as it is on the clipboard.
     cut: Option<Arc<clip::Cut>>,
-    /// The pointer holds a folder.
+    /// The pointer holds a favourite.
     pub carry: Option<Carry>,
     pub area: Area,
     pub config: Config,
@@ -457,6 +461,7 @@ impl State {
             anchor: None,
             chosen: Chosen::default(),
             hold: None,
+            lift: None,
             scroll: 0.0,
             goal: 0.0,
             room: 1.0,
@@ -829,9 +834,10 @@ impl State {
         self.hold = Some(Hold { from: at, to: at, add: held.ctrl || held.shift, framing: false });
     }
 
-    /// Whether the pointer drags a frame, the scroll bar, a tab, a column or a folder.
+    /// Whether the pointer drags a frame, the scroll bar, a tab, a column or a favourite, or holds a name.
     pub fn is_held(&self) -> bool {
-        self.hold.is_some() || self.grip.is_some() || self.tabs.held || self.head.is_some() || self.carry.is_some()
+        let list = self.hold.is_some() || self.lift.is_some() || self.grip.is_some();
+        list || self.tabs.held || self.head.is_some() || self.carry.is_some()
     }
 
     /// The pointer moved to `at` with the button down. False when that changes nothing.
@@ -880,6 +886,7 @@ impl State {
     /// The button is up, or something took the pointer away. What the frame took in stays chosen.
     pub fn let_go(&mut self) {
         self.hold = None;
+        self.lift = None;
         self.grip = None;
         self.head = None;
         self.carry = None;

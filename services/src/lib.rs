@@ -555,6 +555,11 @@ impl Desk {
         });
     }
 
+    /// Has these files dragged from the window: `starter` goes on there once they are looked at.
+    pub fn drag(&self, starter: files_windows::drag::Starter, paths: Vec<PathBuf>) {
+        self.work("files-drag", move |_| starter.begin(&paths));
+    }
+
     /// Shows something of Windows' own for files: `News::Menu` when the window is left to do what was chosen in it.
     pub fn show(&self, question: shell::Question) {
         self.work("files-shell", move |tell| match shell::run(&question) {
