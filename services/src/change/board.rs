@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use files_windows::change::Id;
 
 use super::{Done, Job};
+use crate::archive;
 use crate::flow::Flow;
 
 /// From so many bytes on, files counted as in `copy::Plan::cost`, a copy leaves the front. Less is done in a moment.
@@ -122,8 +123,12 @@ impl Touch {
             Job::Rename { from, to } => files([from.as_path(), to]),
             Job::RenameAll(pairs) => files(pairs.iter().flat_map(|(from, to)| [from.as_path(), to])),
             Job::Unpack(paths) => {
-                let beside: Vec<PathBuf> = paths.iter().map(|path| path.with_extension("")).collect();
+                let beside: Vec<PathBuf> = paths.iter().map(|path| path.with_file_name(archive::stem(path))).collect();
                 files(paths.iter().chain(&beside).map(PathBuf::as_path))
+            }
+            Job::Pack { paths, into } => {
+                let to = into.join(archive::pack::name(paths, into) + ".zip");
+                files(paths.iter().chain([&to]).map(PathBuf::as_path))
             }
             Job::Delete { paths, .. } => files(paths.iter().map(PathBuf::as_path)),
             Job::Copy { paths, into } | Job::Move { paths, into, .. } => brings(paths, into),

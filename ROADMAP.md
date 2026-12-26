@@ -180,8 +180,10 @@ reports and the privacy page are there.
 - [x] ZIP files open like folders, and are unpacked beside themselves; without a dependency ([0034](docs/decisions/0034-archives.md))
   - [ ] Tried: a file opened from one with its program, a server, hundreds of thousands of files, Narrator
   - [ ] Copied and dragged out of one to other programs
-  - [ ] 7z, RAR and tar, to look into and unpack
-  - [ ] Making a ZIP file
+  - [x] TAR, plain and with gzip, to look into and unpack
+  - [ ] 7z, RAR and other packed TAR files, to look into and unpack
+  - [x] Making a ZIP file ([0039](docs/decisions/0039-packing.md))
+  - [ ] Tried: a file above 4 GB packed, Explorer opening one of ours, a server
 - [x] A settings window like Tune, which writes `files.toml` ([0035](docs/decisions/0035-settings-window.md))
   - [ ] Tried with Narrator, and at 150 and 200%
   - [ ] The switch for opening folders in it, tried in the installed program (in a virtual machine first)

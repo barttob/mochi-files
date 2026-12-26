@@ -15,12 +15,18 @@ const TO_1970: i64 = 11_644_473_600;
 /// The local date and time of `utc`, in seconds since 1970-01-01: `17/12/2026 17:05`. Empty for one that Windows
 /// cannot show.
 pub fn words(utc: i64) -> String {
-    local(utc, None).map(|time| format!("{} {}", date(&time), clock(&time))).unwrap_or_default()
+    local(utc, None).map(|time| format!("{} {}", date(&time), hours(&time))).unwrap_or_default()
 }
 
 /// The local day of `utc` as it can be in the name of a file, and sorts well there: `2026-12-17`.
 pub fn day(utc: i64) -> String {
     local(utc, None).map(|day| format!("{:04}-{:02}-{:02}", day.wYear, day.wMonth, day.wDay)).unwrap_or_default()
+}
+
+/// What the user's clock showed at `utc`: year, month, day, hour, minute and second.
+pub fn clock(utc: i64) -> Option<[u16; 6]> {
+    let time = local(utc, None)?;
+    Some([time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond])
 }
 
 /// The year, month and day now, where the user is.
@@ -82,7 +88,7 @@ fn date(time: &SYSTEMTIME) -> String {
     until_end(&text, length)
 }
 
-fn clock(time: &SYSTEMTIME) -> String {
+fn hours(time: &SYSTEMTIME) -> String {
     let mut text = [0; 80];
     let none = PCWSTR::null();
     let length = unsafe { GetTimeFormatEx(none, TIME_NOSECONDS, Some(time), none, Some(&mut text)) };
@@ -123,5 +129,6 @@ mod tests {
         assert_eq!(day(1_768_478_400), "2026-01-15");
         assert_eq!(utc([2026, 7, 15, 14, 0, 30], Some(&zone)), Some(1_784_116_830));
         assert_eq!(at([2026, 2, 30, 0, 0, 0]), None);
+        assert_eq!(clock(1_768_478_401).and_then(at), Some(1_768_478_401));
     }
 }

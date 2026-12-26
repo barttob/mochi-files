@@ -24,7 +24,7 @@ const SPEED: Duration = Duration::from_millis(500);
 /// At the end of a name while it is copied.
 const WAITING: &str = ".copying";
 /// What a file costs beside its bytes, for saying how much is done.
-const EACH: u64 = 32 * 1024;
+pub(crate) const EACH: u64 = 32 * 1024;
 /// How long a copy is tried to be renamed that somebody looks into, as those who search for viruses do.
 const HELD: Duration = Duration::from_secs(2);
 
@@ -39,12 +39,12 @@ pub(crate) struct Trouble {
     pub error: io::Error,
 }
 
-fn at(path: &Path) -> impl FnOnce(io::Error) -> Trouble + '_ {
+pub(crate) fn at(path: &Path) -> impl FnOnce(io::Error) -> Trouble + '_ {
     |error| Trouble { path: path.into(), error }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     File,
     Folder,
     /// Never followed.
@@ -133,7 +133,12 @@ impl Plan {
         self.items.iter().map(|item| item.size + EACH).sum()
     }
 
-    fn is_folder(&self) -> bool {
+    /// Everything in it: where that is, its way from what is copied, of which kind, and its size.
+    pub(crate) fn each(&self) -> impl Iterator<Item = (PathBuf, &Path, Kind, u64)> {
+        self.items.iter().map(|item| (item.of(&self.from), item.below.as_path(), item.kind, item.size))
+    }
+
+    pub(crate) fn is_folder(&self) -> bool {
         self.items.first().is_some_and(|item| item.kind == Kind::Folder)
     }
 
@@ -344,12 +349,12 @@ impl<'a> Meter<'a> {
         stopped
     }
 
-    fn stop(&mut self) -> io::Result<()> {
+    pub(crate) fn stop(&mut self) -> io::Result<()> {
         if self.is_stopped() { Err(io::ErrorKind::Interrupted.into()) } else { Ok(()) }
     }
 
     /// So much of the file that is being copied. False to stop.
-    fn go_on(&mut self, within: u64) -> bool {
+    pub(crate) fn go_on(&mut self, within: u64) -> bool {
         let hundredths = u128::from(self.done + within) * 100 / u128::from(self.all.max(1));
         let mut now = Step { hundredths: hundredths.min(100) as u32, ..self.said };
         let (since, elapsed) = (self.since.1, self.since.0.elapsed());
@@ -367,7 +372,7 @@ impl<'a> Meter<'a> {
         !self.is_stopped()
     }
 
-    fn finished(&mut self, size: u64) {
+    pub(crate) fn finished(&mut self, size: u64) {
         self.done += size + EACH;
         self.bytes += size;
         self.go_on(0);

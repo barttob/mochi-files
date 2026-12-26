@@ -3,6 +3,8 @@
 
 use std::io::{self, BufRead};
 
+use super::deflate::fixed;
+
 /// The longest code, bits, and those that are looked up in one step.
 const LONGEST: usize = 15;
 const FAST: u32 = 10;
@@ -13,9 +15,9 @@ const PIECE: usize = 256 << 10;
 const BEYOND: u32 = 8;
 
 /// The order in which the lengths of the codes for lengths come.
-const LENGTHS: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+pub(super) const LENGTHS: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
 /// How long a repeated part is at least, and the bits that say how much longer.
-const LONG: [(u16, u8); 29] = [
+pub(super) const LONG: [(u16, u8); 29] = [
     (3, 0),
     (4, 0),
     (5, 0),
@@ -47,7 +49,7 @@ const LONG: [(u16, u8); 29] = [
     (258, 0),
 ];
 /// How far back it is at least, and the same. The last two are only in Deflate64.
-const FAR: [(u32, u8); 32] = [
+pub(super) const FAR: [(u32, u8); 32] = [
     (1, 0),
     (2, 0),
     (3, 0),
@@ -237,12 +239,13 @@ impl Out<'_> {
     }
 }
 
-/// Unpacks `from` to its end and gives it to `tell` in pieces, an error of which ends it. `wide` for Deflate64.
+/// Unpacks `from` to its end and gives it to `tell` in pieces, an error of which ends it. `wide` for Deflate64. Gives the bytes
+/// behind the end that were read already.
 pub(super) fn inflate<R: BufRead>(
     from: &mut R,
     wide: bool,
     tell: &mut dyn FnMut(&[u8]) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Vec<u8>> {
     let mut bits = Bits { from, held: 0, count: 0, beyond: 0 };
     let mut out = Out { bytes: Vec::with_capacity(BACK + PIECE + (64 << 10)), told: 0, tell };
     loop {
@@ -251,14 +254,7 @@ pub(super) fn inflate<R: BufRead>(
         match bits.take(2) {
             0 => stored(&mut bits, &mut out)?,
             1 => {
-                let lengths: Vec<u8> = (0..288)
-                    .map(|number| match number {
-                        0..144 => 8,
-                        144..256 => 9,
-                        256..280 => 7,
-                        _ => 8,
-                    })
-                    .collect();
+                let lengths: Vec<u8> = (0..288).map(fixed).collect();
                 block(&mut bits, &mut out, &Codes::new(&lengths)?, &Codes::new(&[5; 32])?, wide)?;
             }
             2 => {
@@ -269,7 +265,10 @@ pub(super) fn inflate<R: BufRead>(
         }
         bits.check()?;
         if last {
-            return out.on(true);
+            out.on(true)?;
+            bits.take(bits.count % 8);
+            let rest = (bits.count / 8).saturating_sub(bits.beyond) as usize;
+            return Ok(bits.held.to_le_bytes()[..rest].to_vec());
         }
     }
 }

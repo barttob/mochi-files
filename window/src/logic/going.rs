@@ -32,6 +32,7 @@ impl Going {
         let to = |paths: &[PathBuf], into: &Path| format!("{} to {}", question::what(paths), name(into));
         let (words, what) = match job.inner() {
             Job::Unpack(paths) => ("Unpacking", question::what(paths)),
+            Job::Pack { paths, .. } => ("Packing", question::what(paths)),
             Job::NewFolder(folder) | Job::NewFile(folder) => ("Making something new", format!("in {}", name(folder))),
             Job::Rename { from, .. } => ("Renaming", name(from)),
             Job::RenameAll(pairs) => ("Renaming", format!("{} items", pairs.len())),
@@ -70,6 +71,7 @@ impl Going {
         let past = match self.words {
             "Copying" => "Copied",
             "Moving" => "Moved",
+            "Packing" => "Packed",
             "Deleting" => "Deleted",
             "Renaming" => "Renamed",
             "Undoing" => "Undone",

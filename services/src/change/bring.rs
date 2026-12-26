@@ -663,12 +663,12 @@ fn nowhere(from: &Path, to: &Path, moves: bool) -> Option<String> {
     inside.then(|| format!("{} cannot go into itself", shown(from)))
 }
 
-fn stopped(from: &Path) -> Problem {
+pub(super) fn stopped(from: &Path) -> Problem {
     Problem { stopped: true, ..Problem::new(format!("{} was stopped on its way", shown(from)), true) }
 }
 
 /// Why `from` could not be copied to `to`, for people.
-fn copy_problem(from: &Path, to: &Path, trouble: Trouble) -> Problem {
+pub(super) fn copy_problem(from: &Path, to: &Path, trouble: Trouble) -> Problem {
     let Trouble { path, error } = trouble;
     let name = shown(&path);
     let into = to.parent().unwrap_or(to);

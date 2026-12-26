@@ -2015,7 +2015,7 @@ fn action_glyph(action: Action) -> char {
         Action::Cut => '\u{E8C6}',
         Action::Copy => glyph::COPY,
         Action::CopyPath => glyph::LINK,
-        Action::Unpack => ARCHIVE,
+        Action::Unpack | Action::Pack => ARCHIVE,
         Action::Rename | Action::NameTab => glyph::EDIT,
         Action::Delete | Action::DeleteForGood => glyph::DELETE,
         Action::Preview | Action::PreviewBeside => glyph::PICTURE,
@@ -2064,7 +2064,7 @@ fn glyph_of(entry: &Entry, theme: &Theme) -> (char, Rgba) {
         "exe" | "msi" => glyph::APP,
         "ps1" | "cmd" | "bat" | "sh" => glyph::TERMINAL,
         "lnk" | "url" => glyph::LINK,
-        "zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "zst" => ARCHIVE,
+        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "xz" | "zst" => ARCHIVE,
         _ => glyph::FILE,
     };
     (glyph, theme.palette.text_muted)

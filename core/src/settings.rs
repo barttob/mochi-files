@@ -69,9 +69,13 @@ pub const GROUPS: [Group; 6] = [
                 "Its view, order and columns are there again the next time. Off deletes what was remembered",
                 |c| c.view.remember,
             ),
-            switch("view", "archives", "ZIP files open like folders", "Off leaves them to their program", |c| {
-                c.view.archives
-            }),
+            switch(
+                "view",
+                "archives",
+                "ZIP and TAR files open like folders",
+                "Off leaves them to their program",
+                |c| c.view.archives,
+            ),
             switch(
                 "view",
                 "thumbnails",

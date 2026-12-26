@@ -119,7 +119,7 @@ pub const TEMPLATE: &str = "\
 # remember = true               # each folder's own view and order, and the columns, also after a restart
 # thumbnails = true             # in a grid, pictures, films and PDFs show what is in them
 # preview = false               # what is in the file under the cursor, beside the list; Alt+P does it for one window
-# archives = true               # ZIP files open like folders; false leaves them to their program
+# archives = true               # ZIP and TAR files open like folders; false leaves them to their program
 
 # [rules]                       # for folders you have not shown in another way; docs/config.md says what they can say
 # pictures = \"\"               # when most files are that, for one \"grid\" or \"grid by modified down\"

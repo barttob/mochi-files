@@ -1,32 +1,38 @@
-//! ZIP files as folders to look into and copy out of. Nothing is ever written into one.
+//! ZIP and TAR files as folders to look into and copy out of, and making a ZIP file. Nothing is ever written into one that is there.
 //!
 //! A path can go on in an archive: `D:\a.zip\photos\1.jpg`. One that ends in a backslash, `D:\a.zip\`, means all that is in
 //! it, and `D:\a.zip` the file itself.
 
+mod deflate;
+mod gzip;
 mod inflate;
+pub(crate) mod pack;
+mod tar;
 mod zip;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime};
 
 use files_core::entry::Entry;
+use files_core::names;
 use files_windows::change::exact;
 use files_windows::{dates, preview};
 
 use crate::copy::{Meter, Plan, erase};
 use crate::read;
-use zip::{Name, Packed, Stamp};
+use inflate::broken;
+use zip::{Name, Packed, Part, Stamp};
 
-/// The kinds of files that open like folders.
-const KIND: &str = "zip";
 /// Windows' note that a file came from elsewhere, which makes it ask before a program is started.
 const MARK: &str = ":Zone.Identifier";
 const LONGEST_MARK: u64 = 64 << 10;
@@ -39,6 +45,32 @@ const STARTS: [&str; 14] =
 /// Windows' flag to open folders too, and the right to change dates.
 const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const WRITE_ATTRIBUTES: u32 = 0x100;
+/// Windows deletes the file once nobody has it open, whatever became of this program.
+const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+const PIECE: usize = 256 << 10;
+
+/// How a file is kept in its archive.
+#[derive(Clone, Debug)]
+enum Kept {
+    Zip(Packed),
+    /// From this byte on, in the TAR file or in what a packed one unpacks to.
+    At(u64),
+    /// This is all of it.
+    Text(Arc<str>),
+    /// In a way that is not known here.
+    Odd,
+}
+
+/// Something that an archive lists, before it has a place in it.
+#[derive(Debug)]
+struct Listed {
+    name: Name,
+    folder: bool,
+    hidden: bool,
+    stamp: Stamp,
+    size: u64,
+    kept: Kept,
+}
 
 /// A file or folder in an archive.
 #[derive(Clone, Debug)]
@@ -50,7 +82,7 @@ pub(crate) struct Node {
     /// Seconds since 1970-01-01 UTC.
     pub modified: i64,
     hidden: bool,
-    packed: Option<Packed>,
+    kept: Option<Kept>,
 }
 
 impl Node {
@@ -62,16 +94,35 @@ impl Node {
 
 pub(crate) struct Archive {
     file: File,
+    /// It is a TAR file that is packed as a whole.
+    packed: bool,
+    holds: Arc<Holds>,
+    /// What it says about where it came from, which holds for all that is in it.
+    mark: Vec<u8>,
+    /// Of a packed one, what it unpacks to, once more than one file is wanted.
+    whole: Mutex<Whole>,
+}
+
+/// Everything in an archive.
+#[derive(Default)]
+struct Holds {
     /// Folders before what is in them.
     nodes: Vec<Node>,
     /// Which one has this way, in lower case.
     ways: HashMap<String, usize>,
-    /// What it says about where it came from, which holds for all that is in it.
-    mark: Vec<u8>,
+}
+
+enum Whole {
+    Unasked,
+    /// One file was taken out, by unpacking everything before it.
+    Once,
+    There(File),
 }
 
 /// The archive that is in use, for as long as it is: opening one again for each of a thousand files takes a while.
 static OPEN: Mutex<Option<(Key, Weak<Archive>)>> = Mutex::new(None);
+/// What the last packed TAR file holds: to know that, all of it has to be unpacked.
+static HOLDS: Mutex<Option<(Key, Arc<Holds>)>> = Mutex::new(None);
 
 /// Which archive it is, and that it is still the same: its path, size and date.
 type Key = (PathBuf, u64, u64);
@@ -92,7 +143,7 @@ fn split(path: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 fn is_named_so(path: &Path) -> bool {
-    path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case(KIND))
+    path.file_name().is_some_and(|name| names::archive_stem(&name.to_string_lossy()).is_some())
 }
 
 /// The archive and the way in it, when `path` is of something in an archive and not of one itself.
@@ -129,19 +180,178 @@ impl Archive {
         {
             return Ok(archive);
         }
-        let archive = Arc::new(Self::read(path, read::seconds(about.last_write_time()))?);
+        let archive = Arc::new(Self::read(path, &key)?);
         *open = Some((key, Arc::downgrade(&archive)));
         Ok(archive)
     }
 
-    fn read(path: &Path, modified: i64) -> io::Result<Self> {
+    fn read(path: &Path, key: &Key) -> io::Result<Self> {
         let file = File::open(exact(path))?;
         let mut mark = exact(path).into_os_string();
         mark.push(MARK);
         let small = fs::metadata(&mark).is_ok_and(|about| about.len() <= LONGEST_MARK);
         let mark = if small { fs::read(mark).unwrap_or_default() } else { Vec::new() };
-        let listed = zip::list(&file)?;
-        let mut out = Self { file, nodes: Vec::with_capacity(listed.len()), ways: HashMap::new(), mark };
+        let ends = |end: &str| path.to_string_lossy().to_lowercase().ends_with(end);
+        let packed = ends("gz");
+        let last = || HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
+        let known = last().as_ref().filter(|(known, _)| known == key).map(|(_, holds)| holds.clone());
+        let holds = match known {
+            Some(holds) => holds,
+            None => {
+                let listed = match packed || ends(".tar") {
+                    true => list_tar(&file, packed)?,
+                    false => zip::list(&file)?.into_iter().map(Listed::from).collect(),
+                };
+                Arc::new(Holds::new(listed, read::seconds(key.2)))
+            }
+        };
+        if packed {
+            *last() = Some((key.clone(), holds.clone()));
+        }
+        Ok(Self { file, packed, holds, mark, whole: Mutex::new(Whole::Unasked) })
+    }
+
+    /// Gives `size` bytes from `at` on of the TAR file to `tell`, whether that is packed or not. `on` is asked now and then
+    /// whether to go on.
+    fn part(
+        &self,
+        at: u64,
+        size: u64,
+        on: &mut dyn FnMut() -> bool,
+        tell: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        if !self.packed {
+            return copy_part(&self.file, at, size, tell);
+        }
+        let mut whole = self.whole.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Whole::There(file) = &*whole {
+            return copy_part(file, at, size, tell);
+        }
+        let stopped = || io::Error::from(io::ErrorKind::Interrupted);
+        if matches!(*whole, Whole::Unasked) {
+            *whole = Whole::Once;
+            let (mut from, mut done) = (0, size == 0);
+            let end = at + size;
+            let gone = gzip::unpack(&self.file, &mut |bytes| {
+                let to = from + bytes.len() as u64;
+                if to > at && from < end {
+                    let some = at.saturating_sub(from) as usize..(end.min(to) - from) as usize;
+                    tell(&bytes[some])?;
+                }
+                from = to;
+                done = done || to >= end;
+                if done || !on() { Err(stopped()) } else { Ok(()) }
+            });
+            return if done { Ok(()) } else { gone.and(Err(broken())) };
+        }
+        let file = temporary()?;
+        let mut writer = &file;
+        gzip::unpack(&self.file, &mut |bytes| if on() { writer.write_all(bytes) } else { Err(stopped()) })?;
+        copy_part(&file, at, size, tell)?;
+        *whole = Whole::There(file);
+        Ok(())
+    }
+
+    /// The nodes to copy for what is at `way`, each with its way from there.
+    pub fn plan(&self, way: &Path) -> io::Result<Vec<(PathBuf, Node)>> {
+        self.holds.plan(way)
+    }
+
+    /// Unpacks `node` into a new file at `to`. `step` hears how many bytes there are, and ends it with false. What is there
+    /// when it fails is for the caller to take away.
+    pub fn unpack(&self, node: &Node, to: &Path, step: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
+        let kept = node.kept.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        let mut file = File::create_new(exact(to))?;
+        let (mut done, step) = (0, RefCell::new(step));
+        let mut write = |bytes: &[u8]| {
+            file.write_all(bytes)?;
+            done += bytes.len() as u64;
+            if (step.borrow_mut())(done) { Ok(()) } else { Err(io::ErrorKind::Interrupted.into()) }
+        };
+        match kept {
+            Kept::Zip(packed) => zip::unpack(&self.file, *packed, &mut write)?,
+            // Nothing of it is there while what is before it comes.
+            Kept::At(at) => self.part(*at, node.size, &mut || (step.borrow_mut())(0), &mut write)?,
+            Kept::Text(text) => write(text.as_bytes())?,
+            Kept::Odd => {
+                let words = "it is kept in a way that Mochi Files does not know";
+                return Err(io::Error::new(io::ErrorKind::Unsupported, words));
+            }
+        }
+        if !self.mark.is_empty() {
+            let mut mark = exact(to).into_os_string();
+            mark.push(MARK);
+            // Not every drive can keep it.
+            let _ = fs::write(mark, &self.mark);
+        }
+        date(&file, node.modified)
+    }
+
+    /// Gives the folder at `to` the date of `node`.
+    pub fn date_folder(node: &Node, to: &Path) -> io::Result<()> {
+        let mut open = fs::OpenOptions::new();
+        let folder = open.access_mode(WRITE_ATTRIBUTES).custom_flags(BACKUP_SEMANTICS).open(exact(to))?;
+        date(&folder, node.modified)
+    }
+}
+
+impl From<zip::Listed> for Listed {
+    fn from(one: zip::Listed) -> Self {
+        let zip::Listed { name, folder, hidden, stamp, packed } = one;
+        Self { name, folder, hidden, stamp, size: packed.size, kept: Kept::Zip(packed) }
+    }
+}
+
+fn list_tar(file: &File, packed: bool) -> io::Result<Vec<Listed>> {
+    let mut reader = tar::Reader::new();
+    if packed {
+        // To its end, where the sum of all of it is.
+        gzip::unpack(file, &mut |bytes| reader.read(bytes))?;
+        return reader.end();
+    }
+    let size = file.metadata()?.len();
+    let (mut at, mut bytes) = (0, vec![0; 8 << 10]);
+    while at < size && !reader.is_over() {
+        let skipped = reader.may_skip().min(size - at);
+        if skipped > 0 {
+            reader.skip(skipped);
+            at += skipped;
+            continue;
+        }
+        let count = file.seek_read(&mut bytes, at)?;
+        if count == 0 {
+            break;
+        }
+        reader.read(&bytes[..count])?;
+        at += count as u64;
+    }
+    reader.end()
+}
+
+fn copy_part(file: &File, at: u64, size: u64, tell: &mut dyn FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
+    let mut part = Part { file, at, left: size };
+    let mut bytes = vec![0; PIECE.min(size as usize)];
+    while part.left > 0 {
+        match part.read(&mut bytes)? {
+            0 => return Err(broken()),
+            count => tell(&bytes[..count])?,
+        }
+    }
+    Ok(())
+}
+
+/// A file that is only there while it is open.
+fn temporary() -> io::Result<File> {
+    static NUMBER: AtomicU32 = AtomicU32::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("mochi-files-{}-{number}.tar", std::process::id()));
+    let mut open = fs::OpenOptions::new();
+    open.read(true).write(true).create_new(true).custom_flags(DELETE_ON_CLOSE).open(path)
+}
+
+impl Holds {
+    fn new(listed: Vec<Listed>, modified: i64) -> Self {
+        let mut out = Self { nodes: Vec::with_capacity(listed.len()), ways: HashMap::new() };
         let mut files = Vec::new();
         for one in listed {
             let name = match one.name {
@@ -161,20 +371,20 @@ impl Archive {
             if let Some(above) = way.parent().filter(|above| !above.as_os_str().is_empty()) {
                 out.folder(above);
             }
-            files.push((way, changed, one.hidden, one.packed));
+            files.push((way, changed, one.hidden, one.size, one.kept));
         }
         // After all folders, so that a file with the name of one gets another whichever came first.
-        for (way, modified, hidden, packed) in files {
+        for (way, modified, hidden, size, kept) in files {
             let (above, name) = (way.parent().unwrap_or(Path::new("")), way.file_name().unwrap_or_default());
             let free = (1..).map(|i| above.join(crate::copy::numbered(name, i, false)));
             let below = free.into_iter().find(|way| !out.ways.contains_key(&key(way))).unwrap_or(way.clone());
-            out.add(Node { below, folder: false, size: packed.size, modified, hidden, packed: Some(packed) });
+            out.add(Node { below, folder: false, size, modified, hidden, kept: Some(kept) });
         }
         // Of folders that nobody listed nothing is known.
         for node in out.nodes.iter_mut().filter(|node| node.modified == i64::MIN) {
             node.modified = modified;
         }
-        Ok(out)
+        out
     }
 
     fn add(&mut self, node: Node) -> usize {
@@ -195,7 +405,7 @@ impl Archive {
                 Some(at) => *at,
                 None => {
                     let below = so_far.clone();
-                    self.add(Node { below, folder: true, size: 0, modified: i64::MIN, hidden: false, packed: None })
+                    self.add(Node { below, folder: true, size: 0, modified: i64::MIN, hidden: false, kept: None })
                 }
             };
         }
@@ -223,8 +433,7 @@ impl Archive {
         node.below.ancestors().any(|way| self.at(way).is_some_and(|node| node.hidden))
     }
 
-    /// The nodes to copy for what is at `way`, each with its way from there.
-    pub fn plan(&self, way: &Path) -> io::Result<Vec<(PathBuf, Node)>> {
+    fn plan(&self, way: &Path) -> io::Result<Vec<(PathBuf, Node)>> {
         if way.as_os_str().is_empty() {
             let root = Node {
                 below: PathBuf::new(),
@@ -232,7 +441,7 @@ impl Archive {
                 size: 0,
                 modified: self.nodes.iter().map(|node| node.modified).max().unwrap_or_default(),
                 hidden: false,
-                packed: None,
+                kept: None,
             };
             let all = self.nodes.iter().map(|node| (node.below.clone(), node.clone()));
             return Ok(std::iter::once((PathBuf::new(), root)).chain(all).collect());
@@ -246,33 +455,6 @@ impl Archive {
             }
         }
         Ok(out)
-    }
-
-    /// Unpacks `node` into a new file at `to`. `step` hears how many bytes there are, and ends it with false. What is there
-    /// when it fails is for the caller to take away.
-    pub fn unpack(&self, node: &Node, to: &Path, step: &mut dyn FnMut(u64) -> bool) -> io::Result<()> {
-        let packed = node.packed.ok_or(io::ErrorKind::NotFound)?;
-        let mut file = File::create_new(exact(to))?;
-        let mut done = 0;
-        zip::unpack(&self.file, packed, &mut |bytes| {
-            file.write_all(bytes)?;
-            done += bytes.len() as u64;
-            if step(done) { Ok(()) } else { Err(io::ErrorKind::Interrupted.into()) }
-        })?;
-        if !self.mark.is_empty() {
-            let mut mark = exact(to).into_os_string();
-            mark.push(MARK);
-            // Not every drive can keep it.
-            let _ = fs::write(mark, &self.mark);
-        }
-        date(&file, node.modified)
-    }
-
-    /// Gives the folder at `to` the date of `node`.
-    pub fn date_folder(node: &Node, to: &Path) -> io::Result<()> {
-        let mut open = fs::OpenOptions::new();
-        let folder = open.access_mode(WRITE_ATTRIBUTES).custom_flags(BACKUP_SEMANTICS).open(exact(to))?;
-        date(&folder, node.modified)
     }
 }
 
@@ -311,9 +493,9 @@ fn safe(name: &str) -> Option<PathBuf> {
 pub(crate) fn folder(path: &Path, hidden: bool) -> Option<io::Result<Vec<Entry>>> {
     let (archive, way) = split(path)?;
     Some(Archive::open(&archive).and_then(|archive| {
-        archive.check(&way)?;
+        archive.holds.check(&way)?;
         let deep = way.components().count() + 1;
-        let here = archive.below(&way).filter(|node| node.below.components().count() == deep);
+        let here = archive.holds.below(&way).filter(|node| node.below.components().count() == deep);
         Ok(here.filter(|node| hidden || !node.hidden).map(Node::entry).collect())
     }))
 }
@@ -322,9 +504,9 @@ pub(crate) fn folder(path: &Path, hidden: bool) -> Option<io::Result<Vec<Entry>>
 pub(crate) fn everything(path: &Path, hidden: bool) -> Option<io::Result<Vec<(PathBuf, Entry)>>> {
     let (archive, way) = split(path)?;
     Some(Archive::open(&archive).and_then(|archive| {
-        archive.check(&way)?;
+        archive.holds.check(&way)?;
         let deep = way.components().count();
-        let shown = archive.below(&way).filter(|node| hidden || !archive.is_hidden(node));
+        let shown = archive.holds.below(&way).filter(|node| hidden || !archive.holds.is_hidden(node));
         let folder = |node: &Node| {
             let parts: Vec<_> = node.below.components().skip(deep).collect();
             parts[..parts.len().saturating_sub(1)].iter().collect::<PathBuf>()
@@ -336,7 +518,7 @@ pub(crate) fn everything(path: &Path, hidden: bool) -> Option<io::Result<Vec<(Pa
 /// How much is in that folder.
 pub(crate) fn size(path: &Path) -> Option<io::Result<u64>> {
     let (archive, way) = split(path)?;
-    Some(Archive::open(&archive).map(|archive| archive.below(&way).map(|node| node.size).sum()))
+    Some(Archive::open(&archive).map(|archive| archive.holds.below(&way).map(|node| node.size).sum()))
 }
 
 /// The entry for something in an archive; None when `path` is not in one.
@@ -344,7 +526,7 @@ pub(crate) fn entry(path: &Path) -> Option<io::Result<Entry>> {
     let (archive, way) = inside(path)?;
     Some(
         Archive::open(&archive)
-            .and_then(|archive| archive.at(&way).map(Node::entry).ok_or_else(|| io::ErrorKind::NotFound.into())),
+            .and_then(|archive| archive.holds.at(&way).map(Node::entry).ok_or_else(|| io::ErrorKind::NotFound.into())),
     )
 }
 
@@ -357,11 +539,17 @@ pub(crate) fn source(path: &Path) -> Option<io::Result<(Arc<Archive>, PathBuf)>>
 /// What unpacking the archive at `path` is to copy: the one thing in it, or else all of it as a folder. And the name.
 pub(crate) fn to_unpack(path: &Path) -> io::Result<(PathBuf, OsString)> {
     let archive = Archive::open(path)?;
-    let mut first = archive.nodes.iter().filter(|node| node.below.components().count() == 1);
+    let mut first = archive.holds.nodes.iter().filter(|node| node.below.components().count() == 1);
     Ok(match (first.next(), first.next()) {
         (Some(only), None) => (path.join(&only.below), only.below.clone().into_os_string()),
-        _ => (all_of(path), path.file_stem().unwrap_or_default().to_os_string()),
+        _ => (all_of(path), stem(path)),
     })
+}
+
+/// The name of the archive at `path` without its end.
+pub(crate) fn stem(path: &Path) -> OsString {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    names::archive_stem(&name).unwrap_or(&name).into()
 }
 
 /// Whether opening it would start something.
@@ -385,7 +573,7 @@ fn take_out_into(path: &Path, most: u64, root: &Path) -> io::Result<PathBuf> {
     let (from, way) = inside(path).ok_or(io::ErrorKind::NotFound)?;
     let about = fs::metadata(exact(&from))?;
     let archive = Archive::open(&from)?;
-    let node = archive.at(&way).filter(|node| !node.folder).ok_or(io::ErrorKind::NotFound)?;
+    let node = archive.holds.at(&way).filter(|node| !node.folder).ok_or(io::ErrorKind::NotFound)?;
     if node.size > most {
         return Err(io::ErrorKind::FileTooLarge.into());
     }
@@ -554,6 +742,59 @@ pub(crate) mod tests {
         assert!(to_unpack(&zip).is_err());
     }
 
+    #[test]
+    fn tar_files_open_as_well_packed_or_not() {
+        let at = Folder::new("tar");
+        let mut tar = Vec::new();
+        let large: Vec<u8> = (0..700_000u32).map(|i| (i / 7 % 251) as u8).collect();
+        tar::tests::add(&mut tar, "pack/z.txt", b'0', "", b"last by name, first in it");
+        tar::tests::add(&mut tar, "pack/large.bin", b'0', "", &large);
+        tar::tests::add(&mut tar, "pack/again.bin", b'1', "pack/large.bin", b"");
+        tar::tests::add(&mut tar, "pack/link", b'2', "z.txt", b"");
+        tar::tests::add(&mut tar, "pack/a/deep.txt", b'0', "", b"deep");
+        tar::tests::add(&mut tar, "pack/empty", b'0', "", b"");
+        tar.extend([0; 1024]);
+        for (name, bytes) in
+            [("p.tar", tar.clone()), ("p.TAR.GZ", gzip::tests::pack(&tar)), ("p.tgz", gzip::tests::pack(&tar))]
+        {
+            let path = at.0.join(name);
+            fs::write(&path, bytes).unwrap();
+            assert_eq!(names(&path.join("pack")), "a, again.bin, empty, large.bin, link, z.txt");
+            assert_eq!(to_unpack(&path).unwrap(), (path.join("pack"), "pack".into()));
+            let to = at.0.join(format!("{name} out"));
+            let plan = Plan::new(&path.join("pack"), &|| false).unwrap();
+            plan.run(&to, false, false, &mut Meter::new(1, &|_| {}, &|| false)).map_err(|t| t.error).unwrap();
+            let read = |name: &str| fs::read(to.join(name)).unwrap();
+            assert!(read("large.bin") == large && read("again.bin") == large && read("empty").is_empty());
+            assert_eq!((read(r"a\deep.txt"), read("link")), (b"deep".to_vec(), b"z.txt".to_vec()));
+            assert_eq!(read("z.txt"), b"last by name, first in it");
+            // One alone, for which nothing else is written.
+            let out = take_out_into(&path.join(r"pack\a\deep.txt"), 100, &at.0.join("out")).unwrap();
+            assert_eq!(fs::read(out).unwrap(), b"deep");
+            // Stopped before the file has begun.
+            let stopped = plan.run(&at.0.join("no"), false, false, &mut Meter::new(1, &|_| {}, &|| true));
+            assert!(stopped.is_err() && !at.0.join("no").exists());
+        }
+        let mut damaged = gzip::tests::pack(&tar);
+        let end = damaged.len() - 6;
+        damaged[end] ^= 1;
+        fs::write(at.0.join("bad.tgz"), damaged).unwrap();
+        assert!(folder(&at.0.join("bad.tgz"), false).unwrap().is_err());
+    }
+
+    /// Packs the folder in `MOCHI_MEASURE` into the archive in `MOCHI_INTO`, in the same way.
+    #[test]
+    #[ignore = "measures"]
+    fn measure_packing_a_folder() {
+        let var = |name| PathBuf::from(std::env::var_os(name).unwrap());
+        let start = std::time::Instant::now();
+        let load = pack::Load::new(&[var("MOCHI_MEASURE")], &|| false).map_err(|trouble| trouble.error).unwrap();
+        let meter = &mut Meter::new(load.cost(), &|_| {}, &|| false);
+        let (path, _) = load.run(&var("MOCHI_INTO"), meter).map_err(|trouble| (trouble.path, trouble.error)).unwrap();
+        let size = fs::metadata(&path).unwrap().len();
+        println!("{:?}: {} bytes in {}", start.elapsed(), size, path.display());
+    }
+
     /// Run with `--release --ignored --nocapture` and a ZIP file in `MOCHI_MEASURE`; unpacks it into the folder in `MOCHI_INTO`.
     #[test]
     #[ignore = "measures"]
@@ -562,7 +803,7 @@ pub(crate) mod tests {
         let (path, into) = (var("MOCHI_MEASURE"), var("MOCHI_INTO"));
         let start = std::time::Instant::now();
         let archive = Archive::open(&path).unwrap();
-        println!("{:?}: {} entries", start.elapsed(), archive.nodes.len());
+        println!("{:?}: {} entries", start.elapsed(), archive.holds.nodes.len());
         let start = std::time::Instant::now();
         let plan = Plan::new(&all_of(&path), &|| false).unwrap();
         let meter = &mut Meter::new(plan.cost(), &|_| {}, &|| false);

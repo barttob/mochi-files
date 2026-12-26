@@ -16,7 +16,7 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 | `remember` | `true` | each folder is shown as it was the last time: as rows or a grid, and in its order; and the columns are as you made them. `false` forgets that when the window closes, and deletes what was remembered |
 | `thumbnails` | `true` | in a grid, pictures, films, PDFs and songs with a cover show that instead of an icon |
 | `preview` | `false` | what is in the file under the cursor is shown beside the list from the start. Alt+P does it for one window |
-| `archives` | `true` | ZIP files open like folders. `false` leaves them to their program |
+| `archives` | `true` | ZIP and TAR files (`.zip`, `.tar`, `.tar.gz`, `.tgz`) open like folders. `false` leaves them to their program |
 
 ## [rules]
 
@@ -112,7 +112,8 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `cut` | `Ctrl+X` | cut |
 | `copy` | `Ctrl+C` | copy |
 | `copy_path` | `Ctrl+Shift+C` | copy the paths as text |
-| `unpack` | none | unpack ZIP files beside themselves |
+| `unpack` | none | unpack ZIP and TAR files beside themselves |
+| `pack` | none | make a ZIP file of what is chosen |
 | `rename` | `F2` | another name, or names for several |
 | `delete` | `Delete` | into the Recycle Bin |
 | `delete_for_good` | `Shift+Delete` | for good, after a question |

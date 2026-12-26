@@ -1,5 +1,6 @@
 //! What a ZIP file says it holds, and one file out of it. The list at its end counts, as for every other program: what stands
-//! before each file is only looked at for its length. Nothing in it is trusted: every number is checked against the file.
+//! before each file is only looked at for its length. Nothing in it is trusted: every number is checked against the file. And the
+//! heads and the list of one that is made here.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
@@ -92,10 +93,10 @@ fn piece(file: &File, at: u64, size: usize) -> io::Result<Vec<u8>> {
 }
 
 /// Some of a file, whoever else reads it.
-struct Part<'a> {
-    file: &'a File,
-    at: u64,
-    left: u64,
+pub(super) struct Part<'a> {
+    pub file: &'a File,
+    pub at: u64,
+    pub left: u64,
 }
 
 impl Read for Part<'_> {
@@ -262,9 +263,129 @@ pub(super) fn unpack(file: &File, one: Packed, tell: &mut dyn FnMut(&[u8]) -> io
             from.consume(count);
         }
     } else {
-        inflate(&mut from, one.way == 9, &mut check)?;
+        let _rest = inflate(&mut from, one.way == 9, &mut check)?;
     }
     if (size, added) == (one.size, one.sum) { Ok(()) } else { Err(broken()) }
+}
+
+/// What stands before a file in an archive that is made here.
+pub(super) struct Head {
+    pub name: String,
+    pub folder: bool,
+    /// As Windows has them.
+    pub marks: u32,
+    /// As Windows counts, and by the user's clock.
+    pub modified: u64,
+    pub clock: Option<[u16; 6]>,
+    /// Its size may not fit into four bytes.
+    pub wide: bool,
+}
+
+/// A file that is in the archive.
+pub(super) struct Done {
+    pub head: Head,
+    pub at: u64,
+    pub sum: u32,
+    pub size: u64,
+    pub packed: u64,
+}
+
+fn small(number: u64) -> [u8; 4] {
+    u32::try_from(number).unwrap_or(u32::MAX).to_le_bytes()
+}
+
+impl Head {
+    fn way(size: u64) -> u16 {
+        if size == 0 { 0 } else { 8 }
+    }
+
+    /// What the head and the entry of the list have in common.
+    fn shared(&self, sum: u32, size: u64, packed: u64) -> Vec<u8> {
+        let [year, month, day, hour, minute, second] = self.clock.unwrap_or([1980, 1, 1, 0, 0, 0]);
+        let (time, date) = match year {
+            1980..2108 => ((hour << 11) | (minute << 5) | (second / 2), (year - 1980) << 9 | month << 5 | day),
+            _ => (0, 1 << 5 | 1),
+        };
+        let sizes = if self.wide { [[0xFF; 4]; 2] } else { [small(packed), small(size)] };
+        let version: u16 = if self.wide { 45 } else { 20 };
+        // Its name is in UTF-8.
+        let numbers = [version, 0x800, Self::way(size), time, date].map(u16::to_le_bytes);
+        [numbers.as_flattened(), &sum.to_le_bytes(), sizes.as_flattened(), &(self.name.len() as u16).to_le_bytes()]
+            .concat()
+    }
+
+    fn sizes(&self, size: u64, packed: u64) -> Vec<u8> {
+        if !self.wide {
+            return Vec::new();
+        }
+        [&[1, 0, 16, 0][..], &size.to_le_bytes(), &packed.to_le_bytes()].concat()
+    }
+
+    pub fn bytes(&self, sum: u32, size: u64, packed: u64) -> Vec<u8> {
+        let extra = self.sizes(size, packed);
+        let long = (extra.len() as u16).to_le_bytes();
+        [&LOCAL.to_le_bytes()[..], &self.shared(sum, size, packed), &long, self.name.as_bytes(), &extra].concat()
+    }
+
+    pub fn long(&self) -> u64 {
+        (LOCAL_SIZE + self.name.len() + self.sizes(0, 0).len()) as u64
+    }
+}
+
+impl Done {
+    fn entry(&self) -> Vec<u8> {
+        let Self { head, at, sum, size, packed } = self;
+        let mut wide = head.sizes(*size, *packed);
+        if *at >= u64::from(u32::MAX) {
+            if wide.is_empty() {
+                wide = vec![1, 0, 0, 0];
+            }
+            wide.extend(at.to_le_bytes());
+            wide[2] = wide.len() as u8 - 4;
+        }
+        // The date to 100 nanoseconds and without a clock somewhere, as NTFS has it.
+        let date = [&[0x0A, 0, 32, 0, 0, 0, 0, 0, 1, 0, 24, 0][..], &head.modified.to_le_bytes().repeat(3)].concat();
+        let extra = [wide, date].concat();
+        let marks = head.marks | if head.folder { 0x10 } else { 0 };
+        [
+            &LISTED.to_le_bytes()[..],
+            &45u16.to_le_bytes(),
+            &head.shared(*sum, *size, *packed),
+            &(extra.len() as u16).to_le_bytes(),
+            // No remark, on the first part, and nothing about what is in it.
+            &[0; 6],
+            &marks.to_le_bytes(),
+            &small(*at),
+            head.name.as_bytes(),
+            &extra,
+        ]
+        .concat()
+    }
+
+    /// Whether this is what is found in the archive.
+    pub fn is(&self, found: &Listed) -> bool {
+        let Packed { size, bytes, at, sum, way, locked } = found.packed;
+        found.name == Name::Text(self.head.name.clone())
+            && found.folder == self.head.folder
+            && (size, bytes, at, sum) == (self.size, self.packed, self.at, self.sum)
+            && way == Head::way(size)
+            && !locked
+    }
+}
+
+/// The list at the end of an archive, which begins at `at`, and that end.
+pub(super) fn list_of(all: &[Done], at: u64) -> Vec<u8> {
+    let mut out: Vec<u8> = all.iter().flat_map(Done::entry).collect();
+    let (long, count) = (out.len() as u64, all.len() as u64);
+    if count >= u64::from(u16::MAX) || at.max(long) >= u64::from(u32::MAX) {
+        let end = at + long;
+        out.extend([&WIDE_END.to_le_bytes()[..], &44u64.to_le_bytes(), &[45, 0, 45, 0], &[0; 8]].concat());
+        out.extend([count, count, long, at].map(u64::to_le_bytes).as_flattened());
+        out.extend([&WIDE_AT.to_le_bytes()[..], &[0; 4], &end.to_le_bytes(), &[1, 0, 0, 0]].concat());
+    }
+    let count = u16::try_from(count).unwrap_or(u16::MAX).to_le_bytes();
+    out.extend([&END.to_le_bytes()[..], &[0; 4], &count, &count, &small(long), &small(at), &[0; 2]].concat());
+    out
 }
 
 /// For the sum of eight bytes at a time.
@@ -456,6 +577,35 @@ pub(super) mod tests {
         }
         with("empty", &Maker::default().end(b""), |file| assert_eq!(list(file).unwrap(), []));
         with("none", b"", |file| assert!(list(file).unwrap_err().to_string().contains("not a ZIP")));
+    }
+
+    #[test]
+    fn what_is_written_here_is_read_as_it_was_meant() {
+        let one = |name: &str, folder, wide, at, size| {
+            let clock = Some([2026, 5, 17, 12, 30, 11]);
+            let head = Head { name: name.into(), folder, marks: 2, modified: 134_000_000_000_000_000, clock, wide };
+            Done { head, at, sum: 9, size, packed: size / 2 }
+        };
+        let far = 6u64 << 32;
+        let all = [
+            one("Żółć 🍡/", true, false, 0, 0),
+            one("small", false, false, 70, 10),
+            one("huge", false, true, 90, far),
+            one("behind it", false, false, far, 5),
+        ];
+        let bytes = list_of(&all, 0);
+        with("written", &bytes, |file| {
+            let found = list(file).unwrap();
+            assert!(found.len() == 4 && found.iter().zip(&all).all(|(found, done)| done.is(found)), "{found:?}");
+            assert!(found[1].hidden && !all[0].is(&found[1]));
+            let known = crate::read::seconds(134_000_000_000_000_000);
+            assert_eq!(found[1].stamp, Stamp::Known(known));
+        });
+        // More files than two bytes can count.
+        let many: Vec<Done> = (0..70_000).map(|i| one("x", false, false, i, 1)).collect();
+        with("many", &list_of(&many, 0), |file| assert_eq!(list(file).unwrap().len(), 70_000));
+        let head = &all[2].head;
+        assert_eq!(head.bytes(1, far, far).len() as u64, head.long());
     }
 
     #[test]

@@ -8,6 +8,17 @@ const LONGEST: usize = 255;
 /// Names of devices. Windows opens the device instead of a file with such a name, whatever its extension.
 const DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "conin$", "conout$"];
 
+/// The ends of the names of archives that open like folders. A longer one goes before its own end.
+const ARCHIVES: [&str; 4] = [".tar.gz", ".tgz", ".tar", ".zip"];
+
+/// `name` without its end, when it is that of an archive that opens like a folder.
+pub fn archive_stem(name: &str) -> Option<&str> {
+    ARCHIVES.iter().find_map(|end| {
+        let at = name.len().checked_sub(end.len()).filter(|at| *at > 0)?;
+        name.get(at..)?.eq_ignore_ascii_case(end).then(|| &name[..at])
+    })
+}
+
 /// The name for a file or folder that `typed` means, or why it cannot be one.
 ///
 /// Dots and spaces at the end go, as everywhere in Windows: most programs cannot open a file with such a name.
@@ -55,6 +66,22 @@ pub fn rebase(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archives_are_known_by_the_end_of_their_name() {
+        for (name, stem) in [
+            ("a.zip", Some("a")),
+            ("mochi-1.2.TAR.GZ", Some("mochi-1.2")),
+            ("b.tgz", Some("b")),
+            ("c.tar", Some("c")),
+            (".zip", None),
+            ("ż.gz", None),
+            ("zip", None),
+            ("żip", None),
+        ] {
+            assert_eq!(archive_stem(name), stem, "{name}");
+        }
+    }
 
     #[test]
     fn names_windows_refuses_or_would_change_are_known_before() {

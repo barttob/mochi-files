@@ -1,5 +1,7 @@
 # 0034: ZIP files open like folders to look into and copy out of, and are never written to
 
+TAR files, and making ZIP files, came with [0039](0039-packing.md).
+
 ## Decision
 
 - **A ZIP file opens in the window like a folder,** with a path that goes on in it: `D:\a.zip\photos`. Rows, grid, preview, search, sizes, tabs and typed paths work as elsewhere.

@@ -40,7 +40,8 @@ A file is read to show what is in it only when you press Space on it or choose "
 it is kept by Mochi Files. Of a film, and other files it does not know, it asks Windows for the thumbnail, which Windows may keep, as for Explorer. Files that are only online are
 not opened for it.
 
-A file that you open or look into in a ZIP file is unpacked into `%TEMP%\MochiFiles` for that. It is deleted when Mochi Files starts a day later or more.
+A file that you open or look into in a ZIP or TAR file is unpacked into `%TEMP%\MochiFiles` for that. It is deleted when Mochi Files starts a day later or more.
+A `.tar.gz` that is unpacked or copied out of takes a file beside that folder for as long as the job goes on, which Windows deletes with its end.
 
 With the preview beside the list (Alt+P) each file the cursor goes to is read in this way. In a grid the pictures, films, PDFs and songs in sight are too, for
 their thumbnails; `[view] thumbnails = false` ends that.

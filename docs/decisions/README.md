@@ -44,3 +44,4 @@ and hold here too unless one here says otherwise.
 | [0036](0036-arranging.md) | The sidebar and the bar are arranged by dragging, right on the window | Accepted |
 | [0037](0037-rules.md) | Rules say how folders are shown, by what is in them or where they are | Accepted |
 | [0038](0038-sizes.md) | What takes room is shown as a list and a picture, in a window that changes nothing | Accepted |
+| [0039](0039-packing.md) | ZIP files are made here too, and TAR files open like folders | Accepted |

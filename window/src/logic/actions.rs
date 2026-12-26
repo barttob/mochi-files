@@ -35,6 +35,7 @@ pub enum Action {
     Copy,
     CopyPath,
     Unpack,
+    Pack,
     Rename,
     Delete,
     DeleteForGood,
@@ -86,7 +87,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 52] = [
+const ALL: [Action; 53] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -95,6 +96,7 @@ const ALL: [Action; 52] = [
     Action::Copy,
     Action::CopyPath,
     Action::Unpack,
+    Action::Pack,
     Action::Rename,
     Action::Delete,
     Action::DeleteForGood,
@@ -142,7 +144,7 @@ const ALL: [Action; 52] = [
 ];
 
 /// The short menu, when something is chosen and when nothing is.
-const FOR_CHOSEN: [Action; 15] = [
+const FOR_CHOSEN: [Action; 16] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -151,6 +153,7 @@ const FOR_CHOSEN: [Action; 15] = [
     Action::Copy,
     Action::CopyPath,
     Action::Unpack,
+    Action::Pack,
     Action::Rename,
     Action::Delete,
     Action::Pocket,
@@ -183,6 +186,7 @@ impl Action {
             Self::Copy => "copy",
             Self::CopyPath => "copy_path",
             Self::Unpack => "unpack",
+            Self::Pack => "pack",
             Self::Rename => "rename",
             Self::Delete => "delete",
             Self::DeleteForGood => "delete_for_good",
@@ -253,6 +257,7 @@ impl Action {
             Self::Cut => "move",
             Self::Copy => "duplicate",
             Self::CopyPath => "clipboard full name",
+            Self::Pack => "compress zip archive smaller",
             Self::Unpack => "extract decompress unzip zip archive",
             Self::Rename => "name replace number batch bulk",
             Self::Delete => "recycle bin remove trash",
@@ -369,6 +374,7 @@ impl State {
         let closed = [
             Action::OpenWith,
             Action::Cut,
+            Action::Pack,
             Action::Rename,
             Action::Delete,
             Action::DeleteForGood,
@@ -394,6 +400,7 @@ impl State {
                 any && self.entries.iter().filter(|entry| entry.chosen).all(|entry| self.is_archive(entry))
             }
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
+            Action::Pack => any,
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
             Action::Update => self.tabs.updates,
             Action::Instead => self.tabs.instead.is_some(),
@@ -430,6 +437,8 @@ impl State {
             Action::Copy => "Copy",
             Action::CopyPath if several => "Copy the paths",
             Action::CopyPath => "Copy the path",
+            Action::Pack if several => "Pack them into a ZIP file",
+            Action::Pack => "Pack it into a ZIP file",
             Action::Unpack if several => "Unpack them here",
             Action::Unpack => "Unpack it here",
             Action::Rename if several => return format!("Rename {} items…", self.chosen.count),
@@ -668,6 +677,10 @@ impl State {
             }
             (None, Action::Unpack) => {
                 self.ask_for(Job::Unpack(self.chosen_paths()));
+                None
+            }
+            (None, Action::Pack) => {
+                self.ask_for(Job::Pack { paths: self.chosen_paths(), into: self.here().into() });
                 None
             }
             (None, Action::Instead) => Some(Ask::Instead(self.tabs.instead != Some(true))),
@@ -981,6 +994,10 @@ mod tests {
         s.press(&Target::Row(0), 1, NONE);
         s.act(Action::Unpack);
         assert_eq!(s.jobs(), [Job::Unpack(vec![at("a.zip")])]);
+        s.press(&Target::Row(1), 1, CTRL);
+        s.act(Action::Pack);
+        assert_eq!(s.jobs(), [Job::Pack { paths: vec![at("a.zip"), at("b.txt")], into: r"C:\work".into() }]);
+        s.press(&Target::Row(0), 1, NONE);
         assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Read));
         assert_eq!(s.here(), at("a.zip"));
         s.archived = true;

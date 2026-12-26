@@ -53,7 +53,8 @@ There is no release to download yet.
 | Ctrl+K, then drag a line onto the bar, or Ctrl+B | gives that a button of its own |
 | Ctrl+, | settings, and the shortcuts for all of this |
 | Ctrl+K | everything that can be done with what is chosen, or with the folder. Type to find it: "path", "sort size", "terminal" |
-| Enter on a ZIP file | look into it like a folder: Space, Ctrl+F and Ctrl+C work in it, nothing in it is ever changed. Ctrl+K, then "unpack" unpacks it beside itself |
+| Enter on a ZIP or TAR file | look into it like a folder: Space, Ctrl+F and Ctrl+C work in it, nothing in it is ever changed. Ctrl+K, then "unpack" unpacks it beside itself |
+| Ctrl+K, then "pack" | makes a ZIP file of what is chosen, beside it |
 | Ctrl+K, then "pocket" or "box" | while Mochi Shell runs: put files into Pocket, pin a program or folder to Box |
 | A right click, the menu key, Shift+F10 | the same in short. Letters look among everything; "More from Windows" has Windows' own menu |
 | Ctrl+Shift+C | copy the paths of what is chosen, or of the folder, as text |

@@ -6,6 +6,7 @@ mod admin;
 mod board;
 mod bring;
 mod many;
+mod pack;
 #[cfg(test)]
 mod torn;
 mod wire;
@@ -30,6 +31,7 @@ pub(crate) use board::{Board, Turn};
 use bring::Pair;
 pub use bring::{Answer, Clash, Replace, Reply};
 use many::Named;
+use pack::Packed;
 
 use crate::copy::{Step, erase};
 use crate::{archive, read};
@@ -82,6 +84,11 @@ pub enum Job {
     },
     /// Unpack these archives, each beside itself under a name that is free.
     Unpack(Vec<PathBuf>),
+    /// Make a ZIP file of these in the folder `into`, under a name that is free.
+    Pack {
+        paths: Vec<PathBuf>,
+        into: PathBuf,
+    },
     /// Undo the last job, and do the last one undone again.
     Undo,
     Redo,
@@ -98,7 +105,9 @@ impl Job {
             Self::RenameAll(pairs) => pairs.first().is_some_and(|(from, _)| archive::has(from)),
             Self::Delete { paths, .. } => paths.iter().any(|path| archive::has(path)),
             Self::Copy { into, .. } => archive::is(into),
-            Self::Move { paths, into, .. } => archive::is(into) || paths.iter().any(|path| archive::has(path)),
+            Self::Move { paths, into, .. } | Self::Pack { paths, into } => {
+                archive::is(into) || paths.iter().any(|path| archive::has(path))
+            }
             Self::AsAdmin(job) => job.is_closed(),
             Self::Unpack(_) | Self::Undo | Self::Redo => false,
         }
@@ -173,6 +182,7 @@ enum Done {
     Binned(Vec<Kept>),
     Copied(Vec<Pair>),
     Moved(Vec<Pair>),
+    Packed(Packed),
 }
 
 /// A file in the bin, or one back from there.
@@ -191,6 +201,7 @@ impl Done {
             Self::RenamedAll(all) => all.iter_mut().map(|named| &mut named.id).collect(),
             Self::Binned(all) => all.iter_mut().map(|kept| &mut kept.id).collect(),
             Self::Copied(all) | Self::Moved(all) => all.iter_mut().flat_map(Pair::ids).collect(),
+            Self::Packed(done) => vec![&mut done.id],
         }
     }
 
@@ -204,6 +215,7 @@ impl Done {
             Self::Copied(all) | Self::Moved(all) => {
                 all.iter().flat_map(|pair| [pair.from.as_path(), &pair.to]).collect()
             }
+            Self::Packed(done) => done.paths.iter().chain([&done.to]).map(PathBuf::as_path).collect(),
         }
     }
 }
@@ -398,6 +410,7 @@ impl<'a> Changer<'a> {
                 Ok(told)
             }
             Job::Unpack(paths) => Ok(self.unpack_all(paths, let_go)),
+            Job::Pack { paths, into } => self.pack_all(paths, into),
             Job::Undo => self.undo(let_go),
             Job::Redo => self.redo(let_go),
             // With what rights is not for this to say.
@@ -594,6 +607,7 @@ impl<'a> Changer<'a> {
             Done::RenamedAll(all) => return Ok(self.rename_again(all.clone(), true, let_go)),
             Done::Copied(all) => return Ok(self.uncopy(all.clone(), let_go)),
             Done::Moved(all) => return Ok(self.move_again(all.clone(), true, let_go)),
+            Done::Packed(done) => return Ok(self.unpack_again(done.clone(), let_go)),
             Done::Made { path, folder, id } => {
                 let undone = change::remove_empty(path, *id, *folder)
                     .map(|()| (Told::Removed(path.clone()), *id, done.clone()))
@@ -643,6 +657,7 @@ impl<'a> Changer<'a> {
             Done::RenamedAll(all) => return Ok(self.rename_again(all.clone(), false, let_go)),
             Done::Copied(all) => return Ok(self.copy_again(all.clone(), let_go)),
             Done::Moved(all) => return Ok(self.move_again(all.clone(), false, let_go)),
+            Done::Packed(done) => return self.pack_again(done.clone()),
             Done::Made { path, folder, id } => {
                 let again = make(path, *folder)
                     .and_then(|()| Ok((entry(path)?, change::id(path)?)))
@@ -1352,6 +1367,91 @@ pub(crate) mod tests {
         let (files, problem) = brought(run(Job::Unpack(vec![folder.at("Pack.zip")])));
         assert!(files.is_empty() && problem.is_some_and(|words| words == "b cannot be unpacked: it is damaged"));
         assert_eq!(folder.names(), "Pack, Pack (2), Pack.zip, broken.zip");
+    }
+
+    #[test]
+    fn files_and_folders_are_packed_and_come_out_the_same() {
+        let folder = Folder::new("pack");
+        let deep = folder.at(r"Żółć 🍡\deep");
+        fs::create_dir_all(deep.join("empty")).unwrap();
+        fs::write(deep.join("a.txt"), "mochi ".repeat(1000)).unwrap();
+        // Several parts, some of which cannot be packed smaller.
+        let mut state = 5u32;
+        let large: Vec<u8> = (0..1_700_000u32)
+            .map(|i| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                if i / 300_000 % 2 == 0 { (state >> 20) as u8 } else { (i / 9) as u8 }
+            })
+            .collect();
+        fs::write(deep.join("large.bin"), &large).unwrap();
+        fs::write(folder.at("nothing"), "").unwrap();
+        let mut link = std::process::Command::new("cmd");
+        link.args(["/c", "mklink", "/J"]).arg(deep.join("back")).arg(&folder.0);
+        assert!(link.output().unwrap().status.success());
+        fs::write(folder.at("Żółć 🍡.zip"), "the user's").unwrap();
+
+        let mut all = changer();
+        let mut run = |job: Job| all.run(job, &never);
+        let one = Job::Pack { paths: vec![folder.at("Żółć 🍡")], into: folder.0.clone() };
+        let (files, problem) = brought(run(one));
+        assert_eq!(files, [(false, "Żółć 🍡 (2).zip".into())]);
+        assert!(problem.is_some_and(|words| words.starts_with("A link was left out")));
+        assert_eq!(fs::read(folder.at("Żółć 🍡.zip")).unwrap(), b"the user's");
+        let zip = folder.at("Żółć 🍡 (2).zip");
+        assert!(fs::metadata(&zip).unwrap().len() < 1_300_000);
+        assert_eq!(deleted(run(Job::Undo)), (1, 0, None));
+        assert!(!zip.exists());
+        run(Job::Redo);
+        run(Job::Copy { paths: vec![zip.join("Żółć 🍡")], into: zip.clone() });
+        fs::create_dir(folder.at("out")).unwrap();
+        run(Job::Copy { paths: vec![zip.join("Żółć 🍡")], into: folder.at("out") });
+        let out = folder.at(r"out\Żółć 🍡\deep");
+        assert_eq!(names(&out), "a.txt, empty, large.bin");
+        assert!(fs::read(out.join("large.bin")).unwrap() == large);
+        let date = |path: PathBuf| fs::metadata(path).unwrap().modified().unwrap();
+        let apart = date(out.join("a.txt")).duration_since(date(deep.join("a.txt")));
+        assert!(apart.unwrap_or_else(|apart| apart.duration()) < Duration::from_secs(1));
+
+        // Two of one name from different folders, as a search finds them.
+        fs::write(folder.at(r"out\nothing"), "something").unwrap();
+        let paths = vec![folder.at("nothing"), folder.at(r"out\nothing")];
+        let (files, problem) = brought(run(Job::Pack { paths, into: folder.0.clone() }));
+        let zip = folder.at(&files[0].1);
+        assert_eq!((files[0].1.starts_with("mochi-files-job-pack-"), problem), (true, None));
+        assert_eq!(archive::size(&zip).unwrap().unwrap(), 9);
+        let inside = Job::Pack { paths: vec![zip.join("nothing")], into: folder.0.clone() };
+        assert_eq!(refused(run(inside)), CLOSED);
+    }
+
+    #[test]
+    fn a_pack_that_is_stopped_or_cannot_read_leaves_nothing_behind() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = Folder::new("pack-stop");
+        fs::create_dir(folder.at("dir")).unwrap();
+        for i in 0..5 {
+            fs::write(folder.at("dir").join(format!("{i}")), vec![i; 900_000]).unwrap();
+        }
+        let job = Job::Pack { paths: vec![folder.at("dir")], into: folder.0.clone() };
+        for after in [0, 1, 4, 9, 14] {
+            let count = std::cell::Cell::new(0);
+            let stopped = || {
+                count.set(count.get() + 1);
+                count.get() > after
+            };
+            let mut all = Changer { stopped: &stopped, ..changer() };
+            let words = refused(all.run(job.clone(), &never));
+            assert!(words.contains("was stopped") && all.again().is_none(), "{words}");
+            assert_eq!(folder.names(), "dir", "after {after}");
+        }
+        let mut open = fs::OpenOptions::new();
+        let held = open.write(true).share_mode(0).open(folder.at(r"dir\3")).unwrap();
+        let mut all = changer();
+        let words = refused(all.run(job.clone(), &never));
+        assert!(words.starts_with("3 is open"), "{words}");
+        assert_eq!((folder.names(), all.again()), ("dir".into(), Some(job.clone())));
+        drop(held);
+        all.run(job, &never);
+        assert_eq!(folder.names(), "dir, dir.zip");
     }
 
     #[test]

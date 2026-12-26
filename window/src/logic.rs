@@ -31,6 +31,7 @@ use files_core::changes::{Change, Mark, apply, merge};
 use files_core::config::Config;
 use files_core::entry::{Column, Counted, Entry, Order, sort, starting_with};
 use files_core::history::{History, Step};
+use files_core::names;
 use files_core::rules::Rule;
 use files_core::typed;
 use files_core::views::{Kind, View, Views};
@@ -1422,7 +1423,7 @@ impl State {
     }
 
     fn is_archive(&self, entry: &Entry) -> bool {
-        self.config.view.archives && !self.archived && entry.extension() == "zip"
+        self.config.view.archives && !self.archived && !entry.folder && names::archive_stem(&entry.name).is_some()
     }
 
     /// Whether nothing can be changed here, which is said then.
