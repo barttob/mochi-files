@@ -135,6 +135,8 @@ long names, which end in "…". A layout test checks it.
 - Ctrl+K lists what can be done with the chosen thing, as in Pop. Ctrl+F searches, F2 renames, Ctrl+, opens settings.
 - Settings are rows on panels: name and one line about it at the left, control at the right, and an arrow beside the name of what is not
   as usual. Large windows scroll on a surface of their own, so that the wash goes on under it.
+- Sizes are areas in the accent, folders are panels around them with their name on top, 2 DIPs apart. What is chosen has the ring of the
+  keyboard, and what is under the pointer a thin line. A picture always has a list beside it that says the same.
 - What has the keyboard always shows it. After something is deleted, the keyboard goes to what took its place.
 - Text fields: `mochi_ui::edit::Editor` with `Window::text_mouse`. Never edit typed text by hand.
 - A surface that took the keyboard gives it back to the window it came from (`toplevel::give_back`).

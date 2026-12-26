@@ -355,6 +355,8 @@ pub enum Ask {
     LookForUpdate,
     /// Open the window with the settings.
     Settings,
+    /// Open the window that shows how much room everything in this folder takes.
+    Sizes(PathBuf),
     /// Have folders opened with this program, or as before.
     Instead(bool),
     Update(Box<Manifest>),
@@ -1710,6 +1712,7 @@ impl State {
                 self.pick_columns(None);
                 return None;
             }
+            (vk::I, _) if held.ctrl && held.shift => return (!self.archived).then(|| Ask::Sizes(self.folder_meant())),
             (vk::I, _) if held.ctrl => return self.count(),
             (vk::A, _) if held.ctrl => {
                 self.area = Area::List;

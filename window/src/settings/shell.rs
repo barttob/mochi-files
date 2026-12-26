@@ -11,18 +11,18 @@ use files_services::settings::{Heard, Store};
 use files_windows::reader::{Act, Node as Heading, Reader, Role, Scene};
 use mochi_core::command::Action;
 use mochi_core::geometry::Rect;
-use mochi_glaze::{Rgba, Scheme, TextSize, Theme};
+use mochi_glaze::{Scheme, TextSize, Theme};
 use mochi_look::LookWatch;
-use mochi_ui::{DrawOp, Font, Hit, HitTarget, Laid, Measure, RectF, controls, edit, glyph, layout};
+use mochi_ui::{DrawOp, Font, Hit, HitTarget, Laid, Measure, RectF, controls, edit, layout};
 use mochi_windows::composition::{self, Compositor, Fill, Layer, Panel};
 use mochi_windows::paint::{Painter, Surface};
 use mochi_windows::window::{
-    self, CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind,
-    WindowSpec,
+    self, CAPTION_HEIGHT, CaptionButton, Modifiers, MouseButton, Window, WindowEvent, WindowKind, WindowSpec,
 };
 use mochi_windows::{monitors, toplevel};
 
 use super::{Do, LEAST, SIZE, Settings, TITLE};
+use crate::chrome::{buttons, fitted, shortened};
 
 /// Between the window's edge and what is in it, DIPs; at the top the window's buttons are.
 pub(super) const PAD: f32 = 20.0;
@@ -167,45 +167,6 @@ pub(super) fn draw(
     Look { window, page: out }
 }
 
-/// `text` as far as there is room for it, with "…" behind it when that is not all.
-fn shortened(mut text: String, room: f32, font: &Font, measure: &dyn Measure) -> String {
-    if measure.text(&text, font).0 <= room {
-        return text;
-    }
-    while text.pop().is_some() {
-        let cut = format!("{}…", text.trim_end());
-        if measure.text(&cut, font).0 <= room {
-            return cut;
-        }
-    }
-    text
-}
-
-fn buttons(width: f32, maximised: bool, hover: Option<CaptionButton>, theme: &Theme) -> Vec<DrawOp> {
-    let left = width - CAPTION_BUTTON * CaptionButton::ALL.len() as f32;
-    let mut ops = Vec::new();
-    for (i, button) in CaptionButton::ALL.into_iter().enumerate() {
-        let rect = RectF::new(left + i as f32 * CAPTION_BUTTON, 0.0, CAPTION_BUTTON, CAPTION_HEIGHT);
-        let close = button == CaptionButton::Close;
-        let mut colour = theme.palette.text;
-        if hover == Some(button) {
-            // Windows' own red.
-            let back = if close { Rgba::rgb(196, 43, 28) } else { theme.palette.raised.with_alpha(28) };
-            colour = if close { Rgba::rgb(255, 255, 255) } else { colour };
-            ops.push(DrawOp::Fill { rect, radius: 0.0, colour: back });
-        }
-        let icon = match button {
-            CaptionButton::Minimise => glyph::MINIMISE,
-            CaptionButton::Maximise if maximised => glyph::RESTORE,
-            CaptionButton::Maximise => glyph::MAXIMISE,
-            CaptionButton::Close => glyph::CLOSE,
-        };
-        let font = Font { family: theme.icon_font.clone(), size: 10.0, bold: false };
-        ops.push(DrawOp::Text { rect, text: icon.into(), font, colour, centre: true });
-    }
-    ops
-}
-
 /// The same for the same control, whatever its state is.
 fn id(hit: &Hit) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -270,13 +231,6 @@ struct Open {
     /// Last, since the others draw through it.
     _compositor: Compositor,
     window: Window,
-}
-
-/// Text no larger than the list of pages has room for, and gaps wide enough for the ring of the keyboard.
-fn fitted(mut theme: Theme) -> Theme {
-    theme.font_size = theme.font_size.min(14.0);
-    theme.gap = theme.gap.clamp(8.0, 10.0);
-    theme
 }
 
 /// Shows the window for the file at `path` until it is closed, or brings the one to the front that there is.

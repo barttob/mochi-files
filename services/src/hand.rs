@@ -2,7 +2,9 @@
 //! instead of showing a window of its own.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
@@ -105,6 +107,32 @@ pub fn listen(name: String, folder: PathBuf) -> JoinHandle<()> {
             }
         }
     })
+}
+
+/// Has the window for `config` show `path`, chosen in its folder, and starts that window when there is none. May take seconds.
+pub fn show(path: &Path, config: Option<&Path>) -> io::Result<()> {
+    let name = name(config);
+    // A drive is in no folder.
+    let line = path.to_str().map(|text| format!("{}{text}", if path.parent().is_some() { SHOW } else { OPEN }));
+    let ask = || {
+        open::let_front();
+        line.as_ref().is_some_and(|line| pipe::send_to(&name, line, PATIENCE).is_ok_and(|reply| reply == TAKEN))
+    };
+    if ask() {
+        return Ok(());
+    }
+    let mut window = Command::new(std::env::current_exe()?);
+    if let Some(config) = config {
+        window.arg("--config").arg(config);
+    }
+    window.arg(path.parent().unwrap_or(path)).spawn()?;
+    for _ in 0..TRIES {
+        std::thread::sleep(PAUSE);
+        if ask() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 impl Post {

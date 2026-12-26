@@ -388,9 +388,11 @@ impl Files {
                 self.desk.show(Question { wish, folder, paths: vec![path], at, more: false, window, program });
             }
             Some(Ask::Settings) => {
-                // Those of this window, and not what makes another one of it.
-                let settings = self.again.iter().skip_while(|word| *word != "--config").cloned();
-                self.desk.open_window(std::iter::once("settings".into()).chain(settings).collect());
+                self.desk.open_window(std::iter::once("settings".into()).chain(self.settings_again()).collect());
+            }
+            Some(Ask::Sizes(folder)) => {
+                let words = ["sizes".into(), folder.into()];
+                self.desk.open_window(words.into_iter().chain(self.settings_again()).collect());
             }
             Some(Ask::LookForUpdate) => self.desk.look_for_update(true),
             Some(Ask::Instead(on)) => self.desk.open_folders_here(on),
@@ -403,6 +405,11 @@ impl Files {
             Some(Ask::Close) => self.closing = self.state.may_close(),
             None => {}
         }
+    }
+
+    /// What gives another window the settings of this one, and not what makes another one of it.
+    fn settings_again(&self) -> impl Iterator<Item = OsString> + '_ {
+        self.again.iter().skip_while(|word| *word != "--config").cloned()
     }
 
     /// Reads the folder on the right or on the left. Without one there, the last is not followed any more.

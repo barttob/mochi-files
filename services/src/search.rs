@@ -1,12 +1,9 @@
 //! Looking through a folder and everything below it for what a search asks. Only names, sizes, dates and marks are looked at,
 //! which Windows gives with the list of a folder: no file is opened, and nothing is written down.
 
-use std::collections::VecDeque;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
-use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use files_core::entry::{Entry, Order, sort};
@@ -14,12 +11,11 @@ use files_core::search::{self, Clock, Filter, Query};
 use files_windows::change::exact;
 use files_windows::dates;
 
+use crate::pool::{Pool, THREADS};
 use crate::{archive, read};
 
 /// More are of no use to anybody, and each takes room for the way to it.
 pub const MOST: usize = 50_000;
-/// Threads that look through folders at the same time: most of it is waiting for the disk or a server.
-const THREADS: usize = 8;
 /// Entries between two looks at whether anybody still wants them.
 const LOOK_UP: usize = 512;
 /// When the first ones are told, when it is told that there are none so far, and how long it is until the next.
@@ -57,53 +53,15 @@ struct Had {
     missed: bool,
 }
 
-/// The folders still to be looked through, by their way from the first, and how many are being looked through.
-#[derive(Default)]
-struct Waiting {
-    folders: VecDeque<PathBuf>,
-    busy: usize,
-}
-
 struct Search<'a> {
     root: &'a Path,
     filter: Filter,
     hidden: bool,
-    waiting: Mutex<Waiting>,
-    /// Something is in there, or nothing will ever be.
-    news: Condvar,
-    ended: AtomicBool,
+    /// By their way from the first.
+    pool: Pool<PathBuf>,
 }
 
 impl Search<'_> {
-    fn end(&self) {
-        // Under the lock, or a thread about to wait would not hear of it.
-        let _waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        self.ended.store(true, Ordering::Relaxed);
-        self.news.notify_all();
-    }
-
-    /// The next folder, those near the first before those further down; None once there is none and will be none.
-    fn next(&self) -> Option<PathBuf> {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        loop {
-            if self.ended.load(Ordering::Relaxed) || (waiting.folders.is_empty() && waiting.busy == 0) {
-                return None;
-            }
-            if let Some(folder) = waiting.folders.pop_front() {
-                waiting.busy += 1;
-                return Some(folder);
-            }
-            waiting = self.news.wait(waiting).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
-    fn done(&self, below: Vec<PathBuf>) {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        waiting.busy -= 1;
-        waiting.folders.extend(below);
-        self.news.notify_all();
-    }
-
     fn look(&self, folder: &Path) -> (Had, Vec<PathBuf>) {
         let (mut had, mut below) = (Had::default(), Vec::new());
         // With an empty way it would get a separator at its end.
@@ -113,7 +71,7 @@ impl Search<'_> {
             return (had, below);
         };
         for (i, entry) in entries.enumerate() {
-            if i % LOOK_UP == 0 && self.ended.load(Ordering::Relaxed) {
+            if i % LOOK_UP == 0 && self.pool.is_ended() {
                 break;
             }
             let Ok((entry, data)) = entry.and_then(|entry| entry.metadata().map(|data| (entry, data))) else {
@@ -139,9 +97,9 @@ impl Search<'_> {
     }
 
     fn work(&self, tell: &Sender<Had>) {
-        while let Some(folder) = self.next() {
+        while let Some(folder) = self.pool.next() {
             let (had, below) = self.look(&folder);
-            self.done(below);
+            self.pool.done(below);
             if (had.missed || !had.found.is_empty()) && tell.send(had).is_err() {
                 return;
             }
@@ -213,9 +171,7 @@ pub(crate) fn run(
     tell: &dyn Fn(Told),
 ) {
     let filter = filter(query);
-    let first = Waiting { folders: [PathBuf::new()].into(), busy: 0 };
-    let (waiting, news, ended) = (Mutex::new(first), Condvar::new(), AtomicBool::new(false));
-    let search = &Search { root, filter, hidden, waiting, news, ended };
+    let search = &Search { root, filter, hidden, pool: Pool::new(PathBuf::new()) };
     let mut teller = Teller { tell, order, start: Instant::now(), last: None, count: 0, new: Vec::new() };
     let mut end = Searched::default();
     std::thread::scope(|scope| {
@@ -247,7 +203,7 @@ pub(crate) fn run(
             }
             teller.on(false);
         }
-        search.end();
+        search.pool.end();
     });
     if !overtaken() {
         teller.on(true);

@@ -15,6 +15,7 @@ Usage:
   mochi-files render                       draw the window's looks as PNG files, with sample data
       --light  --scale <percent>  --out <folder>
   mochi-files settings                     change the settings in a window; --config <file> for others
+  mochi-files sizes <folder>               show what takes room in a folder; --config <file> as above
   mochi-files instead-of-explorer on|off   open folders with the installed Mochi Files, or as before
   mochi-files install                      install it for you, or this version in place of another
   mochi-files uninstall                    remove it
@@ -34,6 +35,8 @@ pub enum Role {
     Render(Render),
     /// The window for this file with settings, or for the usual one.
     Settings(Option<PathBuf>),
+    /// The window that shows how much room everything in this folder takes, and the settings of the one with folders.
+    Sizes(PathBuf, Option<PathBuf>),
     /// The window that installs or removes this program.
     Setup(Kind),
     /// Whether folders are to be opened with this program.
@@ -77,11 +80,13 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> R
     let first = arguments.peek().and_then(|first| first.to_str()).map(str::to_string);
     match first.as_deref() {
         None if is_setup && is_empty => return Ok(Role::Setup(Kind::Install)),
-        Some(word @ ("settings" | "install" | "uninstall" | "release" | "instead-of-explorer")) => {
+        Some(word @ ("settings" | "sizes" | "install" | "uninstall" | "release" | "instead-of-explorer")) => {
             let words: Vec<OsString> = arguments.by_ref().skip(1).collect();
             let known = match (word, words.iter().map(|word| word.to_str()).collect::<Vec<_>>().as_slice()) {
                 ("settings", []) => Role::Settings(None),
                 ("settings", [Some("--config"), _]) => Role::Settings(Some((&words[1]).into())),
+                ("sizes", [_]) => Role::Sizes(whole(words[0].clone()), None),
+                ("sizes", [_, Some("--config"), _]) => Role::Sizes(whole(words[0].clone()), Some((&words[2]).into())),
                 ("install", []) => Role::Setup(Kind::Install),
                 ("install", [Some("--update")]) => Role::Setup(Kind::Update),
                 ("uninstall", []) => Role::Setup(Kind::Uninstall),
@@ -196,6 +201,9 @@ mod tests {
         assert!(read("instead-of-explorer").is_err());
         assert_eq!(read("settings"), Ok(Role::Settings(None)));
         assert_eq!(read("settings --config x.toml"), Ok(Role::Settings(Some("x.toml".into()))));
+        assert_eq!(read(r"sizes D:\x"), Ok(Role::Sizes(r"D:\x".into(), None)));
+        assert_eq!(read(r"sizes D:\x --config y"), Ok(Role::Sizes(r"D:\x".into(), Some("y".into()))));
+        assert!(read("sizes").is_err());
         assert!(matches!(read(""), Ok(Role::Window { folder: None, .. })));
         assert!(matches!(read("render --scale 150 --light"), Ok(Role::Render(Render { light: true, scale: 1.5, .. }))));
         for wrong in ["a b", "--nope", "--config", "render --scale 5", "render x", "--exit-after-ms x"] {

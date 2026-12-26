@@ -43,6 +43,8 @@ pub enum Action {
     Pin,
     Keep,
     Count,
+    /// The window that shows how much room everything takes.
+    Sizes,
     Terminal,
     Properties,
     /// Windows' own menu.
@@ -84,7 +86,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 51] = [
+const ALL: [Action; 52] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -100,6 +102,7 @@ const ALL: [Action; 51] = [
     Action::Pin,
     Action::Keep,
     Action::Count,
+    Action::Sizes,
     Action::Terminal,
     Action::Properties,
     Action::More,
@@ -187,6 +190,7 @@ impl Action {
             Self::Pin => "pin_to_box",
             Self::Keep => "keep",
             Self::Count => "count",
+            Self::Sizes => "sizes",
             Self::Terminal => "terminal",
             Self::Properties => "properties",
             Self::More => "windows_menu",
@@ -257,6 +261,7 @@ impl Action {
             Self::Pin => "mochi shell start menu",
             Self::Keep => "favourite favorite pin bookmark",
             Self::Count => "folder size properties how much",
+            Self::Sizes => "disk space usage treemap map largest biggest full what takes room",
             Self::Terminal => "command prompt powershell console shell",
             Self::Paste => "insert",
             Self::NewFolder => "create make directory",
@@ -369,6 +374,7 @@ impl State {
             Action::DeleteForGood,
             Action::Pocket,
             Action::Pin,
+            Action::Sizes,
             Action::Terminal,
             Action::Properties,
             Action::More,
@@ -436,6 +442,8 @@ impl State {
             Action::Keep if self.chosen.count == 0 => "Keep this folder in the sidebar",
             Action::Keep => "Keep in the sidebar",
             Action::Count => "Count the size",
+            Action::Sizes if self.only().is_some_and(|entry| entry.folder) => "Show what takes room in it",
+            Action::Sizes => "Show what takes room here",
             Action::Terminal if self.only().is_some_and(|entry| entry.folder) => "Open a terminal in it",
             Action::Terminal => "Open a terminal here",
             Action::Paste => "Paste",
@@ -665,11 +673,14 @@ impl State {
             (None, Action::Instead) => Some(Ask::Instead(self.tabs.instead != Some(true))),
             (None, Action::Pocket) => Some(Ask::Pocket(self.chosen_paths())),
             (None, Action::Pin) => self.to_pin().map(Ask::Pin),
-            (None, _) => {
-                let folder = self.only().filter(|entry| entry.folder);
-                Some(Ask::Terminal(folder.map_or(self.here().into(), |entry| self.here().join(entry.file_name()))))
-            }
+            (None, _) => Some(Ask::Terminal(self.folder_meant())),
         }
+    }
+
+    /// The only folder that is chosen, or else the one shown.
+    pub(super) fn folder_meant(&self) -> PathBuf {
+        let folder = self.only().filter(|entry| entry.folder);
+        folder.map_or(self.here().into(), |entry| self.here().join(entry.file_name()))
     }
 
     pub(super) fn chosen_paths(&self) -> Vec<PathBuf> {
@@ -1099,10 +1110,12 @@ mod tests {
     fn paths_and_a_terminal_are_of_what_is_chosen_or_the_folder() {
         let mut s = state();
         assert_eq!(s.key(vk::C, BOTH), Some(Ask::Text(r"C:\work".into())));
+        assert_eq!(s.key(vk::I, BOTH), Some(Ask::Sizes(r"C:\work".into())));
         s.press(&Target::Row(0), 1, NONE);
         s.key(vk::K, CTRL);
         write(&mut s, "terminal");
         assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Terminal(at("a"))));
+        assert_eq!(s.key(vk::I, BOTH), Some(Ask::Sizes(at("a"))));
         s.press(&Target::Row(2), 1, CTRL);
         assert_eq!(s.key(vk::C, BOTH), Some(Ask::Text("C:\\work\\a\r\nC:\\work\\c.txt".into())));
         s.key(vk::K, CTRL);

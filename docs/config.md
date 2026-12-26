@@ -120,6 +120,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `pin_to_box` | none | pin a program or folder to Mochi Shell's Box |
 | `keep` | `Ctrl+Shift+D` | keep the folder in the sidebar |
 | `count` | `Ctrl+I` | count the size of folders |
+| `sizes` | `Ctrl+Shift+I` | show what takes room in a folder, as a picture |
 | `terminal` | none | open a terminal |
 | `properties` | `Alt+Enter` | Windows' properties |
 | `windows_menu` | none | Windows' own menu |

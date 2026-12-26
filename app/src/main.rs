@@ -29,6 +29,7 @@ fn main() -> ExitCode {
     let reports = match &role {
         Role::Window { .. } => Some(crash::WINDOW),
         Role::Settings(_) => Some("settings"),
+        Role::Sizes(..) => Some("sizes"),
         Role::Icons => Some(files_services::icons::ROLE),
         Role::Bin => Some(files_services::bin::ROLE),
         Role::Thumbs => Some(files_services::icons::PICTURES),
@@ -125,6 +126,7 @@ fn main() -> ExitCode {
             Some(file) => files_window::settings::run(std::path::absolute(&file).unwrap_or(file)),
             None => Err("APPDATA is not set".into()),
         },
+        Role::Sizes(folder, config) => files_window::sizes::run(std::path::absolute(&folder).unwrap_or(folder), config),
         Role::Instead(on) => instead::turn(on),
         Role::Keygen => release::keygen().map(|key| println!("{key}")),
         Role::Sign(manifest) => release::sign(&manifest).map(|signature| println!("{}", signature.display())),

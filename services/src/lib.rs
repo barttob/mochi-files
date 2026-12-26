@@ -21,11 +21,13 @@ pub mod keep;
 mod mochi;
 mod pipe;
 mod places;
+mod pool;
 pub mod preview;
 mod read;
 pub mod search;
 pub mod settings;
 pub mod shell;
+pub mod sizes;
 
 use std::cell::OnceCell;
 use std::collections::HashMap;

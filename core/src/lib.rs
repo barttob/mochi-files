@@ -20,3 +20,4 @@ pub mod sizes;
 pub mod stands;
 pub mod typed;
 pub mod views;
+pub mod weights;

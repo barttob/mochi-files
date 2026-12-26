@@ -188,7 +188,8 @@ reports and the privacy page are there.
 - [x] What the bar and the sidebar show, arranged by dragging ([0036](docs/decisions/0036-arranging.md))
   - [ ] Tried with Narrator, and at 150 and 200%
 - [x] Rules for folders: which view, order and columns, by what is in them or where they are ([0037](docs/decisions/0037-rules.md))
-- [ ] Folder sizes as a picture
+- [x] Folder sizes as a picture, in a window of its own that changes nothing ([0038](docs/decisions/0038-sizes.md))
+  - [ ] Tried on a server, a hard disk and with files that are only online; with Narrator, and at 150 and 200%
 
 ## Phase 8: 1.0
 

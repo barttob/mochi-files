@@ -105,6 +105,7 @@ write down what you find.
 - A folder has an icon of its own only when it is marked read-only or system; that is where Windows looks for a `desktop.ini`.
 - Sizes of folders (`services/src/count.rs`) are the sum of the files' lengths, not of the space on the disk. Files with several names in
   it (hard links, as in `WinSxS`) count once for each. Links to elsewhere are left out.
+  The window with sizes (`services/src/sizes.rs`) does the same, but files that are only online are nothing there.
 - `HICON`s and `HBITMAP`s cost handles, 10,000 for a process at most. Keep a limited number, and prefer `Picture`.
 - Files on the clipboard are in `files_windows::clip`, and work with Explorer both ways. After a cut and paste the clipboard is emptied:
   that is how whoever cut them hears of it. Drag and drop is in `files_windows::drag`.

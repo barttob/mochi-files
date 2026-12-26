@@ -2023,6 +2023,7 @@ fn action_glyph(action: Action) -> char {
         Action::Pocket => glyph::POCKET,
         Action::Pin => glyph::PIN,
         Action::Keep => glyph::BOOKMARK,
+        Action::Sizes => glyph::ZONES,
         Action::Count | Action::Path | Action::Find => glyph::SEARCH,
         Action::OpenWith => glyph::ALL_APPS,
         Action::Properties => glyph::INFO,

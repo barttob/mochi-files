@@ -86,6 +86,7 @@ There is no release to download yet.
 | Tab | to the places at the left, and back; of two folders side by side to the other one first |
 | Letters | the next name that starts with them |
 | Ctrl+I | count how much is in the chosen folders |
+| Ctrl+Shift+I | what takes room in the folder, as a list and a picture; double click to go in, Ctrl+Enter to see it here |
 | F5 | read the folder again |
 
 Ctrl+, opens its settings. They are kept in `%APPDATA%\MochiFiles\files.toml` ([docs/config.md](docs/config.md)): among them another
