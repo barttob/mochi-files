@@ -108,7 +108,8 @@ write down what you find.
   The window with sizes (`services/src/sizes.rs`) does the same, but files that are only online are nothing there.
 - `HICON`s and `HBITMAP`s cost handles, 10,000 for a process at most. Keep a limited number, and prefer `Picture`.
 - Files on the clipboard are in `files_windows::clip`, and work with Explorer both ways. After a cut and paste the clipboard is emptied:
-  that is how whoever cut them hears of it. Drag and drop is in `files_windows::drag`.
+  that is how whoever cut them hears of it. Drag and drop is in `files_windows::drag`. Files in archives are made for other programs only
+  when those take them (`services/src/archive/give.rs`, [0040](decisions/0040-out-of-archives.md)).
 - A terminal is started in its folder (`files_windows::open::terminal`), never given the path as words: Windows Terminal ends a command at a
   semicolon.
 - Dropping moves within a drive and copies elsewhere, as Explorer does, and says which by word while dragging

@@ -41,6 +41,7 @@ it is kept by Mochi Files. Of a film, and other files it does not know, it asks 
 not opened for it.
 
 A file that you open or look into in a ZIP or TAR file is unpacked into `%TEMP%\MochiFiles` for that. It is deleted when Mochi Files starts a day later or more.
+The same goes for files that another program takes out of an archive, by dragging or pasting; those that were changed there since stay.
 A `.tar.gz` that is unpacked or copied out of takes a file beside that folder for as long as the job goes on, which Windows deletes with its end.
 
 With the preview beside the list (Alt+P) each file the cursor goes to is read in this way. In a grid the pictures, films, PDFs and songs in sight are too, for

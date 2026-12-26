@@ -94,8 +94,7 @@ impl State {
         let (there, inner) = if let Target::There(inner) = target { (true, &**inner) } else { (false, target) };
         let Target::Row(index) = *inner else { return false };
         let state = if there { self.other() } else { Some(&*self) };
-        // Files in an archive have no path that another program could take.
-        let Some(state) = state.filter(|state| !state.arriving && !state.archived) else { return false };
+        let Some(state) = state.filter(|state| !state.arriving) else { return false };
         let chosen = state.entries.get(index).is_some_and(|entry| entry.chosen);
         // One alone is pressed as always, which changes nothing.
         let late = held.ctrl || state.chosen.count > 1;
@@ -112,10 +111,8 @@ impl State {
 
     /// The same after it was pressed. False when it is not chosen by that.
     pub fn lift(&mut self, index: usize, at: (f32, f32)) -> bool {
-        let may = !self.arriving
-            && !self.archived
-            && self.renaming.is_none()
-            && self.entries.get(index).is_some_and(|entry| entry.chosen);
+        let may =
+            !self.arriving && self.renaming.is_none() && self.entries.get(index).is_some_and(|entry| entry.chosen);
         if may {
             self.lift = Some(Lift { index, from: at, late: None });
         }
@@ -137,7 +134,9 @@ impl State {
         if paths.is_empty() {
             return None;
         }
-        let folder = self.chosen.count == 1 && self.entries.iter().any(|entry| entry.chosen && entry.folder);
+        // One in an archive is no place to keep.
+        let folder =
+            !self.archived && self.chosen.count == 1 && self.entries.iter().any(|entry| entry.chosen && entry.folder);
         self.tabs.lifted = Some(Lifted { paths: paths.clone(), folder });
         Some(paths)
     }

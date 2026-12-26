@@ -1,6 +1,7 @@
 # 0034: ZIP files open like folders to look into and copy out of, and are never written to
 
-TAR files, and making ZIP files, came with [0039](0039-packing.md).
+TAR files, and making ZIP files, came with [0039](0039-packing.md); copying and dragging out to other programs with
+[0040](0040-out-of-archives.md).
 
 ## Decision
 
@@ -34,7 +35,6 @@ Not tried: opening a file from an archive with its program, a ZIP on a server or
 ## Known
 
 - Files with a password, in several parts, or packed with anything but Deflate say so and are not unpacked.
-- Files copied in an archive can be pasted in Mochi Files only, and cannot be dragged. Other programs would need them unpacked first.
 - An archive in an archive opens with its program.
 - The window does not follow changes of an archive by itself; it reads it again when it comes to the front, or with F5.
 

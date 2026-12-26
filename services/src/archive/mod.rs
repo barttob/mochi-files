@@ -4,6 +4,7 @@
 //! it, and `D:\a.zip` the file itself.
 
 mod deflate;
+pub(crate) mod give;
 mod gzip;
 mod inflate;
 pub(crate) mod pack;
@@ -612,7 +613,7 @@ fn tidy_in(root: &Path, stay: Duration) {
         // Only what is called as this program calls it.
         let name = folder.file_name();
         let ours = name.len() == 16 && name.to_string_lossy().bytes().all(|byte| byte.is_ascii_hexdigit());
-        if old && ours {
+        if old && ours && !give::is_used(&folder.path()) {
             let _ = erase(&folder.path());
         }
     }

@@ -1013,7 +1013,13 @@ mod tests {
         assert!(s.jobs().is_empty() && s.renaming().is_none() && s.question.is_none());
         let out = vec![at("a.zip").join("b.txt")];
         assert_eq!(s.key(vk::C, CTRL), Some(Ask::Clip { paths: out, cut: false }));
-        assert!(!s.lift(2, (0.0, 0.0)));
+        assert!(s.lift(2, (0.0, 0.0)));
+        assert_eq!(s.pull((50.0, 0.0)), Some(vec![at("a.zip").join("b.txt")]));
+        s.drag_enters(vec![]);
+        let only_copied = super::super::Wants { copy: true, ..Default::default() };
+        let now = Instant::now();
+        assert_eq!(s.drag_over(Some(&Target::Space), None, (0.0, 0.0), only_copied, now), None, "not into the archive");
+        s.drag_ends();
         // One in another is opened like any file.
         assert_eq!(s.open(1), Some(Ask::Open(at("a.zip").join("in.zip"))));
         assert_eq!(s.key(vk::BACKSPACE, NONE), Some(Ask::Read));

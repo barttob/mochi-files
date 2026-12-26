@@ -179,7 +179,8 @@ reports and the privacy page are there.
 
 - [x] ZIP files open like folders, and are unpacked beside themselves; without a dependency ([0034](docs/decisions/0034-archives.md))
   - [ ] Tried: a file opened from one with its program, a server, hundreds of thousands of files, Narrator
-  - [ ] Copied and dragged out of one to other programs
+  - [x] Copied and dragged out of one to other programs ([0040](docs/decisions/0040-out-of-archives.md))
+    - [ ] Dragged with a real mouse into Explorer, a browser and a mail program; pasted in Explorer
   - [x] TAR, plain and with gzip, to look into and unpack
   - [ ] 7z, RAR and other packed TAR files, to look into and unpack
   - [x] Making a ZIP file ([0039](docs/decisions/0039-packing.md))

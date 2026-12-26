@@ -45,6 +45,7 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-26 | arranging, rules for folders | `C:\Windows` | 16.6 MB | 0.000 % | 2.67 MB | 197 ms; median of 20: 171 ms, from 166 to 203 ms |
 | 2026-12-26 | sizes as a picture | `C:\Windows` | 16.6 MB | 0.003 % | 2.75 MB | 194 ms; median of 20: 172 ms, from 166 to 177 ms. The window with sizes, a process of its own: 93 MB with all of `C:\`, 1,036,141 files in about 4 s |
 | 2026-12-27 | making ZIP files, TAR files | `C:\Windows` | 16.4 MB | 0.000 % | 2.83 MB | 187 ms; median of 20: 167 ms, from 166 to 180 ms. 21 MB after packing 708 MB |
+| 2026-12-27 | files out of archives to other programs | `C:\Windows` | 16.5 MB | 0.000 % | 2.85 MB | 195 ms; median of 20: 177 ms, from 166 to 200 ms |
 
 Of the start, about 142 ms are Direct3D making its device, most of it the graphics card's driver being loaded (RTX 4070 Ti, in the shell's shared
 `mochi-windows/src/paint.rs`), and that varies by 35 ms by itself. All of this program's own work is about 25 ms.

@@ -4,19 +4,26 @@
 //! All but `sequence` may wait for another program: never on the interface thread. `mochi_windows::dragdrop` has the same for
 //! Pocket, but takes paths as text, which not all are, and does not say whether they were cut.
 
+use std::cell::Cell;
 use std::ffi::{OsStr, OsString};
 use std::mem::offset_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{E_OUTOFMEMORY, GlobalFree, HANDLE, HGLOBAL};
+use windows::Win32::Foundation::{E_OUTOFMEMORY, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
     OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::Shell::{CFSTR_PREFERREDDROPEFFECT, DROPFILES, DragQueryFileW, HDROP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW,
+    HWND_MESSAGE, MSG, PostQuitMessage, RegisterClassW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_DESTROYCLIPBOARD, WM_RENDERFORMAT, WNDCLASSW,
+};
 use windows::core::{Error, Result, w};
 
 /// Windows' numbers for text and for a list of paths.
@@ -45,9 +52,14 @@ struct Opened;
 
 impl Opened {
     fn new() -> Result<Self> {
+        Self::by(None)
+    }
+
+    /// What is put on it from now on is that window's.
+    fn by(window: Option<HWND>) -> Result<Self> {
         let mut tries = 1;
         loop {
-            match unsafe { OpenClipboard(None) } {
+            match unsafe { OpenClipboard(window) } {
                 Ok(()) => return Ok(Self),
                 Err(error) if tries == TRIES => return Err(error),
                 Err(_) => tries += 1,
@@ -68,21 +80,26 @@ pub fn sequence() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-fn put(format: u32, bytes: &[u8]) -> Result<()> {
-    let memory = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }?;
-    let set = (|| {
-        // SAFETY: the memory is as long as `bytes`, and nobody else has it yet.
-        unsafe {
-            let at = GlobalLock(memory);
-            if at.is_null() {
-                return Err(Error::from(E_OUTOFMEMORY));
-            }
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), at.cast(), bytes.len());
-            // It says so with an error that is none once nobody holds it.
-            let _ = GlobalUnlock(memory);
-            SetClipboardData(format, Some(HANDLE(memory.0)))
+/// `bytes` in memory that can be given to other programs.
+pub(crate) fn memory(bytes: &[u8]) -> Result<HGLOBAL> {
+    // SAFETY: the memory is as long as `bytes`, and nobody else has it yet.
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let at = GlobalLock(memory);
+        if at.is_null() {
+            let _ = GlobalFree(Some(memory));
+            return Err(Error::from(E_OUTOFMEMORY));
         }
-    })();
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), at.cast(), bytes.len());
+        // It says so with an error that is none once nobody holds it.
+        let _ = GlobalUnlock(memory);
+        Ok(memory)
+    }
+}
+
+fn put(format: u32, bytes: &[u8]) -> Result<()> {
+    let memory = memory(bytes)?;
+    let set = unsafe { SetClipboardData(format, Some(HANDLE(memory.0))) };
     if set.is_err() {
         // Otherwise it is the clipboard's.
         let _ = unsafe { GlobalFree(Some(memory)) };
@@ -101,6 +118,9 @@ pub fn set(paths: &[PathBuf], cut: bool) -> Result<u32> {
     Ok(sequence())
 }
 
+/// Makes files that are in archives for another program, and says where they are now; None when that did not go.
+pub type Make = Box<dyn FnOnce() -> Option<Vec<PathBuf>> + Send>;
+
 /// Puts files that are in archives on the clipboard, to be copied. Only this program knows such paths, so others are not offered
 /// any files at all.
 pub fn set_archived(paths: &[PathBuf]) -> Result<u32> {
@@ -111,11 +131,80 @@ pub fn set_archived(paths: &[PathBuf]) -> Result<u32> {
     Ok(sequence())
 }
 
+/// The same, but others are offered files too, which `make` makes once one of them asks. A thread waits for that as long as they
+/// are on the clipboard.
+pub fn set_archived_for_all(paths: Vec<PathBuf>, make: Make) -> Result<u32> {
+    let (tell, done) = channel();
+    let owner = std::thread::Builder::new().name("files-clip-owner".into());
+    owner.spawn(move || own(&paths, make, &tell)).map_err(|_| Error::from(E_OUTOFMEMORY))?;
+    done.recv().unwrap_or_else(|_| Err(E_OUTOFMEMORY.into()))
+}
+
+/// Offers them with a window of its own, which Windows asks for the files, until something else is on the clipboard.
+fn own(paths: &[PathBuf], make: Make, tell: &Sender<Result<u32>>) {
+    let make = Cell::new(Some(make));
+    let offered = (|| unsafe {
+        let class = w!("MochiFilesClip");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(asked), lpszClassName: class, ..Default::default() });
+        let (ex, style, parent) = (WINDOW_EX_STYLE(0), WINDOW_STYLE(0), Some(HWND_MESSAGE));
+        let window = CreateWindowExW(ex, class, None, style, 0, 0, 0, 0, parent, None, None, None)?;
+        let put = (|| {
+            let _open = Opened::by(Some(window))?;
+            EmptyClipboard()?;
+            put(archived(), &list(paths))?;
+            put(effect(), &COPY.to_le_bytes())?;
+            // Nothing for now, which it gives back as an error that is none.
+            let _ = SetClipboardData(CF_HDROP, None);
+            IsClipboardFormatAvailable(CF_HDROP)?;
+            Ok(sequence())
+        })();
+        if put.is_err() {
+            let _ = DestroyWindow(window);
+        } else {
+            // From here on, since emptying the clipboard was told to this window too.
+            SetWindowLongPtrW(window, GWLP_USERDATA, &raw const make as isize);
+        }
+        put.map(|sequence| (window, sequence))
+    })();
+    let window = match offered {
+        Ok((window, sequence)) => {
+            let _ = tell.send(Ok(sequence));
+            window
+        }
+        Err(error) => return drop(tell.send(Err(error))),
+    };
+    let mut message = MSG::default();
+    unsafe {
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            DispatchMessageW(&message);
+        }
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        let _ = DestroyWindow(window);
+    }
+}
+
+extern "system" fn asked(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // SAFETY: `own` sets it on this thread to something that outlives the window's messages, and takes it away again.
+    let make = unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const Cell<Option<Make>>).as_ref() };
+    match (message, make) {
+        (WM_RENDERFORMAT, Some(make)) if wparam.0 as u32 == CF_HDROP => {
+            // Whoever asks has the clipboard open.
+            if let Some(paths) = make.take().and_then(|make| make()) {
+                let _ = put(CF_HDROP, &list(&paths));
+            }
+        }
+        // Something else is on it.
+        (WM_DESTROYCLIPBOARD, Some(_)) => unsafe { PostQuitMessage(0) },
+        _ => return unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+    LRESULT(0)
+}
+
 fn archived() -> u32 {
     unsafe { RegisterClipboardFormatW(w!("MochiFiles.Archived")) }
 }
 
-fn list(paths: &[PathBuf]) -> Vec<u8> {
+pub(crate) fn list(paths: &[PathBuf]) -> Vec<u8> {
     let mut list = vec![0u8; size_of::<DROPFILES>()];
     list[offset_of!(DROPFILES, pFiles)] = size_of::<DROPFILES>() as u8;
     list[offset_of!(DROPFILES, fWide)] = 1;
@@ -140,7 +229,8 @@ fn effect() -> u32 {
 pub fn get() -> Result<Option<Files>> {
     let _open = Opened::new()?;
     let there = |format: &u32| unsafe { IsClipboardFormatAvailable(*format) }.is_ok();
-    let Some(format) = [CF_HDROP, archived()].into_iter().find(there) else { return Ok(None) };
+    // Our own first: to ask for the others would make files that nobody needs here.
+    let Some(format) = [archived(), CF_HDROP].into_iter().find(there) else { return Ok(None) };
     let list = HDROP(unsafe { GetClipboardData(format) }?.0);
     Ok(Some(Files {
         // SAFETY: the list is valid while the clipboard is open.

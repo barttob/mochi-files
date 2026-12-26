@@ -29,13 +29,13 @@ pub mod settings;
 pub mod shell;
 pub mod sizes;
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,7 @@ use files_core::names;
 use files_core::rules::{Rule, Rules};
 use files_core::search::Query;
 use files_fresh::{crash, install, instead, update};
+use files_windows::drag::Later;
 use files_windows::watch::Stop;
 use files_windows::{clip, open};
 use mochi_core::events::Picture;
@@ -54,6 +55,7 @@ use mochi_windows::elevation;
 use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
+use archive::give::Give;
 pub use change::{Answer, Brought, CLOSED, Clash, Job, Replace, Reply, Told};
 use change::{Board, Changer, Talk};
 pub use copy::Step;
@@ -198,6 +200,37 @@ pub enum News {
     Did(String),
     /// Something the user started did not work.
     Failed(String),
+}
+
+/// How long unpacking for another program takes before it is told of.
+const LATE: Duration = Duration::from_millis(300);
+/// The most that others can paste out of an archive: whoever pastes waits for it, and the clipboard with that.
+const PASTED: u64 = 256 << 20;
+
+/// Puts files that are in archives on the clipboard. Gives its number with them.
+fn clip_archived(
+    paths: &[PathBuf],
+    later: &(impl Fn(News) + Clone + Send + 'static),
+    tell: &dyn Fn(News),
+) -> mochi_windows::Result<u32> {
+    if archive::give::size(paths).is_none_or(|size| size > PASTED) {
+        let done = clip::set_archived(paths);
+        if done.is_ok() {
+            let words =
+                "Copied for Mochi Files. For other programs it is too much to paste: drag it there, or unpack it";
+            tell(News::Did(words.into()));
+        }
+        return done;
+    }
+    let (give, later) = (Give::new(paths.to_vec()), later.clone());
+    let make = move || match give.make(&|_| {}, &|| false) {
+        Ok(()) => Some(give.places()),
+        Err(problem) => {
+            later(News::Failed(problem));
+            None
+        }
+    };
+    clip::set_archived_for_all(paths.to_vec(), Box::new(make))
 }
 
 /// One of the folders side by side.
@@ -713,13 +746,14 @@ impl Desk {
     fn use_clipboard(&mut self, clip: Clip) {
         let clips = self.clips.take().unwrap_or_else(|| {
             let (tx, orders) = channel();
+            let later = self.teller();
             self.work("files-clipboard", move |tell| {
                 while let Ok(order) = orders.recv() {
                     let news = match order {
                         Clip::Put { paths, .. } if paths.iter().any(|path| archive::has(path)) => {
                             // They stay where they are, whatever was asked for.
-                            clip::set_archived(&paths)
-                                .map(|sequence| Some(News::Clipped(Files { paths, cut: false, sequence })))
+                            let put = clip_archived(&paths, &later, tell);
+                            put.map(|sequence| Some(News::Clipped(Files { paths, cut: false, sequence })))
                         }
                         Clip::Put { paths, cut } => {
                             clip::set(&paths, cut).map(|sequence| Some(News::Clipped(Files { paths, cut, sequence })))
@@ -810,7 +844,37 @@ impl Desk {
 
     /// Has these files dragged from the window: `starter` goes on there once they are looked at.
     pub fn drag(&self, starter: files_windows::drag::Starter, paths: Vec<PathBuf>) {
-        self.work("files-drag", move |_| starter.begin(&paths));
+        let later = self.teller();
+        self.work("files-drag", move |_| {
+            if !paths.iter().any(|path| archive::has(path)) {
+                return starter.begin(&paths);
+            }
+            let give = Give::new(paths);
+            let paths = give.places();
+            let make = Box::new(move |stop: &AtomicBool| {
+                let (begun, last) = (Instant::now(), Cell::new(0));
+                let step = |step: Step| {
+                    // A long one is told of in tenths, which is enough to hear too.
+                    let tenth = step.hundredths / 10;
+                    if begun.elapsed() >= LATE && last.replace(tenth) != tenth {
+                        later(News::Did(format!("Unpacking for the other program… {}%. Escape stops it", tenth * 10)));
+                    }
+                };
+                match give.make(&step, &|| stop.load(Ordering::Relaxed)) {
+                    Ok(()) => {
+                        if last.get() > 0 {
+                            later(News::Did("Unpacked for the other program".into()));
+                        }
+                        true
+                    }
+                    Err(problem) => {
+                        later(News::Failed(problem));
+                        false
+                    }
+                }
+            });
+            starter.begin_later(Later { paths, make });
+        });
     }
 
     /// Shows something of Windows' own for files: `News::Menu` when the window is left to do what was chosen in it.
@@ -877,6 +941,17 @@ impl Desk {
         FileWatch::start(&path, tell).ok()
     }
 
+    /// Tells the window something from another thread, later.
+    fn teller(&self) -> impl Fn(News) + Clone + Send + 'static {
+        let (tx, waker) = (self.tx.clone(), self.waker);
+        move |news| {
+            // The window may be gone by then.
+            if tx.send(news).is_ok() {
+                waker.wake();
+            }
+        }
+    }
+
     fn work(&self, name: &str, job: impl FnOnce(&dyn Fn(News)) + Send + 'static) {
         let (tx, waker) = (self.tx.clone(), self.waker);
         let run = move || {
@@ -891,5 +966,51 @@ impl Desk {
             let _ = self.tx.send(News::Failed(format!("Windows gives no more threads: {error}")));
             self.waker.wake();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This is the user's own clipboard, so only when asked for.
+    #[test]
+    #[ignore = "changes the clipboard"]
+    fn another_program_pastes_out_of_an_archive() {
+        let at = archive::tests::Folder::new("clip");
+        let zip = at.0.join("a.zip");
+        archive::tests::make(&zip, &[("dir/zażółć.txt", "from the archive"), ("dir/in/b", "b"), ("c.txt", "c")]);
+        std::fs::create_dir(at.0.join("to")).unwrap();
+        let paths = vec![zip.join("dir"), zip.join("c.txt")];
+        let (tell, told) = channel();
+        let later = move |news| drop(tell.send(format!("{news:?}")));
+        // Another program, which knows nothing of this one.
+        let paste = || {
+            let into = at.0.join("to");
+            let copy = format!("Copy-Item -Recurse -Force -Destination '{}'", into.display());
+            let script = format!("$files = Get-Clipboard -Format FileDropList; if ($files) {{ $files | {copy} }}");
+            let done = Command::new("powershell").args(["-NoProfile", "-STA", "-Command", &script]).output().unwrap();
+            assert!(done.stderr.is_empty(), "{}", String::from_utf8_lossy(&done.stderr));
+            std::fs::read_dir(&into).unwrap().count()
+        };
+        clip_archived(&paths, &later, &|_| {}).unwrap();
+        let ours = clip::get().unwrap().unwrap();
+        assert_eq!((&ours.paths, ours.cut), (&paths, false), "here they come from the archive");
+        assert_eq!(paste(), 2);
+        assert_eq!(std::fs::read(at.0.join(r"to\dir\zażółć.txt")).unwrap(), b"from the archive");
+        assert_eq!(std::fs::read(at.0.join(r"to\dir\in\b")).unwrap(), b"b");
+        assert_eq!(paste(), 2, "again, as often as somebody wants");
+        assert_eq!(clip::get().unwrap().unwrap().paths, paths);
+
+        // Something else on it ends the offer, and the next one works like the first.
+        clip::set_text("text".as_ref()).unwrap();
+        assert_eq!(clip::get().unwrap(), None);
+        clip_archived(&[zip.join("c.txt")], &later, &|_| {}).unwrap();
+        archive::tests::make(&zip, &[("other.txt", "it is another archive by now")]);
+        let into = at.0.join("to").join("c.txt");
+        std::fs::remove_file(&into).unwrap();
+        paste();
+        assert!(!into.exists() && told.recv_timeout(PATIENCE).unwrap().contains("cannot be unpacked"));
+        clip::set_text("".as_ref()).unwrap();
     }
 }

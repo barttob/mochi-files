@@ -3,29 +3,37 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, WPARAM};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
-use windows::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget,
-    IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+use windows::Win32::Foundation::{
+    DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HWND, LPARAM, LRESULT, POINT, POINTL, S_OK,
+    WPARAM,
 };
-use windows::Win32::System::SystemServices::{MK_CONTROL, MK_SHIFT, MODIFIERKEYS_FLAGS};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_LBUTTON};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, TYMED_HGLOBAL};
+use windows::Win32::System::Ole::{
+    CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropSource,
+    IDropSource_Impl, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+};
+use windows::Win32::System::SystemServices::{MK_CONTROL, MK_LBUTTON, MK_SHIFT, MODIFIERKEYS_FLAGS};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyState, VK_ESCAPE, VK_LBUTTON};
 use windows::Win32::UI::Shell::{HDROP, SHCreateDataObject, SHDoDragDrop};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HWND_MESSAGE, PostMessageW,
-    RegisterClassW, SetWindowLongPtrW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW,
+    GetWindowThreadProcessId, HWND_MESSAGE, MSG, MsgWaitForMultipleObjects, PM_QS_PAINT, PM_QS_POSTMESSAGE,
+    PM_QS_SENDMESSAGE, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_PAINT, QS_POSTMESSAGE,
+    QS_SENDMESSAGE, QS_TIMER, RegisterClassW, SetWindowLongPtrW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_APP, WM_QUIT, WNDCLASSW, WindowFromPoint,
 };
-use windows::core::{Ref, Result, w};
+use windows::core::{BOOL, HRESULT, Ref, Result, w};
 use windows_core::implement;
 
 use crate::clip;
 use crate::com::Com;
 use crate::items::Items;
 
-/// The message that begins a drag, with a boxed `Option<Items>`.
+/// The message that begins a drag, with a boxed `Load`.
 const BEGIN: u32 = WM_APP + 1;
 
 thread_local! {
@@ -38,6 +46,24 @@ thread_local! {
 pub enum Effect {
     Copy,
     Move,
+}
+
+/// Files that other programs get only once they are let go of there: until then nobody has to make them.
+pub struct Later {
+    /// Where they are by then.
+    pub paths: Vec<PathBuf>,
+    /// Puts them there, on a thread of its own, unless it is to stop. Whether they are all there, whole.
+    pub make: Make,
+}
+
+pub type Make = Box<dyn FnOnce(&AtomicBool) -> bool + Send>;
+
+/// What is dragged, for other programs.
+enum Load {
+    Items(Items),
+    Later(Later),
+    /// Nothing that they could have.
+    Nothing,
 }
 
 /// What a window hears while something is dragged over it.
@@ -238,11 +264,20 @@ impl Starter {
     /// would take for others can be dragged within the window only.
     pub fn begin(self, paths: &[PathBuf]) {
         let _com = Com::start();
-        let items = Box::into_raw(Box::new(Items::of(paths).ok()));
-        let sent = unsafe { PostMessageW(Some(HWND(self.0 as _)), BEGIN, WPARAM(0), LPARAM(items as isize)) };
+        self.send(Items::of(paths).map_or(Load::Nothing, Load::Items));
+    }
+
+    /// Begins to drag files that are not there yet. They can only be copied.
+    pub fn begin_later(self, later: Later) {
+        self.send(Load::Later(later));
+    }
+
+    fn send(self, load: Load) {
+        let load = Box::into_raw(Box::new(load));
+        let sent = unsafe { PostMessageW(Some(HWND(self.0 as _)), BEGIN, WPARAM(0), LPARAM(load as isize)) };
         if sent.is_err() {
             // SAFETY: made above, and nobody has got it.
-            drop(unsafe { Box::from_raw(items) });
+            drop(unsafe { Box::from_raw(load) });
         }
     }
 }
@@ -251,14 +286,14 @@ extern "system" fn hear(window: HWND, message: u32, wparam: WPARAM, lparam: LPAR
     if message != BEGIN {
         return unsafe { DefWindowProcW(window, message, wparam, lparam) };
     }
-    // SAFETY: `begin` boxed it, and sends it once.
-    let items = unsafe { Box::from_raw(lparam.0 as *mut Option<Items>) };
+    // SAFETY: `send` boxed it, and sends it once.
+    let load = unsafe { Box::from_raw(lparam.0 as *mut Load) };
     // SAFETY: it is set in `start`, and taken away on this thread before it is freed.
     if let Some(from) = unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const From).as_ref() } {
         // Let go of already: then there was no drag, and one now would drop them at once.
         if unsafe { GetKeyState(VK_LBUTTON.0.into()) } < 0 {
             OURS.set(true);
-            let _ = drag(from.window, items.as_ref().as_ref());
+            let _ = drag(from.window, *load);
             OURS.set(false);
         }
         (from.ended)();
@@ -267,16 +302,112 @@ extern "system" fn hear(window: HWND, message: u32, wparam: WPARAM, lparam: LPAR
 }
 
 /// Drags them until the button is let go of or Escape is pressed, while the window goes on hearing of everything else.
-fn drag(window: HWND, items: Option<&Items>) -> Result<()> {
-    let data: IDataObject = match items {
-        Some(items) => items.data()?,
+fn drag(window: HWND, load: Load) -> Result<()> {
+    let data: IDataObject = match load {
+        Load::Items(items) => items.data()?,
+        Load::Later(Later { paths, make }) => {
+            let data = promised(&paths)?;
+            let source: IDropSource = Giver { make: Cell::new(Some(make)), effect: Cell::default() }.into();
+            return unsafe { SHDoDragDrop(Some(window), &data, &source, DROPEFFECT_COPY) }.map(drop);
+        }
         // With nothing in it for anybody else.
-        None => unsafe { SHCreateDataObject(None, None, None)? },
+        Load::Nothing => unsafe { SHCreateDataObject(None, None, None)? },
     };
     let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
     // Some programs answer "moved" and leave deleting to the source. Nothing is ever deleted for that: whether the other one
     // has them whole, nobody knows here.
     unsafe { SHDoDragDrop(Some(window), &data, None, allowed) }.map(drop)
+}
+
+/// A list of paths where files will be.
+fn promised(paths: &[PathBuf]) -> Result<IDataObject> {
+    let data: IDataObject = unsafe { SHCreateDataObject(None, None, None)? };
+    let format = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
+    let mut medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, ..Default::default() };
+    medium.u.hGlobal = clip::memory(&clip::list(paths))?;
+    // SAFETY: the medium is as it says, and is the object's once that has taken it.
+    unsafe {
+        if let Err(error) = data.SetData(&format, &medium, true) {
+            ReleaseStgMedium(&mut medium);
+            return Err(error);
+        }
+    }
+    Ok(data)
+}
+
+/// The source of a drag whose files are made when they are let go of over another program that takes them.
+#[implement(IDropSource)]
+struct Giver {
+    make: Cell<Option<Make>>,
+    /// What letting go would do, as the program under the pointer has said last.
+    effect: Cell<DROPEFFECT>,
+}
+
+impl IDropSource_Impl for Giver_Impl {
+    fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if escape.as_bool() {
+            return DRAGDROP_S_CANCEL;
+        }
+        if keys.0 & MK_LBUTTON.0 != 0 {
+            return S_OK;
+        }
+        // This window takes them from where they are, and where nobody wants them nobody has to make them.
+        let wanted = self.effect.get() != DROPEFFECT_NONE && !is_over_ours();
+        let whole = self.make.take().filter(|_| wanted).is_none_or(wait_for);
+        if whole { DRAGDROP_S_DROP } else { DRAGDROP_S_CANCEL }
+    }
+
+    fn GiveFeedback(&self, effect: DROPEFFECT) -> HRESULT {
+        self.effect.set(effect);
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+/// Whether the pointer is over a window of this process.
+fn is_over_ours() -> bool {
+    let (mut at, mut process) = (POINT::default(), 0);
+    unsafe {
+        let _ = GetCursorPos(&mut at);
+        GetWindowThreadProcessId(WindowFromPoint(at), Some(&mut process));
+    }
+    process == std::process::id()
+}
+
+/// Has them made, while the windows of this thread go on hearing of everything but keys and the pointer. Escape stops it.
+fn wait_for(make: Make) -> bool {
+    let stop = Arc::new(AtomicBool::new(false));
+    let hears = stop.clone();
+    let Ok(thread) = std::thread::Builder::new().name("files-give".into()).spawn(move || make(&hears)) else {
+        return false;
+    };
+    while !thread.is_finished() {
+        let mut message = MSG::default();
+        unsafe {
+            if GetAsyncKeyState(VK_ESCAPE.0.into()) < 0 {
+                stop.store(true, Ordering::Relaxed);
+            }
+            MsgWaitForMultipleObjects(None, false, 20, QS_PAINT | QS_POSTMESSAGE | QS_SENDMESSAGE | QS_TIMER);
+            // What the pointer and keys do is for the drag, and stays.
+            let kinds = PM_REMOVE | PM_QS_PAINT | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE;
+            while PeekMessageW(&mut message, None, 0, 0, kinds).as_bool() {
+                if message.message == WM_QUIT {
+                    // For the loop of the window, which ends after this.
+                    PostQuitMessage(message.wParam.0 as i32);
+                    stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+            }
+        }
+    }
+    thread.join().unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -328,6 +459,43 @@ mod tests {
         assert!(heard[1].1.ctrl && heard[1].1.moves && !heard[2].1.moves && heard[2].1.copy);
         assert_eq!(heard.last().unwrap().0, Hear::Drop);
         std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn files_that_come_later_are_made_once_and_only_when_somebody_takes_them() {
+        unsafe { OleInitialize(None) }.unwrap();
+        let paths: Vec<PathBuf> = vec![r"C:\not there yet\zażółć 🍡.txt".into(), r"C:\not there yet\dir".into()];
+        assert_eq!(files(&promised(&paths).unwrap()), paths);
+        let made = Arc::new(AtomicBool::new(false));
+        let source = |good: bool| -> IDropSource {
+            let made = made.clone();
+            let make: Make = Box::new(move |_| {
+                made.store(true, Ordering::Relaxed);
+                good
+            });
+            Giver { make: Cell::new(Some(make)), effect: Cell::default() }.into()
+        };
+        let (held, up) = (MODIFIERKEYS_FLAGS(MK_LBUTTON.0), MODIFIERKEYS_FLAGS(0));
+        let was_made = || made.swap(false, Ordering::Relaxed);
+        unsafe {
+            let one = source(true);
+            assert_eq!(one.QueryContinueDrag(false, held), S_OK);
+            assert_eq!(one.GiveFeedback(DROPEFFECT_COPY), DRAGDROP_S_USEDEFAULTCURSORS);
+            assert!(!was_made(), "while it is held");
+            assert_eq!(one.QueryContinueDrag(false, up), DRAGDROP_S_DROP);
+            assert!(was_made());
+            assert_eq!(one.QueryContinueDrag(false, up), DRAGDROP_S_DROP);
+            assert!(!was_made(), "a second time");
+            let nowhere = source(true);
+            let _ = nowhere.GiveFeedback(DROPEFFECT_NONE);
+            assert_eq!(nowhere.QueryContinueDrag(false, up), DRAGDROP_S_DROP);
+            assert!(!was_made());
+            let bad = source(false);
+            let _ = bad.GiveFeedback(DROPEFFECT_COPY);
+            assert_eq!(bad.QueryContinueDrag(true, held), DRAGDROP_S_CANCEL);
+            assert!(!was_made());
+            assert_eq!(bad.QueryContinueDrag(false, up), DRAGDROP_S_CANCEL, "they did not come whole");
+        }
     }
 
     #[test]
