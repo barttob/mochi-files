@@ -87,7 +87,7 @@ impl Bin {
     }
 }
 
-fn name(item: &IShellItem, form: SIGDN) -> Result<PathBuf> {
+pub(crate) fn name(item: &IShellItem, form: SIGDN) -> Result<PathBuf> {
     let text = unsafe { item.GetDisplayName(form) }?;
     // SAFETY: the call above gave a text ending in 0, which is ours until it is freed.
     Ok(crate::known::take(text))

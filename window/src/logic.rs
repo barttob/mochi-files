@@ -10,6 +10,7 @@ mod heads;
 mod near;
 mod panes;
 mod places;
+mod programs;
 mod question;
 mod tabs;
 
@@ -26,6 +27,7 @@ use files_core::entry::{Column, Counted, Entry, Order, starting_with};
 use files_core::history::{History, Step};
 use files_core::typed;
 use files_core::views::{Kind, View, Views};
+use files_services::shell::Wish;
 use files_services::{Count, Found, Job, Place, Reply};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
@@ -34,6 +36,7 @@ pub use actions::{Action, At, Menu};
 pub use clash::Taken;
 pub use going::Going;
 pub use places::{Carry, FAVOURITE_LINES};
+pub use programs::Programs;
 pub use question::Question;
 pub use tabs::{Shown, Tabs};
 
@@ -128,6 +131,9 @@ pub enum Target {
     /// The list of actions, and one in it.
     Actions,
     Act(Action),
+    /// The programs to open a file with, and a line in that by its index.
+    Programs,
+    Program(usize),
     /// The question whether to delete for good, and an answer to it by its index.
     Question,
     Answer(usize),
@@ -270,7 +276,7 @@ impl Chosen {
 }
 
 /// What the window is to have done.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     /// Read `State::here` in `State::order`.
     Read,
@@ -294,6 +300,13 @@ pub enum Ask {
     Text(OsString),
     /// Open a terminal in this folder.
     Terminal(PathBuf),
+    /// Show something of Windows' own for these files in `State::here`, or for the folder when there are none; at this
+    /// place, DIPs, or beside the row with the cursor.
+    Shell { wish: Wish, paths: Vec<PathBuf>, at: Option<(f32, f32)> },
+    /// Find the programs for this file.
+    Programs(PathBuf),
+    /// Open this file with the program Windows knows by this name, or have Windows ask with which.
+    OpenWith(PathBuf, Option<PathBuf>),
     /// What the job with this number is to do about the name that is taken; None when none of it is to be done.
     Reply(u64, Option<Reply>),
     /// Have this job wait, or go on.
@@ -1244,6 +1257,8 @@ impl State {
             }
             Target::Actions => return None,
             Target::Act(action) => return self.act(*action),
+            Target::Programs => return None,
+            Target::Program(line) => return self.open_with(*line),
             Target::Question => return None,
             Target::Answer(line) => {
                 self.answer(*line);
@@ -1291,7 +1306,7 @@ impl State {
             Target::Picker | Target::Pick(_) | Target::Menu | Target::Line(_) => None,
             Target::Question | Target::Answer(_) | Target::Taken | Target::Settle(_) => None,
             Target::Pause(_) | Target::Stop(_) | Target::Again => None,
-            Target::Actions | Target::Act(_) => None,
+            Target::Actions | Target::Act(_) | Target::Programs | Target::Program(_) => None,
             Target::ShowJobs | Target::Jobs | Target::Job(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
@@ -1357,7 +1372,7 @@ impl State {
         if let Some(ask) = self.looking_key(key, held) {
             return ask;
         }
-        if let Some(ask) = self.actions_key(key, held) {
+        if let Some(ask) = self.actions_key(key, held).or_else(|| self.programs_key(key, held)) {
             return ask;
         }
         if let (true, ask) = self.tabs_key(key, held) {
@@ -1381,6 +1396,7 @@ impl State {
             (vk::LEFT, true) => return self.step(Step::Back),
             (vk::RIGHT, true) => return self.step(Step::Forward),
             (vk::UP, true) | (vk::BACKSPACE, false) => return self.step(Step::Up),
+            (vk::ENTER, true) => return self.properties(),
             (vk::F5, _) => return Some(self.refresh()),
             (vk::F6, _) => {
                 self.switch();
@@ -1532,6 +1548,7 @@ impl State {
                 return None;
             }
             Some(Menu::Actions(_)) => return self.type_action(ch),
+            Some(Menu::Programs(_)) => return None,
             None => {}
         }
         if ch.is_control() {

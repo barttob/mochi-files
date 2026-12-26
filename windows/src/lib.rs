@@ -13,6 +13,7 @@ pub mod holders;
 pub mod icon;
 pub mod job;
 pub mod known;
+pub mod menu;
 pub mod open;
 pub mod place;
 pub mod reader;

@@ -28,6 +28,8 @@ pub enum Role {
     Icons,
     /// The same (`files_services::bin`).
     Bin,
+    /// The same (`files_services::shell`).
+    Shell,
     /// The same with an administrator's rights (`files_services::help_admin`), and the name of its pipes.
     Admin(String),
     Help,
@@ -47,6 +49,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, Stri
         Some("help" | "--help" | "-h") => return Ok(Role::Help),
         Some(files_services::icons::ROLE) => return Ok(Role::Icons),
         Some(files_services::bin::ROLE) => return Ok(Role::Bin),
+        Some(files_services::shell::ROLE) => return Ok(Role::Shell),
         Some(files_services::ADMIN) => {
             let name = arguments.nth(1).and_then(|name| name.into_string().ok());
             return name.map(Role::Admin).ok_or("it is started by the window alone".into());

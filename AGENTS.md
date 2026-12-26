@@ -62,7 +62,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 
 | Path | What |
 | --- | --- |
-| `app/` | `mochi-files.exe`: arguments, the `render` and `icons-helper` roles, icon and manifest |
+| `app/` | `mochi-files.exe`: arguments, `render`, the roles of the helpers (`icons-`, `bin-`, `shell-` and `admin-helper`), icon and manifest |
 | `core/` | `files-core`: entries, their order and their changes, history, sizes, `files.toml`. No Windows, no I/O |
 | `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the files of tabs, views, favourites and the window's place, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |

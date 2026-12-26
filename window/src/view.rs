@@ -19,7 +19,7 @@ use mochi_ui::edit::{Editor, Modifiers};
 use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
-use crate::logic::{Action, Area, At, FAVOURITE_LINES, Question, Shown, Spot, State, Taken, Target};
+use crate::logic::{Action, Area, At, FAVOURITE_LINES, Programs, Question, Shown, Spot, State, Taken, Target};
 
 const SIDEBAR: f32 = 204.0;
 /// Narrower windows leave the sidebar out.
@@ -462,6 +462,15 @@ pub fn tab_at(state: &State, size: (f32, f32), x: f32, y: f32) -> usize {
     places.iter().find(|(_, rect)| y < rect.bottom()).map_or((last + 1).min(state.tabs.count() - 1), |(i, _)| *i)
 }
 
+/// Below the row with the cursor, where its name begins; or at the top of `list` when that is out of sight, or when what is
+/// asked for is not about it since nothing is chosen.
+pub fn beside_cursor(hits: &[(RectF, Target)], state: &State, list: RectF) -> (f32, f32) {
+    let row = state.cursor.filter(|_| state.chosen.count > 0).map(Target::Row);
+    let hit = hits.iter().find(|(_, target)| Some(target) == row.as_ref()).map(|(rect, _)| *rect);
+    let hit = hit.filter(|rect| rect.y >= list.y && rect.bottom() <= list.bottom());
+    hit.map_or((list.x, list.y), |rect| (rect.x + NAME_FROM, rect.bottom()))
+}
+
 pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) -> Look {
     let bounds = RectF::new(0.0, 0.0, frame.width, frame.height);
     let look = Look { ops: DrawOp::wash(bounds, 0.0, theme), ..Look::default() };
@@ -491,6 +500,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.picker(state, pane.columns);
         draw.menu(state);
         draw.actions(state, pane.list);
+        draw.programs(state, pane.list);
         draw.carried(state);
         draw.question(state);
         draw.taken(state);
@@ -793,21 +803,7 @@ impl Draw<'_> {
         let fits = if whole { fits.min(ACTIONS_SEEN) } else { fits }.min(all.len());
         let high = head + fits.max(usize::from(whole)) as f32 * OFFER + 2.0 * PANEL_EDGE;
         let wide = if whole { ACTIONS.0 } else { ACTIONS.1 }.min(width - 2.0 * PAD);
-        let (x, y) = match actions.at {
-            At::Middle => (((width - wide) / 2.0).round(), top),
-            At::Pointer(x, y) => (x, y),
-            At::Cursor => {
-                let row = state.cursor.map(Target::Row);
-                let hit = self.look.hits.iter().find(|(_, target)| Some(target) == row.as_ref());
-                let row = hit.map(|(rect, _)| *rect).filter(|rect| rect.bottom() <= list.bottom());
-                row.map_or((list.x, list.y), |rect| (rect.x + NAME_FROM, rect.bottom()))
-            }
-        };
-        let x = x.min(width - wide - PANEL_EDGE).max(PANEL_EDGE);
-        let y = y.min(height - high - PANEL_EDGE).max(CAPTION_HEIGHT);
-        let panel = RectF::new(x.round(), y.round(), wide, high);
-        self.panel(panel);
-        self.look.hits.push((panel, Target::Actions));
+        let panel = self.menu_panel(state, actions.at, list, (wide, high), Target::Actions);
         let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, OFFER);
         if whole {
             let about = RectF { x: rect.x + INSET, w: rect.w - 2.0 * INSET, h: ACTIONS_ABOUT, ..rect };
@@ -832,19 +828,72 @@ impl Draw<'_> {
             }
         }
         let on = state.action_on().and_then(|on| all.iter().position(|action| *action == on));
-        // The one with the keyboard is in the middle of those in sight, as long as there are more on both sides.
-        let from = on.map_or(0, |on| on.saturating_sub(fits / 2)).min(all.len() - fits);
-        if fits < all.len() {
-            let (high, each) = (fits as f32 * OFFER, fits as f32 * OFFER / all.len() as f32);
-            let thumb = (each * fits as f32).max(24.0);
-            let down = (high - thumb) * from as f32 / (all.len() - fits) as f32;
-            self.fill(RectF::new(panel.right() - 4.0, rect.y + down, 2.0, thumb), 1.0, p.raised.with_alpha(60));
-        }
+        let from = self.first_seen(panel, rect.y, on.unwrap_or(0), fits, all.len());
         for (i, action) in all.into_iter().enumerate().skip(from).take(fits) {
             let sign = RectF::new(rect.x + INSET, rect.y, ICON, rect.h);
             let words = state.action_words(action);
             self.line(rect, rect.x + NAME_FROM, &words, &action.key_words(), on == Some(i), Target::Act(action));
             self.icon(sign, action_glyph(action), 14.0, p.text_muted);
+            rect.y += OFFER;
+        }
+    }
+
+    /// The panel of a menu as large as `size`, where it was asked for, as far as the window has room there.
+    fn menu_panel(&mut self, state: &State, at: At, list: RectF, (wide, high): (f32, f32), target: Target) -> RectF {
+        let (width, height) = (self.frame.width, self.frame.height);
+        let (x, y) = match at {
+            At::Middle => ((width - wide) / 2.0, CAPTION_HEIGHT + (height * 0.08).round()),
+            At::Pointer(x, y) => (x, y),
+            At::Cursor => beside_cursor(&self.look.hits, state, list),
+        };
+        let x = x.min(width - wide - PANEL_EDGE).max(PANEL_EDGE);
+        let y = y.min(height - high - PANEL_EDGE).max(CAPTION_HEIGHT);
+        let panel = RectF::new(x.round(), y.round(), wide, high);
+        self.panel(panel);
+        self.look.hits.push((panel, target));
+        panel
+    }
+
+    /// Of `count` lines in `panel` from `y` on, of which so many fit, the first to be in sight for the one at `on` to be so
+    /// too: in the middle, as long as there are more on both sides. Shows how far down that is.
+    fn first_seen(&mut self, panel: RectF, y: f32, on: usize, fits: usize, count: usize) -> usize {
+        let from = on.saturating_sub(fits / 2).min(count - fits);
+        if fits < count {
+            let high = fits as f32 * OFFER;
+            let thumb = (high * fits as f32 / count as f32).max(24.0);
+            let down = (high - thumb) * from as f32 / (count - fits) as f32;
+            let colour = self.theme.palette.raised.with_alpha(60);
+            self.fill(RectF::new(panel.right() - 4.0, y + down, 2.0, thumb), 1.0, colour);
+        }
+        from
+    }
+
+    /// The programs to open a file with, where that was asked for.
+    fn programs(&mut self, state: &State, list: RectF) {
+        let Some(programs) = state.programs() else { return };
+        let p = self.theme.palette;
+        let lines = programs.lines();
+        let room = self.frame.height - CAPTION_HEIGHT - PAD - 2.0 * PANEL_EDGE - ACTIONS_ABOUT;
+        let fits = ((room / OFFER) as usize).max(1).min(lines.len());
+        let high = ACTIONS_ABOUT + fits.max(1) as f32 * OFFER + 2.0 * PANEL_EDGE;
+        let wide = ACTIONS.1.min(self.frame.width - 2.0 * PAD);
+        let panel = self.menu_panel(state, programs.at, list, (wide, high), Target::Programs);
+        let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, OFFER);
+        let about = RectF { x: rect.x + INSET, w: rect.w - 2.0 * INSET, h: ACTIONS_ABOUT, ..rect };
+        // The name last, since it may be cut off.
+        self.text(about, format!("Open with   ·   {}", programs.name()), TextSize::Caption, p.text_muted);
+        rect.y += ACTIONS_ABOUT;
+        if lines.is_empty() {
+            let words = RectF { x: about.x, w: about.w, ..rect };
+            self.text(words, "Looking for programs…", TextSize::Body, p.text_muted);
+            return;
+        }
+        let from = self.first_seen(panel, rect.y, programs.line, fits, lines.len());
+        for (i, words) in lines.iter().enumerate().skip(from).take(fits) {
+            let sign = RectF::new(rect.x + INSET, rect.y, ICON, rect.h);
+            self.line(rect, rect.x + NAME_FROM, words, "", programs.line == i, Target::Program(i));
+            let glyph = if *words == Programs::OTHER { glyph::MORE } else { glyph::APP };
+            self.icon(sign, glyph, 14.0, p.text_muted);
             rect.y += OFFER;
         }
     }
@@ -1581,6 +1630,9 @@ fn action_glyph(action: Action) -> char {
         Action::Delete | Action::DeleteForGood => glyph::DELETE,
         Action::Keep => glyph::BOOKMARK,
         Action::Count | Action::Path => glyph::SEARCH,
+        Action::OpenWith => glyph::ALL_APPS,
+        Action::Properties => glyph::INFO,
+        Action::More => glyph::SETTINGS,
         Action::Terminal => glyph::TERMINAL,
         Action::Paste => glyph::PASTE,
         Action::NewFolder => glyph::FOLDER,
@@ -1721,6 +1773,12 @@ pub fn samples() -> Vec<(&'static str, State)> {
     found.key(0x28, Modifiers::default());
     let mut short = list.clone();
     short.right_click(Some(&Target::Row(1)), (300.0, 130.0));
+    let mut programs = list.clone();
+    programs.right_click(Some(&Target::Row(3)), (300.0, 210.0));
+    programs.press(&Target::Act(Action::OpenWith), 1, Modifiers::default());
+    let program = |name: &str| files_services::shell::Program { name: name.into(), id: name.into() };
+    let path = programs.here().join(programs.entries[3].file_name());
+    programs.programs_found(&path, ["Photos", "Paint", "GIMP"].map(program).into());
     let mut around = list.clone();
     around.right_click(Some(&Target::Space), (1000.0, 640.0));
     let mut taken = list.clone();
@@ -1807,6 +1865,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("actions-found", found),
         ("actions-short", short),
         ("actions-folder", around),
+        ("programs", programs),
         ("taken", taken),
         ("copying", copying),
         ("held", held),

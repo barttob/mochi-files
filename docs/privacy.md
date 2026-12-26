@@ -32,7 +32,7 @@ Deleted files are in Windows' Recycle Bin. Mochi Files keeps no list of them onc
 | `%LOCALAPPDATA%\MochiFiles\favourites.txt` | the folders you put in the sidebar and what you call them there, as plain text. Removing the last one deletes the file. `favourites.unreadable` as above |
 | `%LOCALAPPDATA%\MochiFiles\window.txt` | where the window was on each of the last 20 sets of screens: their places, sizes and scales, and the window's. `window.unreadable` as above |
 
-It keeps no other list of the folders and files you open.
+It keeps no other list of the folders and files you open. Windows, and the programs you open files with, may keep their own.
 
 "Do it as administrator" starts Mochi Files once more with those rights, after Windows has asked you, for that one job. The two talk through
 pipes with a name made up each time, which only programs of your own account and administrators on this PC could use, and only that one does.

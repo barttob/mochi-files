@@ -35,5 +35,5 @@ or Ctrl+Up among the columns. Tests and scripts had sent only the second key. A 
 
 ## Instead of
 
-- **Windows' own menu at once.** It takes a moment to come, it is long, and other programs' code runs for it. It will be behind "More", in the helper.
+- **Windows' own menu at once.** It takes a moment to come, it is long, and other programs' code runs for it. It is behind "More" ([0023](0023-windows-own-menu.md)).
 - **A list of all actions apart from the keys**, each with code of its own: two places to forget one in.

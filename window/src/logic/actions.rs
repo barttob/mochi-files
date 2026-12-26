@@ -2,14 +2,15 @@
 //! What an action does is what its key does, so the two cannot differ.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use files_core::entry::{Column, Entry};
 use files_core::history::Step;
 use files_core::views::Kind;
+use files_services::shell::Wish;
 use mochi_ui::edit::{Editor, Modifiers};
 
-use super::{Area, Ask, State, Target, vk};
+use super::{Area, Ask, Programs, State, Target, vk};
 
 /// How far Page Up and Page Down go in the list.
 const PAGE: usize = 8;
@@ -25,6 +26,7 @@ const ALT: Modifiers = Modifiers { alt: true, ..NONE };
 pub enum Action {
     Open,
     OpenTab,
+    OpenWith,
     Cut,
     Copy,
     CopyPath,
@@ -34,6 +36,9 @@ pub enum Action {
     Keep,
     Count,
     Terminal,
+    Properties,
+    /// Windows' own menu.
+    More,
     Paste,
     NewFolder,
     NewFile,
@@ -63,9 +68,10 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 38] = [
+const ALL: [Action; 41] = [
     Action::Open,
     Action::OpenTab,
+    Action::OpenWith,
     Action::Cut,
     Action::Copy,
     Action::CopyPath,
@@ -75,6 +81,8 @@ const ALL: [Action; 38] = [
     Action::Keep,
     Action::Count,
     Action::Terminal,
+    Action::Properties,
+    Action::More,
     Action::Paste,
     Action::NewFolder,
     Action::NewFile,
@@ -105,20 +113,31 @@ const ALL: [Action; 38] = [
 ];
 
 /// The short menu, when something is chosen and when nothing is.
-const FOR_CHOSEN: [Action; 10] = [
+const FOR_CHOSEN: [Action; 12] = [
     Action::Open,
     Action::OpenTab,
+    Action::OpenWith,
     Action::Cut,
     Action::Copy,
     Action::CopyPath,
     Action::Rename,
     Action::Delete,
-    Action::Keep,
     Action::Terminal,
+    Action::Properties,
+    Action::More,
     Action::All,
 ];
-const FOR_FOLDER: [Action; 7] =
-    [Action::Paste, Action::NewFolder, Action::NewFile, Action::Undo, Action::CopyPath, Action::Terminal, Action::All];
+const FOR_FOLDER: [Action; 9] = [
+    Action::Paste,
+    Action::NewFolder,
+    Action::NewFile,
+    Action::Undo,
+    Action::CopyPath,
+    Action::Terminal,
+    Action::Properties,
+    Action::More,
+    Action::All,
+];
 
 impl Action {
     /// The key that does it, if there is one.
@@ -134,6 +153,7 @@ impl Action {
             Self::DeleteForGood => (vk::DELETE, SHIFT),
             Self::Keep => (vk::D, BOTH),
             Self::Count => (vk::I, CTRL),
+            Self::Properties => (vk::ENTER, ALT),
             Self::Paste => (vk::V, CTRL),
             Self::NewFolder => (vk::N, BOTH),
             Self::NewFile => (vk::F, BOTH),
@@ -158,7 +178,7 @@ impl Action {
             Self::NewWindow => (vk::N, CTRL),
             Self::Jobs => (vk::J, CTRL),
             Self::All => (vk::K, CTRL),
-            Self::Terminal | Self::Sort(_) => return None,
+            Self::OpenWith | Self::Terminal | Self::More | Self::Sort(_) => return None,
         })
     }
 
@@ -184,6 +204,9 @@ impl Action {
     fn also(self) -> &'static str {
         match self {
             Self::OpenTab => "beside",
+            Self::OpenWith => "program application choose default",
+            Self::Properties => "details information attributes permissions security",
+            Self::More => "context shell explorer extensions send zip compress",
             Self::Cut => "move",
             Self::Copy => "duplicate",
             Self::CopyPath => "clipboard full name",
@@ -252,6 +275,7 @@ pub enum Menu {
         line: usize,
     },
     Actions(Actions),
+    Programs(Programs),
 }
 
 /// How well `words` and `also` fit what was typed: the better, the lower. None when they do not.
@@ -281,6 +305,7 @@ impl State {
         match action {
             Action::Open | Action::Rename => self.only().is_some(),
             Action::OpenTab => self.only().is_some_and(|entry| entry.folder),
+            Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
             Action::Keep => !any || folder(),
             Action::Count => self.chosen.uncounted > 0,
@@ -303,6 +328,10 @@ impl State {
         match action {
             Action::Open => "Open",
             Action::OpenTab => "Open in a new tab",
+            Action::OpenWith => "Open with…",
+            Action::Properties if self.chosen.count == 0 => "Properties of this folder",
+            Action::Properties => "Properties",
+            Action::More => "More from Windows…",
             Action::Cut => "Cut",
             Action::Copy => "Copy",
             Action::CopyPath if several => "Copy the paths",
@@ -440,6 +469,7 @@ impl State {
 
     /// Does it, if it still can be done, and closes the list.
     pub(super) fn act(&mut self, action: Action) -> Option<Ask> {
+        let at = self.actions().map(|actions| actions.at);
         self.menu = None;
         if !self.can(action) {
             return None;
@@ -448,11 +478,61 @@ impl State {
         match (action.key(), action) {
             (Some((key, held)), _) => self.key(key, held),
             (None, Action::Sort(column)) => self.press(&Target::Column(column), 1, NONE),
+            (None, Action::OpenWith) => {
+                let path = self.here().join(self.only()?.file_name());
+                self.ask_for_programs(path, at.unwrap_or(At::Cursor))
+            }
+            (None, Action::More) => {
+                let at = if let Some(At::Pointer(x, y)) = at { Some((x, y)) } else { None };
+                Some(Ask::Shell { wish: Wish::Menu, paths: self.chosen_paths(), at })
+            }
             (None, _) => {
                 let folder = self.only().filter(|entry| entry.folder);
                 Some(Ask::Terminal(folder.map_or(self.here().into(), |entry| self.here().join(entry.file_name()))))
             }
         }
+    }
+
+    pub(super) fn chosen_paths(&self) -> Vec<PathBuf> {
+        let chosen = self.entries.iter().filter(|entry| entry.chosen);
+        chosen.map(|entry| self.here().join(entry.file_name())).collect()
+    }
+
+    /// Asks for the properties of what is chosen, or of the folder.
+    pub(super) fn properties(&self) -> Option<Ask> {
+        let mut paths = self.chosen_paths();
+        if paths.is_empty() {
+            paths.push(self.here().into());
+        }
+        Some(Ask::Shell { wish: Wish::Properties, paths, at: None })
+    }
+
+    /// In Windows' own menu for `paths` in `folder` the line `verb` was chosen, which is done here: so it can be undone,
+    /// and asks where it has to.
+    pub fn chosen_there(&mut self, verb: &str, folder: &Path, paths: &[PathBuf]) -> Option<Ask> {
+        if self.tabs.taken.is_some() || self.question.is_some() {
+            return None;
+        }
+        self.end_naming();
+        (self.typing, self.picking, self.menu, self.tabs.looking) = (None, None, None, None);
+        if self.here() != folder || self.chosen_paths() != paths {
+            // The menu was open for a while, and jobs that end choose what they brought.
+            self.notice = Some("Something else is chosen by now, so nothing was done".into());
+            return None;
+        }
+        self.act(match verb {
+            "open" => Action::Open,
+            "cut" => Action::Cut,
+            "copy" => Action::Copy,
+            "copyaspath" => Action::CopyPath,
+            "delete" => Action::Delete,
+            "rename" => Action::Rename,
+            "undo" => Action::Undo,
+            "redo" => Action::Redo,
+            // On a folder it means into that one.
+            "paste" => return Some(Ask::Paste(paths.first().cloned().unwrap_or_else(|| folder.into()))),
+            _ => return None,
+        })
     }
 
     /// The paths of what is chosen, or that of the folder, each on a line.
@@ -708,6 +788,42 @@ mod tests {
         s.key(vk::K, CTRL);
         write(&mut s, "powershell");
         assert_eq!(s.key(vk::ENTER, NONE), Some(Ask::Terminal(r"C:\work".into())));
+    }
+
+    #[test]
+    fn windows_menu_is_for_what_is_chosen_and_comes_where_the_short_one_was() {
+        let mut s = state();
+        s.right_click(Some(&Target::Row(2)), (300.0, 100.0));
+        let menu = |paths, at| Some(Ask::Shell { wish: Wish::Menu, paths, at });
+        assert_eq!(s.press(&Target::Act(Action::More), 1, NONE), menu(vec![at("c.txt")], Some((300.0, 100.0))));
+        s.right_click(Some(&Target::Space), (300.0, 300.0));
+        assert_eq!(s.press(&Target::Act(Action::More), 1, NONE), menu(vec![], Some((300.0, 300.0))));
+        let folder = Ask::Shell { wish: Wish::Properties, paths: vec![r"C:\work".into()], at: None };
+        assert_eq!(s.key(vk::ENTER, ALT), Some(folder), "of the folder when nothing is chosen");
+        s.press(&Target::Row(0), 1, NONE);
+        s.key(vk::K, CTRL);
+        assert!(!s.listed_actions().contains(&Action::OpenWith), "a folder");
+    }
+
+    #[test]
+    fn what_is_chosen_in_windows_menu_is_done_here_to_the_same_files() {
+        let mut s = state();
+        let work = Path::new(r"C:\work");
+        s.press(&Target::Row(2), 1, NONE);
+        let paths = [at("c.txt")];
+        assert_eq!(s.chosen_there("delete", work, &paths), None);
+        assert_eq!(s.jobs(), [Job::Delete { paths: paths.to_vec(), for_good: false }], "into the bin, and undone here");
+        s.chosen_there("rename", work, &paths);
+        assert!(s.renaming().is_some());
+        s.key(vk::ESCAPE, NONE);
+        s.press(&Target::Row(3), 1, NONE);
+        s.chosen_there("delete", work, &paths);
+        assert!(s.jobs().is_empty() && s.notice.is_some(), "another one is chosen by now");
+        s.press(&Target::Row(0), 1, NONE);
+        assert_eq!(s.chosen_there("paste", work, &[at("a")]), Some(Ask::Paste(at("a"))), "into the folder it was for");
+        s.press(&Target::Space, 1, NONE);
+        assert_eq!(s.chosen_there("paste", work, &[]), Some(Ask::Paste(work.into())));
+        assert_eq!(s.chosen_there("paste", Path::new(r"C:\"), &[]), None);
     }
 
     #[test]

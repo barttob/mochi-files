@@ -18,6 +18,7 @@ pub mod keep;
 mod pipe;
 mod places;
 mod read;
+pub mod shell;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -123,6 +124,17 @@ pub enum News {
     Pasted {
         into: PathBuf,
         files: Option<Files>,
+    },
+    /// This line of Windows' menu for these files in `folder` was chosen, by its name for programs. It is left to the window.
+    Menu {
+        verb: String,
+        folder: PathBuf,
+        paths: Vec<PathBuf>,
+    },
+    /// The programs that Windows has for this file, or none when they cannot be found.
+    Programs {
+        path: PathBuf,
+        all: Vec<shell::Program>,
     },
     /// A folder is to be renamed, for which nothing below it may be watched: call `Desk::let_go` and answer what it gave.
     LetGo {
@@ -540,6 +552,41 @@ impl Desk {
             if let Err(error) = open::terminal(&folder) {
                 tell(News::Failed(format!("Cannot open a terminal in {}: {error}", folder.display())));
             }
+        });
+    }
+
+    /// Shows something of Windows' own for files: `News::Menu` when the window is left to do what was chosen in it.
+    pub fn show(&self, question: shell::Question) {
+        self.work("files-shell", move |tell| match shell::run(&question) {
+            Ok(shell::Answer::Line(verb)) => {
+                tell(News::Menu { verb, folder: question.folder, paths: question.paths });
+            }
+            Ok(_) => {}
+            Err(problem) => tell(News::Failed(problem)),
+        });
+    }
+
+    /// Asks which programs there are for `path`: `News::Programs`.
+    pub fn programs(&self, path: PathBuf) {
+        self.work("files-shell", move |tell| {
+            let question = shell::Question {
+                wish: shell::Wish::Programs,
+                folder: PathBuf::new(),
+                paths: vec![path.clone()],
+                at: (0, 0),
+                more: false,
+                window: 0,
+                program: PathBuf::new(),
+            };
+            let all = match shell::run(&question) {
+                Ok(shell::Answer::Programs(all)) => all,
+                Ok(_) => Vec::new(),
+                Err(problem) => {
+                    tell(News::Failed(problem));
+                    Vec::new()
+                }
+            };
+            tell(News::Programs { path, all });
         });
     }
 

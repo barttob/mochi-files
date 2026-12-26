@@ -40,6 +40,9 @@ enum Subject {
     Actions,
     FindAction,
     Act(Action),
+    /// The programs for a file, and one in that list.
+    Programs,
+    Program(usize),
     /// Whether to delete for good, and an answer.
     Question,
     Answer(usize),
@@ -464,6 +467,25 @@ impl Aloud {
             }
         }
 
+        if let Some(programs) = state.programs() {
+            let list = draft.add(window, Role::List, Subject::Programs, format!("Open {} with", programs.name()));
+            draft.nodes[list].rect = draft.hit(&Target::Programs);
+            draft.nodes[list].focusable = true;
+            let all = programs.lines();
+            draft.nodes[list].help = if all.is_empty() { "Looking for programs…".into() } else { String::new() };
+            line = Some(list);
+            for (i, words) in all.iter().enumerate() {
+                let node = draft.add(list, Role::Item, Subject::Program(i), *words);
+                draft.nodes[node].rect = draft.hit(&Target::Program(i));
+                draft.nodes[node].acts = true;
+                draft.nodes[node].focusable = true;
+                draft.nodes[node].place = Some((i + 1, all.len()));
+                if programs.line == i {
+                    line = Some(node);
+                }
+            }
+        }
+
         if let Some(question) = &state.question {
             let words = format!("{} {}. {}", Question::TITLE, question.what, question.more);
             let list = draft.add(window, Role::List, Subject::Question, words);
@@ -590,6 +612,14 @@ impl Aloud {
                 }
                 Target::Act(*action)
             }
+            Subject::Program(line) => {
+                state.programs()?;
+                if act == Act::Focus {
+                    state.put_on_program(*line);
+                    return None;
+                }
+                Target::Program(*line)
+            }
             Subject::PlaceName | Subject::NewName | Subject::FindAction => match act {
                 Act::Type(text) => return state.type_over(&text),
                 _ => return None,
@@ -673,6 +703,7 @@ impl Aloud {
             | Subject::Jobs
             | Subject::Menu
             | Subject::Actions
+            | Subject::Programs
             | Subject::Question
             | Subject::Taken
             | Subject::Footer => {
@@ -964,6 +995,20 @@ mod tests {
         assert_eq!(focused(&scene), "Rename");
         aloud.act(&mut state, scene.focus.unwrap(), Act::Do);
         assert!(state.menu.is_none() && state.renaming().is_some());
+    }
+
+    #[test]
+    fn programs_are_read_and_one_is_chosen() {
+        let mut state = sample("programs");
+        let mut aloud = Aloud::default();
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "Photos");
+        let gimp = node(&scene, "GIMP").id;
+        aloud.act(&mut state, gimp, Act::Focus);
+        let (scene, _) = tell(&mut aloud, &mut state, true);
+        assert_eq!(focused(&scene), "GIMP");
+        let Some(Ask::OpenWith(_, program)) = aloud.act(&mut state, gimp, Act::Do) else { panic!() };
+        assert_eq!(program, Some("GIMP".into()));
     }
 
     #[test]

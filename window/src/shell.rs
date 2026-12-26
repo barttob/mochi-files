@@ -15,6 +15,7 @@ use files_core::stands::Stands;
 use files_core::views::Views;
 use files_services::hand::Post;
 use files_services::keep::Keep;
+use files_services::shell::{Question, Wish};
 use files_services::{Desk, News};
 use files_windows::reader::{Act, Reader};
 use files_windows::strip::Strip;
@@ -50,6 +51,7 @@ const AHEAD_MS: u32 = 60;
 /// How long a job may take before the window says that it is going on. Most are done sooner, and nothing is to blink.
 const DOING_TIMER: usize = 4;
 const DOING_MS: u32 = 300;
+const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 
 pub struct Options {
@@ -288,6 +290,22 @@ impl Files {
             Some(Ask::Paste(into)) => self.desk.paste(into),
             Some(Ask::Text(text)) => self.desk.clip_text(text),
             Some(Ask::Terminal(folder)) => self.desk.open_terminal(folder),
+            Some(Ask::Shell { wish, paths, at }) => {
+                let (x, y) =
+                    at.unwrap_or_else(|| view::beside_cursor(&self.look.hits, &self.state, self.look.parts.pane.list));
+                let (scale, window) = (self.scale(), self.window.id().raw());
+                let at = place::on_screen(window, ((x * scale) as i32, (y * scale) as i32));
+                let folder = self.state.here().to_path_buf();
+                let (more, program) = (window::key_down(VK_SHIFT), PathBuf::new());
+                self.desk.show(Question { wish, folder, paths, at, more, window, program });
+            }
+            Some(Ask::Programs(path)) => self.desk.programs(path),
+            Some(Ask::OpenWith(path, program)) => {
+                let (folder, window) = (self.state.here().to_path_buf(), self.window.id().raw());
+                let (wish, program) = (Wish::OpenWith, program.unwrap_or_default());
+                let at = place::on_screen(window, (0, 0));
+                self.desk.show(Question { wish, folder, paths: vec![path], at, more: false, window, program });
+            }
             Some(Ask::Reply(job, reply)) => self.desk.reply(job, reply),
             Some(Ask::Pause(job, paused)) => self.desk.pause(job, paused),
             Some(Ask::Stop(job)) => self.desk.stop(job),
@@ -419,6 +437,11 @@ impl Files {
                 News::Clash(job, clash) => self.state.clash(job, clash),
                 News::Clipped(files) => self.state.clipped(files),
                 News::Pasted { into, files } => self.state.pasted(into, files),
+                News::Programs { path, all } => self.state.programs_found(&path, all),
+                News::Menu { verb, folder, paths } => {
+                    let ask = self.state.chosen_there(&verb, &folder, &paths);
+                    self.ask(ask);
+                }
                 News::Settings(Ok(config)) => {
                     let ask = self.state.set_config(config);
                     self.ask(ask);

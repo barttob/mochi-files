@@ -28,3 +28,4 @@ and hold here too unless one here says otherwise.
 | [0020](0020-several-jobs.md) | Jobs go on beside each other, unless they are about the same files | Accepted |
 | [0021](0021-as-administrator.md) | An administrator's rights are for one job, in a process of its own | Accepted |
 | [0022](0022-actions.md) | Everything that can be done is one list, and an action is its key | Accepted |
+| [0023](0023-windows-own-menu.md) | Windows' own menu is shown by a helper, and what it does to files is done here | Accepted |
