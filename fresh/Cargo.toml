@@ -1,0 +1,15 @@
+[package]
+name = "files-fresh"
+description = "Mochi Files' installer and uninstaller, signed updates, and crash reports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+files-core.workspace = true
+mochi-windows.workspace = true
+
+[lints]
+workspace = true

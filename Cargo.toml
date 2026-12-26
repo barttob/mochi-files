@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # The shared crates in mochi/ are path dependencies inside this folder, which makes them members too.
-members = ["app", "core", "look", "services", "window", "windows"]
+members = ["app", "core", "fresh", "look", "services", "window", "windows"]
 default-members = ["app"]
 
 [workspace.package]
@@ -19,6 +19,7 @@ mochi-ui = { path = "mochi/core/mochi-ui" }
 mochi-windows = { path = "mochi/core/mochi-windows" }
 mochi-look = { path = "look" }
 files-core = { path = "core" }
+files-fresh = { path = "fresh" }
 files-services = { path = "services" }
 files-window = { path = "window" }
 files-windows = { path = "windows" }

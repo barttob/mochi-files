@@ -9,18 +9,33 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use args::Role;
+use files_fresh::{crash, install, release};
 use files_services::hand::{self, Start};
 use files_services::keep;
+use files_window::setup;
 
 fn main() -> ExitCode {
     mochi_windows::system::attach_parent_console();
-    let role = match args::parse(std::env::args_os().skip(1)) {
+    let is_setup = std::env::current_exe().is_ok_and(|exe| args::is_setup(&exe));
+    let role = match args::parse(std::env::args_os().skip(1), is_setup) {
         Ok(role) => role,
         Err(error) => {
             eprintln!("mochi-files: {error}\n\n{}", args::USAGE);
             return ExitCode::from(2);
         }
     };
+    // Not for what is run by hand, which says itself what went wrong.
+    let reports = match &role {
+        Role::Window { .. } => Some(crash::WINDOW),
+        Role::Icons => Some(files_services::icons::ROLE),
+        Role::Bin => Some(files_services::bin::ROLE),
+        Role::Shell => Some(files_services::shell::ROLE),
+        Role::Admin(_) => Some(files_services::ADMIN),
+        _ => None,
+    };
+    if let Some(name) = reports {
+        crash::install(name);
+    }
     let done = match role {
         Role::Window { folder, config, exit_after_ms, new_window, alone } => {
             let folder = folder.map(|folder| std::path::absolute(&folder).unwrap_or(folder));
@@ -82,6 +97,12 @@ fn main() -> ExitCode {
         Role::Bin => files_services::bin::help().map_err(|error| error.to_string()),
         Role::Shell => files_services::shell::help().map_err(|error| error.to_string()),
         Role::Admin(name) => files_services::help_admin(&name).map_err(|error| error.to_string()),
+        Role::Setup(kind) => setup::run(kind).map_err(|error| error.to_string()).and_then(|removed| {
+            // The last thing done: it goes once this process has ended.
+            if removed { install::remove_program() } else { Ok(()) }
+        }),
+        Role::Keygen => release::keygen().map(|key| println!("{key}")),
+        Role::Sign(manifest) => release::sign(&manifest).map(|signature| println!("{}", signature.display())),
         Role::Help => {
             println!("{}", args::USAGE);
             Ok(())
@@ -103,13 +124,7 @@ fn kept(name: &str) -> Option<PathBuf> {
 
 /// files.toml in %APPDATA%\MochiFiles, written with every option switched off when there is none.
 fn settings() -> Option<PathBuf> {
-    use std::io::Write;
-    let folder = PathBuf::from(std::env::var_os("APPDATA")?).join("MochiFiles");
-    std::fs::create_dir_all(&folder).ok()?;
-    let path = folder.join("files.toml");
-    // Never over one that is there.
-    if let Ok(mut file) = std::fs::File::create_new(&path) {
-        let _ = file.write_all(files_core::config::TEMPLATE.as_bytes());
-    }
+    let path = PathBuf::from(std::env::var_os("APPDATA")?).join("MochiFiles").join("files.toml");
+    let _ = install::create_settings(&path);
     Some(path)
 }

@@ -35,6 +35,7 @@ use files_core::config::Config;
 use files_core::entry::{Entry, Order};
 use files_core::favourites::Favourites;
 use files_core::names;
+use files_fresh::{crash, install, update};
 use files_windows::watch::Stop;
 use files_windows::{clip, open};
 use mochi_core::events::Picture;
@@ -46,6 +47,7 @@ pub use change::{Answer, Brought, Clash, Job, Replace, Reply, Told};
 use change::{Board, Changer, Talk};
 pub use copy::Step;
 pub use count::Count;
+pub use files_fresh::update::Manifest;
 pub use files_windows::clip::Files;
 pub use find::Found;
 use flow::Flow;
@@ -142,6 +144,18 @@ pub enum News {
         below: PathBuf,
         answer: Sender<bool>,
     },
+    /// Said once after the start: the report of a window that ended by itself since the last time, and whether this copy can
+    /// be updated.
+    Begun {
+        crash: Option<PathBuf>,
+        updates: bool,
+    },
+    /// A newer version, or None when there is none.
+    Newer(Option<Box<Manifest>>),
+    /// Its setup program is there, and is what was signed.
+    Fetched(Box<Manifest>, PathBuf),
+    /// It runs, and waits for this window to close.
+    Launched,
     /// Whether Mochi Shell runs.
     Shell(bool),
     /// Something the user started went well, which shows nowhere.
@@ -443,6 +457,49 @@ impl Desk {
     /// How long ago this job was asked for.
     pub fn took(&self, job: u64) -> Duration {
         self.changes.going.get(&job).map_or(Duration::ZERO, |going| going.begun.elapsed())
+    }
+
+    /// For after the first frame: `News::Begun`.
+    pub fn begun(&self) {
+        self.work("files-fresh", |tell| {
+            let installed = install::is_installed_copy();
+            tell(News::Begun { crash: crash::news(), updates: installed && update::public_key().is_some() });
+            if installed {
+                update::tidy();
+            }
+        });
+    }
+
+    /// Asks GitHub for a newer version: `News::Newer`. Unless it was `asked` for, no more than once a day, and nothing is
+    /// said when there is none.
+    pub fn look_for_update(&self, asked: bool) {
+        self.work("files-fresh", move |tell| {
+            if !asked && !update::due() {
+                return;
+            }
+            update::record_check();
+            match update::check() {
+                Ok(found) if asked || found.is_some() => tell(News::Newer(found.map(Box::new))),
+                Err(problem) if asked => tell(News::Failed(problem)),
+                _ => {}
+            }
+        });
+    }
+
+    /// Downloads this version: `News::Fetched`.
+    pub fn fetch(&self, new: Box<Manifest>) {
+        self.work("files-fresh", move |tell| match update::download(&new) {
+            Ok(setup) => tell(News::Fetched(new, setup)),
+            Err(problem) => tell(News::Failed(problem)),
+        });
+    }
+
+    /// Starts its setup program: `News::Launched`.
+    pub fn launch(&self, setup: PathBuf) {
+        self.work("files-fresh", move |tell| {
+            open::let_front();
+            tell(update::launch(&setup).map_or_else(News::Failed, |()| News::Launched));
+        });
     }
 
     /// Looks whether Mochi Shell runs: `News::Shell`.

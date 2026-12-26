@@ -67,6 +67,7 @@ look/ ──Theme──▶ window/shell.rs          mochi.toml, wallpaper, Windo
 | `services/` | `files-services`: `Desk` (work off the interface thread), reading and following a folder, places, the icon helper, counting, the files of tabs, views, favourites and the window's place, the pipe that makes it one window |
 | `windows/` | `files-windows`: this program's own Windows calls: known folders, opening files, the folder watch, icons, dates, screen readers, clicks in the title strip |
 | `window/` | `files-window`: `logic.rs` (state; tabs, panes, columns of folders, headings, places and actions in `logic/`), `view.rs` (drawing and hits), `shell.rs` (the window), `stand.rs` (where it is), `frames.rs` (motion), `aloud.rs` (the window in words) |
+| `fresh/` | `files-fresh`: the installer and uninstaller, signed updates, making releases, crash reports |
 | `look/` | `mochi-look`: Mochi's theme, live |
 | `mochi/`, `reference/` | From Mochi Shell. **Never edit**; see `docs/mochi.md` |
 | `assets/` | `make.py` makes the icon. Never edit its output |
@@ -92,8 +93,10 @@ cargo run -- D:\some\folder --config test.toml       # without touching the real
 cargo run -- render --scale 150 [--light]            # the looks as PNGs in target\render: look at them after a visual change
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test -p files-core -p files-services -p files-window -p files-windows -p mochi-files -p mochi-look
+cargo test -p files-core -p files-fresh -p files-services -p files-window -p files-windows -p mochi-files -p mochi-look
 scripts/measure.ps1 [-Record]                        # memory, processor, size and start against the budgets
+scripts/screenshots.ps1                              # the pictures in README.md
+scripts/release.ps1 -Notes "..."                     # a signed release in dist\
 scripts/sync-mochi.ps1 -From <checkout of Mochi>     # the shared code
 ```
 

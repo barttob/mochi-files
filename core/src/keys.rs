@@ -7,7 +7,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 /// Names as in files.toml, each with its usual shortcut, or "" where there is none.
-pub const COMMANDS: [(&str, &str); 44] = [
+pub const COMMANDS: [(&str, &str); 45] = [
     ("open", "Enter"),
     ("open_tab", "Ctrl+Enter"),
     ("open_with", ""),
@@ -52,6 +52,7 @@ pub const COMMANDS: [(&str, &str); 44] = [
     ("new_window", "Ctrl+N"),
     ("jobs", "Ctrl+J"),
     ("actions", "Ctrl+K"),
+    ("update", ""),
 ];
 
 /// What these do is not in the list, and stays.

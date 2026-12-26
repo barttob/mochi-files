@@ -136,10 +136,13 @@ reports and the privacy page are there.
 - [x] Shortcuts that can be changed, `[keys]` as in mochi.toml
 
 ### Before others get it
-- [ ] Installer and uninstaller for one user, signed updates after a click, local crash reports (from `reference/tools/fresh/`,
+- [x] Installer and uninstaller for one user, signed updates after a click, local crash reports (from `reference/tools/fresh/`,
       with this program's own names and **its own signing key**)
-- [ ] `docs/privacy.md` is true
-- [ ] README with real screenshots, made by a script as the shell's are
+    - [ ] The key made by whoever makes releases (`scripts/release.ps1`), and the repository on GitHub
+    - [ ] One update seen from end to end, from GitHub
+    - [ ] The setup program tried on a PC that has never seen it, where Windows warns of programs without a certificate
+- [x] `docs/privacy.md` is true
+- [x] README with real screenshots, made by a script as the shell's are
 
 ## Phase 5: seeing inside
 

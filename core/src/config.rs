@@ -15,7 +15,15 @@ pub struct Config {
     pub view: View,
     pub tabs: Tabs,
     pub shell: Shell,
+    pub updates: Updates,
     pub keys: Keys,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Updates {
+    /// GitHub is asked once a day for a newer version. Without it only when the user asks.
+    pub daily: bool,
 }
 
 /// Together with Mochi Shell, while it runs.
@@ -100,6 +108,9 @@ pub const TEMPLATE: &str = "\
 # peek = true                   # the Blob says that a long job is over, when you are elsewhere
 # jobs = false                  # keep jobs.txt, which says what is going on, for a Bit of your own
 
+# [updates]
+# daily = false                 # ask GitHub once a day whether there is a newer version; it is installed after a click
+
 # [keys]                        # only what you write changes, and \"\" is none; docs/config.md has all names
 # rename = \"F2\"
 # terminal = \"\"               # for one, \"Ctrl+Shift+E\"
@@ -129,12 +140,13 @@ mod tests {
             .replace("# sidebar", "sidebar")
             .replace("# peek", "peek")
             .replace("# jobs", "jobs")
+            .replace("# daily", "daily")
             .replace("# rename", "rename")
             .replace("# terminal", "terminal");
         let (written, default) = (Config::parse(&on).unwrap(), Config::default());
         assert_eq!((written.view.hidden, &written.tabs), (default.view.hidden, &default.tabs));
         assert_eq!(written.view.remember, default.view.remember);
-        assert_eq!(written.shell, default.shell);
+        assert_eq!((&written.shell, &written.updates), (&default.shell, &default.updates));
         assert!(crate::keys::COMMANDS.iter().all(|(name, _)| written.keys.of(name) == default.keys.of(name)));
         assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());
         assert_eq!(Config::parse(TEMPLATE).unwrap(), default);

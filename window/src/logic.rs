@@ -30,7 +30,7 @@ use files_core::history::{History, Step};
 use files_core::typed;
 use files_core::views::{Kind, View, Views};
 use files_services::shell::Wish;
-use files_services::{Count, Found, Job, Place, Reply};
+use files_services::{Count, Found, Job, Manifest, Place, Reply};
 use mochi_core::events::Picture;
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
@@ -326,6 +326,9 @@ pub enum Ask {
     Pause(u64, bool),
     /// End this job.
     Stop(u64),
+    /// Ask whether there is a newer version, and download this one.
+    LookForUpdate,
+    Update(Box<Manifest>),
     /// Put these files into Mochi Shell's Pocket, or pin this one to its Box.
     Pocket(Vec<PathBuf>),
     Pin(PathBuf),
@@ -1310,8 +1313,7 @@ impl State {
             return None;
         }
         if *target == Target::Again {
-            self.try_again();
-            return None;
+            return self.try_again();
         }
         self.notice = None;
         match target {
@@ -1433,8 +1435,7 @@ impl State {
             return ask;
         }
         if key == vk::R && held.ctrl && !held.shift && self.may_try_again() {
-            self.try_again();
-            return None;
+            return self.try_again();
         }
         self.notice = None;
         if self.question_key(key) || self.many_key(key, held) {

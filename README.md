@@ -11,6 +11,14 @@ A companion to [Mochi Shell](https://github.com/barttob/mochi). It works without
 > This is the beginning: Mochi Files shows folders, opens files, makes new ones, copies, moves, renames and deletes them. It never replaces a file without asking.
 > [ROADMAP.md](ROADMAP.md) says what comes next.
 
+![A folder of pictures as a list](docs/screenshots/list.png)
+
+| Two folders side by side | Other names for many files | Everything it can do |
+| --- | --- | --- |
+| ![Two folders](docs/screenshots/two.png) | ![Renaming many](docs/screenshots/many.png) | ![The list of actions](docs/screenshots/actions.png) |
+
+The pictures are drawn by the program itself, with sample files.
+
 ## Try it
 
 You need Windows 11, [Rust](https://rustup.rs) 1.88 or newer and the MSVC build tools.
@@ -18,6 +26,9 @@ You need Windows 11, [Rust](https://rustup.rs) 1.88 or newer and the MSVC build 
 ```powershell
 cargo run --release -- C:\Users
 ```
+
+`cargo run --release -- install` puts it into the Start menu, for you alone. Settings, Apps removes it again.
+There is no release to download yet.
 
 | Key | What it does |
 | --- | --- |

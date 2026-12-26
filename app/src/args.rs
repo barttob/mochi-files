@@ -1,7 +1,9 @@
 //! The command line.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use files_window::setup::Kind;
 
 pub const USAGE: &str = "\
 Usage:
@@ -12,6 +14,8 @@ Usage:
       --exit-after-ms <n>                  close again, for measuring
   mochi-files render                       draw the window's looks as PNG files, with sample data
       --light  --scale <percent>  --out <folder>
+  mochi-files install                      install it for you, or this version in place of another
+  mochi-files uninstall                    remove it
   mochi-files help";
 
 #[derive(Debug, PartialEq)]
@@ -24,6 +28,11 @@ pub enum Role {
         alone: bool,
     },
     Render(Render),
+    /// The window that installs or removes this program.
+    Setup(Kind),
+    /// For whoever makes releases: make the key, and sign this file. Not in `USAGE`.
+    Keygen,
+    Sign(PathBuf),
     /// Started by the window for itself (`files_services::icons`); not in `USAGE`.
     Icons,
     /// The same (`files_services::bin`).
@@ -42,10 +51,30 @@ pub struct Render {
     pub out: PathBuf,
 }
 
-/// Folders may have names that are not valid Unicode; options never do.
-pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Role, String> {
+/// Whether the program is called like the one to download, also after a browser has put a number behind it.
+pub fn is_setup(exe: &Path) -> bool {
+    exe.file_name().is_some_and(|name| name.to_string_lossy().to_lowercase().starts_with("mochifilessetup"))
+}
+
+/// Folders may have names that are not valid Unicode; options never do. The setup program installs when it is told nothing.
+pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> Result<Role, String> {
     let mut arguments = arguments.into_iter().peekable();
-    match arguments.peek().and_then(|first| first.to_str()) {
+    let is_empty = arguments.peek().is_none();
+    let first = arguments.peek().and_then(|first| first.to_str()).map(str::to_string);
+    match first.as_deref() {
+        None if is_setup && is_empty => return Ok(Role::Setup(Kind::Install)),
+        Some(word @ ("install" | "uninstall" | "release")) => {
+            let words: Vec<OsString> = arguments.by_ref().skip(1).collect();
+            let known = match (word, words.iter().map(|word| word.to_str()).collect::<Vec<_>>().as_slice()) {
+                ("install", []) => Role::Setup(Kind::Install),
+                ("install", [Some("--update")]) => Role::Setup(Kind::Update),
+                ("uninstall", []) => Role::Setup(Kind::Uninstall),
+                ("release", [Some("keygen")]) => Role::Keygen,
+                ("release", [Some("sign"), _]) => Role::Sign((&words[1]).into()),
+                _ => return Err(format!("{word} does not know that")),
+            };
+            return Ok(known);
+        }
         Some("help" | "--help" | "-h") => return Ok(Role::Help),
         Some(files_services::icons::ROLE) => return Ok(Role::Icons),
         Some(files_services::bin::ROLE) => return Ok(Role::Bin),
@@ -101,7 +130,22 @@ mod tests {
     use super::*;
 
     fn read(line: &str) -> Result<Role, String> {
-        parse(line.split_whitespace().map(OsString::from))
+        parse(line.split_whitespace().map(OsString::from), false)
+    }
+
+    #[test]
+    fn the_setup_program_is_known_by_its_name() {
+        for name in ["MochiFilesSetup.exe", "MochiFilesSetup (1).exe", "mochifilessetup-0.2.0.exe"] {
+            assert!(is_setup(&Path::new(r"C:\Downloads").join(name)), "{name}");
+        }
+        assert!(!is_setup(Path::new(r"C:\MochiFilesSetup\mochi-files.exe")));
+        assert_eq!(parse([], true), Ok(Role::Setup(Kind::Install)));
+        assert!(matches!(parse([], false), Ok(Role::Window { .. })));
+        assert_eq!(parse(["install".into(), "--update".into()], true), Ok(Role::Setup(Kind::Update)));
+        assert_eq!(read("uninstall"), Ok(Role::Setup(Kind::Uninstall)));
+        assert!(read("uninstall now").is_err() && read("release").is_err());
+        // A folder that is called so is still a folder, by its path.
+        assert!(matches!(read(r".\install"), Ok(Role::Window { folder: Some(_), .. })));
     }
 
     #[test]

@@ -42,6 +42,14 @@ live = true
 icon = "E8B7"
 ```
 
+## [updates]
+
+| Option | Default | Values |
+| --- | --- | --- |
+| `daily` | `false` | `true` asks GitHub once a day whether there is a newer version, and says so at the bottom of the window. It is installed only after a click. `docs/privacy.md` says what GitHub hears |
+
+"Look for a newer version" on Ctrl+K does it at once. Both are only there in the installed program.
+
 ## [keys]
 
 What can be done, and its shortcut. **Only what you write here changes**; the others keep theirs (Mochi Shell's own `[keys]` replaces them all). `""` means none.
@@ -109,3 +117,4 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `new_window` | `Ctrl+N` | new window |
 | `jobs` | `Ctrl+J` | what is going on |
 | `actions` | `Ctrl+K` | the list of everything |
+| `update` | none | look for a newer version |

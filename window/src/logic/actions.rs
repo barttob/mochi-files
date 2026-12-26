@@ -68,12 +68,13 @@ pub enum Action {
     NameTab,
     NewWindow,
     Jobs,
+    Update,
     /// The whole list, from the short menu.
     All,
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 43] = [
+const ALL: [Action; 44] = [
     Action::Open,
     Action::OpenTab,
     Action::OpenWith,
@@ -117,6 +118,7 @@ const ALL: [Action; 43] = [
     Action::NameTab,
     Action::NewWindow,
     Action::Jobs,
+    Action::Update,
 ];
 
 /// The short menu, when something is chosen and when nothing is.
@@ -194,6 +196,7 @@ impl Action {
             Self::NameTab => "name_tab",
             Self::NewWindow => "new_window",
             Self::Jobs => "jobs",
+            Self::Update => "update",
             Self::All => "actions",
         }
     }
@@ -248,6 +251,7 @@ impl Action {
             Self::PinTab => "pinned",
             Self::NameTab => "rename",
             Self::NewWindow => "open",
+            Self::Update => "upgrade release online",
             Self::Jobs => "copying moving progress pause stop",
             _ => "",
         }
@@ -319,6 +323,7 @@ impl State {
             Action::OpenTab => self.only().is_some_and(|entry| entry.folder),
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
+            Action::Update => self.tabs.updates,
             Action::Pocket => self.tabs.shell && any,
             Action::Pin => self.tabs.shell && self.to_pin().is_some(),
             Action::Keep => !any || folder(),
@@ -391,6 +396,7 @@ impl State {
             Action::NameTab => "Name this tab",
             Action::NewWindow => "New window on this folder",
             Action::Jobs => "Show what is going on",
+            Action::Update => "Look for a newer version",
             Action::All => "Everything else",
         }
         .into()
@@ -556,6 +562,7 @@ impl State {
                 let at = if let Some(At::Pointer(x, y)) = at { Some((x, y)) } else { None };
                 Some(Ask::Shell { wish: Wish::Menu, paths: self.chosen_paths(), at })
             }
+            (None, Action::Update) => Some(Ask::LookForUpdate),
             (None, Action::Pocket) => Some(Ask::Pocket(self.chosen_paths())),
             (None, Action::Pin) => self.to_pin().map(Ask::Pin),
             (None, _) => {

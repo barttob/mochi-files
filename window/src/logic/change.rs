@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use files_core::changes::Change;
 use files_core::names;
-use files_services::{Job, Told};
+use files_services::{Job, Manifest, Told};
 use mochi_ui::edit::{Edit, Editor, Modifiers, To};
 
 use super::{Area, Ask, State};
@@ -24,6 +24,15 @@ fn typed(name: &str, chosen: usize) -> Editor {
     out
 }
 
+/// What can be done about a notice, beside it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Again {
+    Job(Job),
+    /// Open this file.
+    See(PathBuf),
+    Update(Box<Manifest>),
+}
+
 impl State {
     /// The jobs asked for since the last time.
     pub fn jobs(&mut self) -> Vec<Job> {
@@ -35,7 +44,35 @@ impl State {
         // Undoing would be about something else after the jobs that still wait.
         let last = self.tabs.going.is_empty();
         let job = job.filter(|job| last || !matches!(job.inner(), Job::Undo | Job::Redo));
-        self.tabs.again = self.notice.clone().zip(job);
+        match job {
+            Some(job) => self.tabs.again = self.notice.clone().zip(Some(Again::Job(job))),
+            // What is offered beside another notice stays.
+            None => _ = self.tabs.again.take_if(|(_, again)| matches!(again, Again::Job(_))),
+        }
+    }
+
+    /// This window ended by itself the last time, and `report` says what is known of it.
+    pub fn crashed(&mut self, report: PathBuf) {
+        let words = "Mochi Files ended by itself the last time. What is known of it is on this PC only";
+        self.notice = Some(words.into());
+        self.tabs.again = Some((words.into(), Again::See(report)));
+    }
+
+    /// There is this newer version, or none.
+    pub fn newer(&mut self, new: Option<Box<Manifest>>) {
+        let Some(new) = new else { return self.did("This is the newest version".into()) };
+        self.did(format!("Version {} is there: {}", new.version, new.notes));
+        self.tabs.again = self.notice.clone().zip(Some(Again::Update(new)));
+    }
+
+    /// Its setup program is there. Whether the window can close for it: not while files are being changed.
+    pub fn may_update(&mut self, new: Box<Manifest>) -> bool {
+        if self.tabs.going.is_empty() {
+            return true;
+        }
+        self.notice = Some("Files are still being changed. Update once that is done".into());
+        self.tabs.again = self.notice.clone().zip(Some(Again::Update(new)));
+        false
     }
 
     /// Something went well that shows nowhere here.
@@ -58,17 +95,27 @@ impl State {
     /// What `try_again` does, in words.
     pub fn again_words(&self) -> &'static str {
         match self.tabs.again {
-            Some((_, Job::AsAdmin(_))) => "Do it as administrator",
+            Some((_, Again::Job(Job::AsAdmin(_)))) => "Do it as administrator",
+            Some((_, Again::See(_))) => "Look at the report",
+            Some((_, Again::Update(_))) => "Update",
             _ => "Try again",
         }
     }
 
-    pub(super) fn try_again(&mut self) {
+    pub(super) fn try_again(&mut self) -> Option<Ask> {
         if !self.may_try_again() {
-            return;
+            return None;
         }
-        let Some((_, job)) = self.tabs.again.take() else { return };
+        let (_, again) = self.tabs.again.take()?;
         self.notice = None;
+        let job = match again {
+            Again::Job(job) => job,
+            Again::See(report) => return Some(Ask::Open(report)),
+            Again::Update(new) => {
+                self.did(format!("Downloading version {}…", new.version));
+                return Some(Ask::Update(new));
+            }
+        };
         // The name typed goes with the job.
         self.renaming = None;
         match job.inner() {
@@ -76,6 +123,7 @@ impl State {
             Job::Delete { for_good: true, .. } => self.ask_about(job, "This cannot be undone."),
             _ => self.ask_for(job),
         }
+        None
     }
 
     /// Begins to type another name for the entry under the cursor, in place, or one for all when several are chosen.
@@ -261,6 +309,35 @@ mod tests {
         let Job::Rename { from, to } = rename(from, to) else { unreachable!() };
         let entry = entry(to.file_name().unwrap().to_str().unwrap());
         Told::Renamed { from, to, entry }
+    }
+
+    #[test]
+    fn a_newer_version_is_installed_only_after_a_click_and_never_while_files_are_changed() {
+        let new = Box::new(Manifest {
+            version: "9.0".into(),
+            url: String::new(),
+            size: 1,
+            sha256: [0; 32],
+            notes: "Faster".into(),
+        });
+        let mut s = state();
+        s.newer(Some(new.clone()));
+        assert_eq!(
+            (s.again_words(), s.is_glad(), s.notice.as_deref()),
+            ("Update", true, Some("Version 9.0 is there: Faster"))
+        );
+        s.offer_again(None);
+        assert!(s.may_try_again(), "a job that ends takes away its own offer only");
+        assert_eq!(s.key(vk::R, CTRL), Some(Ask::Update(new.clone())));
+        s.ask_for(rename("a", "x"));
+        assert!(!s.may_update(new.clone()));
+        assert_eq!(s.key(vk::R, CTRL), Some(Ask::Update(new.clone())));
+        s.jobs();
+        s.numbered(1);
+        s.over(1);
+        assert!(s.may_update(new));
+        s.crashed("report.txt".into());
+        assert_eq!(s.press(&Target::Again, 1, NONE), Some(Ask::Open("report.txt".into())));
     }
 
     #[test]

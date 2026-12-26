@@ -10,6 +10,7 @@ use files_services::{Clash, Group, Job};
 use mochi_core::time::LocalTime;
 use mochi_ui::edit::{Editor, Modifiers};
 
+use super::change::Again;
 use super::drag::{Drag, Lifted};
 use super::{Action, Ask, Going, State, Taken, Target, vk};
 
@@ -40,6 +41,8 @@ impl Default for Day {
 #[derive(Clone, Debug, Default)]
 pub struct Tabs {
     pub day: Day,
+    /// This copy can be updated.
+    pub updates: bool,
     /// Mochi Shell runs, as far as is known.
     pub shell: bool,
     /// What went well, as long as this is the notice shown.
@@ -65,7 +68,7 @@ pub struct Tabs {
     /// Their list is shown, with the keyboard on the one with this number.
     pub(super) looking: Option<Option<u64>>,
     /// What may go well when it is tried again, as long as this notice about it is shown.
-    pub(super) again: Option<(String, Job)>,
+    pub(super) again: Option<(String, Again)>,
     /// A job waits to hear what to do where a name is taken, and others behind it, by their numbers.
     pub taken: Option<Taken>,
     pub(super) clashes: Vec<(u64, Clash)>,

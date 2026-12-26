@@ -34,3 +34,4 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-26 | dragging | `C:\Windows` | 17.1 MB | 0.005 % | 2.00 MB | 173 ms; median of 20: 166 ms, from 160 to 216 ms |
 | 2026-12-26 | renaming many | `C:\Windows` | 17.4 MB | 0.005 % | 2.06 MB | 170 ms; median of 20: 173 ms, from 169 to 254 ms |
 | 2026-12-26 | with Mochi Shell, shortcuts | `C:\Windows` | 17.7 MB | 0.005 % | 2.10 MB | 191 ms; median of 20: 178 ms, from 170 to 214 ms |
+| 2026-12-26 | installer, updates, crash reports | `C:\Windows` | 16.9 MB | 0.008 % | 2.22 MB | 187 ms; median of 25: 176 ms, from 170 to 375 ms; that of "dragging" in turn with it: 175 ms |

@@ -272,6 +272,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     println!("ready startup_ms={}", process::uptime_ms());
     if let Some(files) = slot.borrow().as_ref() {
         files.desk.look_for_shell();
+        files.desk.begun();
     }
     // After the first frame, which does not have to wait for it. Without them files are cut and pasted all the same.
     let _drags = (take_files(&slot, window.id().raw()), give_files(&slot, window.id().raw()));
@@ -358,6 +359,8 @@ impl Files {
                 let at = place::on_screen(window, (0, 0));
                 self.desk.show(Question { wish, folder, paths: vec![path], at, more: false, window, program });
             }
+            Some(Ask::LookForUpdate) => self.desk.look_for_update(true),
+            Some(Ask::Update(new)) => self.desk.fetch(new),
             Some(Ask::Pocket(paths)) => self.desk.pocket(paths),
             Some(Ask::Pin(path)) => self.desk.pin(path),
             Some(Ask::Reply(job, reply)) => self.desk.reply(job, reply),
@@ -541,6 +544,20 @@ impl Files {
                     self.peek(Some(format!("Mochi Files asks: {} is there already", clash.here.name)));
                     self.state.clash(job, clash);
                 }
+                News::Begun { crash, updates } => {
+                    self.state.tabs.updates = updates;
+                    if let Some(report) = crash {
+                        self.state.crashed(report);
+                    }
+                    self.look_daily();
+                }
+                News::Newer(new) => self.state.newer(new),
+                News::Fetched(new, setup) => {
+                    if self.state.may_update(new) {
+                        self.desk.launch(setup);
+                    }
+                }
+                News::Launched => self.closing = self.state.may_close(),
                 News::Shell(runs) => self.state.tabs.shell = runs,
                 News::Did(words) => self.state.did(words),
                 News::Clipped(files) => self.state.clipped(files),
@@ -554,9 +571,17 @@ impl Files {
                     let ask = self.state.set_config(config);
                     self.ask(ask);
                     self.fit();
+                    self.look_daily();
                 }
                 News::Settings(Err(problem)) | News::Failed(problem) => self.state.notice = Some(problem),
             }
+        }
+    }
+
+    /// Has a newer version looked for, when the user wants that daily and it was not done today.
+    fn look_daily(&self) {
+        if self.state.tabs.updates && self.state.config.updates.daily {
+            self.desk.look_for_update(false);
         }
     }
 
@@ -1059,6 +1084,7 @@ impl Files {
                     self.ask(Some(ask));
                     self.looks.refresh();
                     self.desk.look_for_shell();
+                    self.look_daily();
                     if let Some(file) = &self.favourites_file {
                         self.favourites_then = self.state.favourites();
                         self.desk.refresh_favourites(file.clone());

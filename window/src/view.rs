@@ -1,6 +1,8 @@
 //! What the window draws and where its clicks go, in DIPs from its top left. Pure, so that `mochi-files render` and
 //! tests see what the window shows. Rows are apart from the rest, since they are cut off at the edges of the list.
 
+pub mod setup;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1844,6 +1846,7 @@ fn action_glyph(action: Action) -> char {
         Action::CopyPath => glyph::LINK,
         Action::Rename | Action::NameTab => glyph::EDIT,
         Action::Delete | Action::DeleteForGood => glyph::DELETE,
+        Action::Update => glyph::DOWNLOAD,
         Action::Pocket => glyph::POCKET,
         Action::Pin => glyph::PIN,
         Action::Keep => glyph::BOOKMARK,
