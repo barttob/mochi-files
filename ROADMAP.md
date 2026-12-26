@@ -185,8 +185,9 @@ reports and the privacy page are there.
 - [x] A settings window like Tune, which writes `files.toml` ([0035](docs/decisions/0035-settings-window.md))
   - [ ] Tried with Narrator, and at 150 and 200%
   - [ ] The switch for opening folders in it, tried in the installed program (in a virtual machine first)
-- [ ] What the bars and the sidebar show, arranged by dragging
-- [ ] Rules for folders: which view, order and columns, by what is in them
+- [x] What the bar and the sidebar show, arranged by dragging ([0036](docs/decisions/0036-arranging.md))
+  - [ ] Tried with Narrator, and at 150 and 200%
+- [x] Rules for folders: which view, order and columns, by what is in them or where they are ([0037](docs/decisions/0037-rules.md))
 - [ ] Folder sizes as a picture
 
 ## Phase 8: 1.0

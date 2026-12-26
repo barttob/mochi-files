@@ -11,14 +11,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use files_core::favourites::Favourites;
+use files_core::arranged::Arranged;
+use files_core::config::Config;
 use files_core::session::Session;
 use files_core::stands::Stands;
 use files_core::views::Views;
 use files_services::hand::{Post, Wish as Told};
 use files_services::keep::Keep;
 use files_services::shell::{Question, Wish};
-use files_services::{Desk, News};
+use files_services::{Desk, Group, News};
 use files_windows::drag::{Effect, Hear, Over, Source, Starter};
 use files_windows::reader::{Act, Reader};
 use files_windows::strip::Strip;
@@ -79,9 +80,11 @@ pub struct Options {
     /// How folders are shown, and where that is kept, if at all.
     pub views: Views,
     pub views_file: Option<PathBuf>,
-    /// The folders the user keeps in the sidebar, and where that is kept, if at all.
-    pub favourites: Favourites,
-    pub favourites_file: Option<PathBuf>,
+    /// What the user keeps in the sidebar and on the bar, and where that is kept, if at all.
+    pub arranged: Arranged,
+    pub arranged_file: Option<PathBuf>,
+    /// The settings as they are now. `settings` is followed from then on.
+    pub config: Config,
     /// Where the window stood on each set of screens, and where that is kept, if at all.
     pub stands: Stands,
     pub stands_file: Option<PathBuf>,
@@ -124,10 +127,10 @@ struct Files {
     let_go: bool,
     keep: Option<Keep<Session>>,
     keep_views: Option<Keep<Views>>,
-    keep_favourites: Option<Keep<Favourites>>,
-    favourites_file: Option<PathBuf>,
-    /// The favourites when their file was last asked for.
-    favourites_then: Favourites,
+    keep_arranged: Option<Keep<Arranged>>,
+    arranged_file: Option<PathBuf>,
+    /// What it had when it was last asked for.
+    arranged_then: Arranged,
     /// What is going on, for Mochi Shell, once that is wanted.
     keep_jobs: Option<Keep<String>>,
     jobs_file: Option<PathBuf>,
@@ -223,7 +226,8 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     };
     let reader = Reader::start(window.id().raw(), first, wish);
     let mut files = Files {
-        state: State::of_session(options.session, options.views).unwrap_or_else(|| State::new(r"C:\".into())),
+        state: State::of_session(options.session, options.views, options.config)
+            .unwrap_or_else(|| State::new(r"C:\".into())),
         theme,
         look: Look::default(),
         hover: None,
@@ -239,12 +243,12 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         let_go: false,
         keep: options.tabs.map(|file| Keep::start(file, Session::write)),
         keep_views: options.views_file.map(|file| Keep::start(file, Views::write)),
-        keep_favourites: options.favourites_file.clone().map(|file| {
-            let known = options.favourites.clone();
-            Keep::shared(file, Favourites::write, Some(known).filter(|known| !known.0.is_empty()))
+        keep_arranged: options.arranged_file.clone().map(|file| {
+            let known = options.arranged.clone();
+            Keep::shared(file, Arranged::write, Some(known).filter(|known| !known.is_usual()))
         }),
-        favourites_file: options.favourites_file,
-        favourites_then: Favourites::default(),
+        arranged_file: options.arranged_file,
+        arranged_then: Arranged::default(),
         keep_jobs: None,
         jobs_file: options.jobs_file,
         names: options.names,
@@ -273,7 +277,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
     };
     files.state.set_glides(files.theme.motion);
     files.state.tabs.day.0 = dates::day;
-    files.state.set_favourites(options.favourites);
+    files.state.set_arranged(options.arranged);
     files.ask(Some(Ask::Turn));
     files.fit();
     if !stand.maximised {
@@ -410,7 +414,7 @@ impl Files {
                 if let Some(text) = state.asked().map(String::from) {
                     return self.desk.search(pane, state.here().to_path_buf(), text, hidden, state.order);
                 }
-                self.desk.read(pane, state.here().to_path_buf(), hidden, state.order, parts);
+                self.desk.read(pane, state.here().to_path_buf(), hidden, state.order, parts, state.rules());
             }
             None => self.desk.leave(pane),
         }
@@ -532,17 +536,24 @@ impl Files {
         let news: Vec<News> = self.desk.news().collect();
         for news in news {
             match news {
-                News::Folder { asked, entries, archived } => {
+                News::Folder { asked, entries, archived, rule } => {
                     let listed = |state: &mut State| {
                         state.archived = archived;
+                        if entries.is_ok() {
+                            state.ruled(rule);
+                        }
                         state.listed(entries)
                     };
                     if let Some(old) = self.answered(asked).map(listed) {
                         self.desk.discard(old);
                     }
                 }
-                News::Part { asked, entries } => {
-                    if let Some(old) = self.answered(asked).map(|state| state.part(entries)) {
+                News::Part { asked, entries, rule } => {
+                    let part = |state: &mut State| {
+                        state.ruled(rule);
+                        state.part(entries)
+                    };
+                    if let Some(old) = self.answered(asked).map(part) {
                         self.desk.discard(old);
                     }
                 }
@@ -576,13 +587,13 @@ impl Files {
                 News::Counted { folder, name, count, done } => self.state.counted(&folder, &name, count, done),
                 News::Places(places) => self.state.set_places(places),
                 // Something changed here meanwhile is newer than what the file had.
-                News::Favourites(favourites) if self.state.favourites() == self.favourites_then => {
-                    if let Some(keep) = &mut self.keep_favourites {
-                        keep.knows(Some(favourites.clone()).filter(|known| !known.0.is_empty()));
+                News::Arranged(arranged) if self.state.arranged() == self.arranged_then => {
+                    if let Some(keep) = &mut self.keep_arranged {
+                        keep.knows(Some(arranged.clone()).filter(|known| !known.is_usual()));
                     }
-                    self.state.set_favourites(favourites);
+                    self.state.set_arranged(arranged);
                 }
-                News::Favourites(_) => {}
+                News::Arranged(_) => {}
                 News::LetGo { below, answer } => {
                     let any = self.desk.let_go(&below);
                     self.let_go |= any;
@@ -870,8 +881,13 @@ impl Files {
         }
         if self.state.carry.is_some() {
             let at = (pointer.0 as f32 / self.scale(), pointer.1 as f32 / self.scale());
-            let slot = view::place_slot(&self.state, self.size(), at.0, at.1);
+            let group = self.state.carry.as_ref().map_or(Group::Favourite, |carry| carry.group);
+            let slot = view::place_slot(&self.state, self.size(), group, at.0, at.1);
             return self.state.drag_carry(at, slot);
+        }
+        if self.state.hand.is_some() {
+            let at = (pointer.0 as f32 / self.scale(), pointer.1 as f32 / self.scale());
+            return self.state.drag_tool(at, view::tool_slot(&self.look, at.0, at.1));
         }
         if self.state.holds_head() {
             let places = view::column_places(&self.state, self.size());
@@ -995,8 +1011,8 @@ impl Files {
                 let views = self.state.views();
                 keep.set((config.view.remember && !views.is_empty()).then_some(views));
             }
-            if let Some(keep) = &mut self.keep_favourites {
-                keep.set(Some(self.state.favourites()).filter(|all| !all.0.is_empty()).as_ref());
+            if let Some(keep) = &mut self.keep_arranged {
+                keep.set(Some(self.state.arranged()).filter(|all| !all.is_usual()).as_ref());
             }
         }
         // Moving the window is over by the time another one or the button that closes it is used.
@@ -1049,9 +1065,10 @@ impl Files {
             }
             WindowEvent::Click { button: MouseButton::Left, x, y } if self.state.is_held() => {
                 self.pointer = Some((x, y));
-                // A heading that was not dragged sorts, and a favourite opens.
+                // A heading that was not dragged sorts, a place opens, and a button does what it does.
                 let clicked = self.state.clicked_head().map(Target::Column);
                 let clicked = self.state.drop_carry().map(Target::Place).or(clicked);
+                let clicked = self.state.drop_tool().or(clicked);
                 self.state.put_down();
                 self.let_go();
                 self.window.release_capture();
@@ -1071,7 +1088,11 @@ impl Files {
             WindowEvent::MouseDown { button: MouseButton::Left, x, y, press } => {
                 let Some(target) = self.target(x, y) else { return true };
                 let at = (x as f32 / self.scale(), y as f32 / self.scale());
-                if self.state.hold_head(&target, at.0, press.clicks) || self.state.hold_place(&target, at) {
+                let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
+                if self.state.hold_tool(&target, at, press.clicks, held)
+                    || self.state.hold_head(&target, at.0, press.clicks)
+                    || self.state.hold_place(&target, at)
+                {
                     self.pointer = Some((x, y));
                     // What is held shows that itself, and nothing else is pointed at meanwhile.
                     self.hover = None;
@@ -1081,7 +1102,6 @@ impl Files {
                     self.paint();
                     return true;
                 }
-                let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
                 self.pointer = Some((x, y));
                 if press.clicks == 1 && self.names(&target, at) && self.state.lift_chosen(&target, at, held) {
                     self.window.capture();
@@ -1215,9 +1235,9 @@ impl Files {
                     self.desk.look_for_shell();
                     self.desk.look_whether_instead();
                     self.look_daily();
-                    if let Some(file) = &self.favourites_file {
-                        self.favourites_then = self.state.favourites();
-                        self.desk.refresh_favourites(file.clone());
+                    if let Some(file) = &self.arranged_file {
+                        self.arranged_then = self.state.arranged();
+                        self.desk.refresh_arranged(file.clone());
                     }
                 }
             }

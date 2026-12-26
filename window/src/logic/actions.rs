@@ -13,7 +13,7 @@ use files_services::shell::Wish;
 use mochi_core::hotkey::{self, Hotkey};
 use mochi_ui::edit::{Editor, Modifiers};
 
-use super::{Area, Ask, Programs, State, Target, vk};
+use super::{Area, Ask, Of, Programs, State, Target, vk};
 
 /// How far Page Up and Page Down go in the list.
 const PAGE: usize = 8;
@@ -75,6 +75,8 @@ pub enum Action {
     Jobs,
     Update,
     Settings,
+    /// The sidebar and the bar are arranged as at first.
+    Tidy,
     /// This program opens folders, and not Explorer.
     Instead,
     /// The whole list, from the short menu.
@@ -82,7 +84,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 50] = [
+const ALL: [Action; 51] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -131,6 +133,7 @@ const ALL: [Action; 50] = [
     Action::NewWindow,
     Action::Jobs,
     Action::Settings,
+    Action::Tidy,
     Action::Update,
     Action::Instead,
 ];
@@ -218,12 +221,13 @@ impl Action {
             Self::Jobs => "jobs",
             Self::Update => "update",
             Self::Settings => "settings",
+            Self::Tidy => "as_at_first",
             Self::Instead => "instead_of_explorer",
             Self::All => "actions",
         }
     }
 
-    fn of_name(name: &str) -> Option<Self> {
+    pub(super) fn of_name(name: &str) -> Option<Self> {
         ALL.into_iter().chain([Self::All]).find(|action| action.name() == name)
     }
 
@@ -278,6 +282,7 @@ impl Action {
             Self::NameTab => "rename",
             Self::NewWindow => "open",
             Self::Update => "upgrade release online",
+            Self::Tidy => "reset arrange order places buttons toolbar hidden show again",
             Self::Settings => "options preferences configure shortcuts keys toml",
             Self::Instead => "default file manager explorer replace win+e windows",
             Self::Jobs => "copying moving progress pause stop",
@@ -312,9 +317,9 @@ pub struct Actions {
 /// What a panel over the list has lines about.
 #[derive(Clone, Debug)]
 pub enum Menu {
-    /// A favourite, by its folder.
-    Favourite {
-        path: PathBuf,
+    /// What can be done with a place or a button, and which line has the keyboard.
+    Lines {
+        of: Of,
         line: usize,
     },
     Actions(Actions),
@@ -352,7 +357,7 @@ impl State {
     }
 
     /// Whether `action` means something now.
-    fn can(&self, action: Action) -> bool {
+    pub(super) fn can(&self, action: Action) -> bool {
         let any = self.chosen.count > 0;
         let folder = || self.entries.iter().any(|entry| entry.chosen && entry.folder);
         // Nothing is changed in an archive, and nobody else knows a path in one.
@@ -386,6 +391,7 @@ impl State {
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
             Action::Update => self.tabs.updates,
             Action::Instead => self.tabs.instead.is_some(),
+            Action::Tidy => self.tabs.tools.is_some() || !self.tabs.kept.is_empty(),
             Action::Pocket => self.tabs.shell && any,
             Action::Pin => self.tabs.shell && self.to_pin().is_some(),
             Action::Keep => !any || folder(),
@@ -466,6 +472,7 @@ impl State {
             Action::Jobs => "Show what is going on",
             Action::Update => "Look for a newer version",
             Action::Settings => "Settings",
+            Action::Tidy => "Sidebar and bar as at first",
             Action::Instead if self.tabs.instead == Some(true) => "Open folders as before, not with Mochi Files",
             Action::Instead => "Open folders with Mochi Files, not Explorer",
             Action::All => "Everything else",
@@ -647,6 +654,10 @@ impl State {
                 None
             }
             (None, Action::Update) => Some(Ask::LookForUpdate),
+            (None, Action::Tidy) => {
+                self.tidy();
+                None
+            }
             (None, Action::Unpack) => {
                 self.ask_for(Job::Unpack(self.chosen_paths()));
                 None
@@ -786,6 +797,7 @@ impl State {
             vk::K if held.ctrl && short => self.show_actions(At::Middle),
             vk::K if held.ctrl => self.menu = None,
             vk::ESCAPE | vk::TAB | vk::MENU => self.menu = None,
+            vk::B if held == CTRL => self.turn_tool(),
             _ if held.ctrl || held.alt => {
                 self.menu = None;
                 return None;

@@ -47,6 +47,12 @@ impl Columns {
         out
     }
 
+    /// The same columns, but these shown and no others.
+    pub fn only(mut self, shown: &[Column]) -> Self {
+        self.0.iter_mut().for_each(|shape| shape.shown = shown.contains(&shape.column));
+        self
+    }
+
     pub fn toggle(&mut self, column: Column) {
         if let Some(shape) = self.shape(column) {
             shape.shown = !shape.shown;

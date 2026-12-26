@@ -27,6 +27,7 @@ pub mod search;
 pub mod settings;
 pub mod shell;
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -36,11 +37,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use files_core::arranged::Arranged;
 use files_core::changes::Change;
 use files_core::config::Config;
 use files_core::entry::{Entry, Order, sort};
-use files_core::favourites::Favourites;
 use files_core::names;
+use files_core::rules::{Rule, Rules};
 use files_core::search::Query;
 use files_fresh::{crash, install, instead, update};
 use files_windows::watch::Stop;
@@ -84,11 +86,14 @@ pub enum News {
         entries: Result<Vec<Entry>, String>,
         /// It is an archive, or in one: nothing in it can be changed.
         archived: bool,
+        /// How folders with such things in them are shown, if there is a rule for that.
+        rule: Option<Rule>,
     },
     /// Some of what that folder holds, in order; `Folder` follows with everything.
     Part {
         asked: u64,
         entries: Vec<Entry>,
+        rule: Option<Rule>,
     },
     /// What changed in that folder since.
     Changes {
@@ -136,8 +141,8 @@ pub enum News {
         done: bool,
     },
     Places(Vec<Place>),
-    /// The favourites as their file has them, which another window may have changed.
-    Favourites(Favourites),
+    /// The sidebar and the bar as their file has them, which another window may have changed.
+    Arranged(Arranged),
     /// files.toml as it is now, or what is wrong with it.
     Settings(Result<Config, String>),
     /// What came of the job with this number, and what of it may go well when it is tried again.
@@ -323,11 +328,20 @@ impl Desk {
     }
 
     /// Asks for what `folder` holds, for the pane 0 or 1, and for its changes from then on. With `parts`, a folder that
-    /// takes long comes in parts first. Ends the read before it in that pane.
-    pub fn read(&mut self, pane: usize, folder: PathBuf, hidden: bool, order: Order, parts: bool) {
+    /// takes long comes in parts first. Ends the read before it in that pane. By the `rules` for what is in it, if any are
+    /// given, it may come in another order, unless it is the user's own for this folder (true).
+    pub fn read(
+        &mut self,
+        pane: usize,
+        folder: PathBuf,
+        hidden: bool,
+        order: Order,
+        parts: bool,
+        rules: Option<(Rules, bool)>,
+    ) {
         self.leave(pane);
         let mut now = std::mem::take(&mut self.panes[pane]);
-        self.follow(&mut now, folder, hidden, order, parts);
+        self.follow(&mut now, folder, hidden, order, parts, rules);
         self.panes[pane] = now;
     }
 
@@ -343,20 +357,20 @@ impl Desk {
             let query = Query::parse(&text).ok();
             let archived = query.as_ref().and_then(|query| search::in_archive(&folder, query, hidden, order));
             if let Some((entries, end)) = archived {
-                tell(News::Part { asked, entries });
+                tell(News::Part { asked, entries, rule: None });
                 tell(News::Searched { asked, end });
                 return;
             }
             if let Some((mut entries, end)) = index.find(&folder, &text, hidden, &overtaken) {
                 sort(&mut entries, order);
-                tell(News::Part { asked, entries });
+                tell(News::Part { asked, entries, rule: None });
                 tell(News::Searched { asked, end });
                 return;
             }
             let Some(query) = query.filter(|_| !overtaken()) else { return };
             search::run(&folder, query, hidden, order, &overtaken, &|told| {
                 tell(match told {
-                    search::Told::First(entries) => News::Part { asked, entries },
+                    search::Told::First(entries) => News::Part { asked, entries, rule: None },
                     search::Told::More(entries) => News::More { asked, entries },
                     search::Told::Done(end) => News::Searched { asked, end },
                 });
@@ -377,7 +391,7 @@ impl Desk {
         self.asked += 1;
         let mut pane = Pane::default();
         pane.latest.store(self.asked, Ordering::Relaxed);
-        self.follow(&mut pane, folder, hidden, order, true);
+        self.follow(&mut pane, folder, hidden, order, true, None);
         self.beside.insert(self.asked, pane);
         self.asked
     }
@@ -395,19 +409,31 @@ impl Desk {
     }
 
     /// Reads `folder` as the last number asked, and follows it for `pane`.
-    fn follow(&self, pane: &mut Pane, folder: PathBuf, hidden: bool, order: Order, parts: bool) {
+    fn follow(
+        &self,
+        pane: &mut Pane,
+        folder: PathBuf,
+        hidden: bool,
+        order: Order,
+        parts: bool,
+        rules: Option<(Rules, bool)>,
+    ) {
         let asked = self.asked;
         let latest = pane.latest.clone();
         // Without one the folder is read all the same.
         pane.following = Stop::new().ok();
         pane.folder.clone_from(&folder);
-        let follow = Follow { folder: folder.clone(), hidden, order, parts, stop: pane.following.clone() };
+        let (rules, ordered) = rules.map_or((None, true), |(rules, ordered)| (Some(rules), ordered));
+        let (stop, rule) = (pane.following.clone(), OnceCell::new());
+        let follow = Follow { folder: folder.clone(), hidden, order, parts, stop, rules, ordered, rule };
         self.work("files-folder", move |tell| {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
             follow.run(&overtaken, &|told| {
                 tell(match told {
-                    follow::Told::Part(entries) => News::Part { asked, entries },
-                    follow::Told::All(entries) => News::Folder { asked, entries, archived: archive::is(&folder) },
+                    follow::Told::Part(entries, rule) => News::Part { asked, entries, rule },
+                    follow::Told::All(entries, rule) => {
+                        News::Folder { asked, entries, archived: archive::is(&folder), rule }
+                    }
                     follow::Told::Changes(changes) => News::Changes { asked, changes },
                 });
             });
@@ -742,11 +768,11 @@ impl Desk {
         self.work("files-places", |tell| tell(News::Places(places::all())));
     }
 
-    /// Reads the favourites again: `News::Favourites`, unless `file` cannot be read just now.
-    pub fn refresh_favourites(&self, file: PathBuf) {
+    /// Reads the sidebar and the bar again: `News::Arranged`, unless `file` cannot be read just now.
+    pub fn refresh_arranged(&self, file: PathBuf) {
         self.work("files-places", move |tell| {
-            if let Some(favourites) = keep::favourites(&file) {
-                tell(News::Favourites(favourites));
+            if let Some(arranged) = keep::arranged(&file) {
+                tell(News::Arranged(arranged));
             }
         });
     }

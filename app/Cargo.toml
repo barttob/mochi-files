@@ -9,6 +9,7 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
+files-core.workspace = true
 files-fresh.workspace = true
 files-services.workspace = true
 files-window.workspace = true

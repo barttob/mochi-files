@@ -18,6 +18,25 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 | `preview` | `false` | what is in the file under the cursor is shown beside the list from the start. Alt+P does it for one window |
 | `archives` | `true` | ZIP files open like folders. `false` leaves them to their program |
 
+## [rules]
+
+How folders are shown that you have not shown in another way yourself.
+
+| Option | Default | Holds for |
+| --- | --- | --- |
+| `pictures`, `films`, `music`, `documents` | `""` | folders in which two of three files are that, of at least three |
+| `'D:\Scans'` | | this folder and those in it; the nearest one counts, and goes before what is in it |
+
+A rule has up to three parts: `rows` or `grid`; `by` name, modified, kind or size, with `down` for the largest or newest first; and
+`with` the columns to show, or `with name` for none beside the name.
+
+```toml
+[rules]
+pictures = "grid by modified down"
+music = "rows with size"
+'C:\Users\me\Downloads' = "rows by modified down with modified size"
+```
+
 ## [tabs]
 
 | Option | Default | Values |
@@ -135,6 +154,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `jobs` | `Ctrl+J` | what is going on |
 | `actions` | `Ctrl+K` | the list of everything |
 | `settings` | `Ctrl+Comma` | the settings window |
+| `as_at_first` | | the sidebar and the bar as they were at first; favourites stay |
 | `update` | none | look for a newer version |
 | `instead_of_explorer` | none | open folders with Mochi Files instead of Explorer, or as before (only in the installed program) |
 

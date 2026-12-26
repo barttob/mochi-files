@@ -39,13 +39,9 @@ const FIRST: &str = "mochi-files views 1";
 const COLUMNS: &str = "columns\t";
 
 impl Views {
-    pub fn of(&self, folder: &Path) -> View {
-        self.list.iter().find(|(known, _)| known == folder).map_or_else(View::default, |(_, view)| *view)
-    }
-
-    /// Whether `folder` is shown in a way of its own.
-    pub fn has(&self, folder: &Path) -> bool {
-        self.list.iter().any(|(known, _)| known == folder)
+    /// How `folder` is shown when it is shown in a way of its own.
+    pub fn of(&self, folder: &Path) -> Option<View> {
+        self.list.iter().find(|(known, _)| known == folder).map(|(_, view)| *view)
     }
 
     /// Whether everything is as usual.
@@ -53,11 +49,15 @@ impl Views {
         self.list.is_empty() && self.columns == Columns::default()
     }
 
-    pub fn set(&mut self, folder: &Path, view: View) {
+    /// `folder` is shown as `view` from now on. Nothing is kept when that is the `usual` way for it.
+    pub fn set(&mut self, folder: &Path, view: View, usual: View) {
         self.list.retain(|(known, _)| known != folder);
-        if view == View::default() {
-            return;
+        if view != usual {
+            self.add(folder, view);
         }
+    }
+
+    fn add(&mut self, folder: &Path, view: View) {
         if self.list.len() == MOST {
             self.list.remove(0);
         }
@@ -108,7 +108,9 @@ impl Views {
                 _ => return None,
             };
             let column = Column::ALL.into_iter().find(|known| known.title() == column)?;
-            views.set(Path::new(folder), View { kind, order: Order { column, descending: way == "down" } });
+            let folder = Path::new(folder);
+            views.list.retain(|(known, _)| known != folder);
+            views.add(folder, View { kind, order: Order { column, descending: way == "down" } });
         }
         Some(views)
     }
@@ -120,14 +122,18 @@ mod tests {
 
     const GRID: View = View { kind: Kind::Grid, order: Order { column: Column::Modified, descending: true } };
 
+    const USUAL: View = View { kind: Kind::Details, order: Order { column: Column::Name, descending: false } };
+
     #[test]
     fn folders_come_back_as_they_were_shown() {
         let mut views = Views::default();
-        views.set(Path::new(r"D:\zażółć 🍡"), GRID);
-        views.set(Path::new(r"C:\"), View { kind: Kind::Details, ..GRID });
+        views.set(Path::new(r"D:\zażółć 🍡"), GRID, USUAL);
+        views.set(Path::new(r"C:\"), View { kind: Kind::Details, ..GRID }, USUAL);
+        // A rule would have it otherwise.
+        views.set(Path::new(r"C:\photos"), USUAL, GRID);
         let back = Views::read(&views.write()).unwrap();
-        assert_eq!((&back, back.of(Path::new(r"D:\zażółć 🍡"))), (&views, GRID));
-        assert_eq!(back.of(Path::new(r"D:\")), View::default());
+        assert_eq!((&back, back.of(Path::new(r"D:\zażółć 🍡"))), (&views, Some(GRID)));
+        assert_eq!((back.of(Path::new(r"D:\")), back.of(Path::new(r"C:\photos"))), (None, Some(USUAL)));
         for wrong in ["", "hello", &views.write().replace("grid", "pile"), &views.write().replace("Modified", "Age")] {
             assert_eq!(Views::read(wrong), None, "{wrong}");
         }
@@ -154,10 +160,10 @@ mod tests {
         let mut views = Views::default();
         let folder = |i: usize| PathBuf::from(format!(r"C:\{i}"));
         for i in 0..=MOST {
-            views.set(&folder(i), GRID);
+            views.set(&folder(i), GRID, USUAL);
         }
-        assert!(!views.has(&folder(0)) && views.has(&folder(1)) && views.has(&folder(MOST)));
-        views.set(&folder(1), View::default());
-        assert!(!views.has(&folder(1)) && views.list.len() == MOST - 1);
+        assert!(views.of(&folder(0)).is_none() && views.of(&folder(1)).is_some() && views.of(&folder(MOST)).is_some());
+        views.set(&folder(1), USUAL, USUAL);
+        assert!(views.of(&folder(1)).is_none() && views.list.len() == MOST - 1);
     }
 }

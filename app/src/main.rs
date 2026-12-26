@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use args::Role;
+use files_core::config::Config;
 use files_fresh::{crash, install, instead, release};
 use files_services::hand::{self, Start};
 use files_services::keep;
@@ -67,7 +68,7 @@ fn main() -> ExitCode {
             let tabs = file("tabs.txt").filter(|_| post.is_some());
             let views_file = file("views.txt").filter(|_| !alone);
             // The user's own, so every window may change them.
-            let favourites_file = file("favourites.txt").filter(|_| !alone);
+            let arranged_file = file("favourites.txt").filter(|_| !alone);
             let stands_file = file("window.txt").filter(|_| !alone);
             let jobs_file = file("jobs.txt").filter(|_| !alone);
             let names = file("names").filter(|_| !alone);
@@ -83,15 +84,19 @@ fn main() -> ExitCode {
             }
             let views = views_file.as_ref().map(|views| keep::load_views(views, settings.as_deref()));
             let (views, views_file) = (views.unwrap_or_default(), views_file.filter(|_| post.is_some()));
-            let favourites = favourites_file.as_deref().map(keep::load_favourites).unwrap_or_default();
+            let arranged = arranged_file.as_deref().map(keep::load_arranged).unwrap_or_default();
+            // A mistake in it is said by the window.
+            let written = settings.as_ref().and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+            let config = Config::parse(&written).unwrap_or_default();
             let stands = stands_file.as_deref().map(keep::load_stands).unwrap_or_default();
             let options = files_window::Options {
                 session,
                 tabs,
                 views,
                 views_file,
-                favourites,
-                favourites_file,
+                arranged,
+                arranged_file,
+                config,
                 stands,
                 stands_file: stands_file.filter(|_| post.is_some()),
                 jobs_file,

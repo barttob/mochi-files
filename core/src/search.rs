@@ -38,6 +38,11 @@ const GROUPS: [(&[&str], &[&str]); 7] = [
     ),
 ];
 
+/// Whether files with this extension are what people call `name`.
+pub(crate) fn is_a(name: &str, extension: &str) -> bool {
+    GROUPS.iter().any(|(names, extensions)| names.contains(&name) && extensions.contains(&extension))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Word {
     /// It is somewhere in the name.

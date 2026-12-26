@@ -8,8 +8,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use files_core::arranged::Arranged;
 use files_core::config::Config;
-use files_core::favourites::Favourites;
 use files_core::session::Session;
 use files_core::stands::Stands;
 use files_core::views::Views;
@@ -34,16 +34,17 @@ pub fn load_stands(file: &Path) -> Stands {
     load_if(file, None, |_| true, Stands::read)
 }
 
-/// The favourites in `file`, for before there is a window. They are the user's own, so no setting forgets them.
-pub fn load_favourites(file: &Path) -> Favourites {
-    load_if(file, None, |_| true, Favourites::read)
+/// The favourites in `file` with the order of the sidebar and the bar, for before there is a window. They are the user's own,
+/// so no setting forgets them.
+pub fn load_arranged(file: &Path) -> Arranged {
+    load_if(file, None, |_| true, Arranged::read)
 }
 
 /// The same later on; None when the file cannot be read or understood, which changes nothing about it.
-pub(crate) fn favourites(file: &Path) -> Option<Favourites> {
+pub(crate) fn arranged(file: &Path) -> Option<Arranged> {
     match fs::read_to_string(file) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Favourites::default()),
-        text => Favourites::read(&text.ok()?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Arranged::default()),
+        text => Arranged::read(&text.ok()?),
     }
 }
 
@@ -172,8 +173,8 @@ mod tests {
         assert!(!file.exists());
 
         let shared = at.join("favourites.txt");
-        let some = |path: &str| Favourites(vec![files_core::favourites::Favourite::new(path.into())]);
-        let mut keep = Keep::shared(shared.clone(), Favourites::write, None);
+        let some = |path: &str| Arranged { places: vec![(path.into(), true)], ..Arranged::default() };
+        let mut keep = Keep::shared(shared.clone(), Arranged::write, None);
         keep.set(None);
         keep.set(Some(&some(r"C:\")));
         let (start, long) = (std::time::Instant::now(), Duration::from_secs(5));
@@ -183,13 +184,13 @@ mod tests {
         assert!(start.elapsed() < SETTLE, "for the other windows at once");
         // One of them writes something else, which this window then has too and does not write over.
         fs::write(&shared, some(r"D:\").write()).unwrap();
-        let now = favourites(&shared).unwrap();
+        let now = arranged(&shared).unwrap();
         keep.knows(Some(now.clone()));
         keep.set(Some(&now));
         drop(keep);
-        assert_eq!(load_favourites(&shared), some(r"D:\"));
+        assert_eq!(load_arranged(&shared), some(r"D:\"));
         fs::write(&shared, "half").unwrap();
-        assert!(favourites(&shared).is_none() && shared.exists());
+        assert!(arranged(&shared).is_none() && shared.exists());
 
         fs::write(&file, "something else").unwrap();
         assert_eq!(load(&file, None), Session::default());

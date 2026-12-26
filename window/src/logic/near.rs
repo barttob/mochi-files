@@ -67,7 +67,7 @@ impl State {
     /// `path` as one of the columns, still to be read.
     fn column(&self, path: PathBuf) -> Self {
         let mut near = Self::new(path);
-        near.order = self.views.of(near.here()).order;
+        near.order = self.view_of(near.here()).order;
         (near.kind, near.coming, near.leads) = (Kind::Columns, Kind::Columns, false);
         (near.whole, near.width, near.room) = (self.whole, self.width, self.room);
         (near.glides, near.config) = (self.glides, self.config.clone());
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(s.kind(), Kind::Columns);
         let session = s.session();
         assert_eq!(session.tabs.iter().filter(|tab| tab.in_columns).count(), 2);
-        let back = State::of_session(session, Default::default()).unwrap();
+        let back = State::of_session(session, Default::default(), Default::default()).unwrap();
         assert_eq!(back.kind(), Kind::Columns);
         assert!(s.views().is_empty(), "no folder remembers it for itself");
         s.turn_to(0);

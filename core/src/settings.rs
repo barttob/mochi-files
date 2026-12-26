@@ -9,7 +9,17 @@ use crate::config::{Config, TEMPLATE};
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
     Switch(fn(&Config) -> bool),
-    Number { get: fn(&Config) -> f32, least: f32, most: f32, step: f32 },
+    Number {
+        get: fn(&Config) -> f32,
+        least: f32,
+        most: f32,
+        step: f32,
+    },
+    /// One of these texts, each with what it is to people; the first is the default. What the user wrote may be another.
+    Choice {
+        get: fn(&Config) -> &str,
+        all: &'static [(&'static str, &'static str)],
+    },
 }
 
 /// An option, where it is in files.toml and what it is to people.
@@ -35,8 +45,19 @@ const fn switch(
     Setting { table, key, title, help, kind: Kind::Switch(get) }
 }
 
-/// All but the shortcuts, which `keys::COMMANDS` lists.
-pub const GROUPS: [Group; 5] = [
+const fn rule(key: &'static str, title: &'static str, help: &'static str, get: fn(&Config) -> &str) -> Setting {
+    let all = &[
+        ("", "As usual"),
+        ("grid", "A grid"),
+        ("grid by modified down", "A grid, newest first"),
+        ("rows by modified down", "Rows, newest first"),
+        ("rows by size down", "Rows, largest first"),
+    ];
+    Setting { table: "rules", key, title, help, kind: Kind::Choice { get, all } }
+}
+
+/// All but the shortcuts, which `keys::COMMANDS` lists, and rules for single folders.
+pub const GROUPS: [Group; 6] = [
     (
         "Folders",
         &[
@@ -72,6 +93,20 @@ pub const GROUPS: [Group; 5] = [
                 help: "32 is usual. Less shows more files at once",
                 kind: Kind::Number { get: |c| *c.view.row_height.get_ref(), least: 24.0, most: 64.0, step: 2.0 },
             },
+        ],
+    ),
+    (
+        "Folders by what is in them",
+        &[
+            rule(
+                "pictures",
+                "Mostly pictures",
+                "Holds for folders you have not shown in another way. files.toml can say more, also for single folders",
+                |c| c.rules.written("pictures"),
+            ),
+            rule("films", "Mostly films", "", |c| c.rules.written("films")),
+            rule("music", "Mostly music", "", |c| c.rules.written("music")),
+            rule("documents", "Mostly documents", "", |c| c.rules.written("documents")),
         ],
     ),
     (
@@ -182,7 +217,10 @@ mod tests {
                 table = name;
             } else if let Some((key, _)) = line.split_once(" = ").filter(|(key, _)| !key.contains(' ')) {
                 let listed = all().any(|setting| (setting.table, setting.key) == (table, key));
-                assert!(listed || table == "keys", "[{table}] {key} is not in the settings window");
+                assert!(
+                    listed || table == "keys" || key.starts_with('"'),
+                    "[{table}] {key} is not in the settings window"
+                );
             }
         }
         for setting in all() {
@@ -198,6 +236,14 @@ mod tests {
                         if let Kind::Switch(get) = other.kind {
                             assert_eq!(get(&config), get(&default), "{} changes {}", setting.key, other.key);
                         }
+                    }
+                }
+                Kind::Choice { get, all } => {
+                    assert_eq!(get(&default), all[0].0);
+                    for (value, _) in &all[1..] {
+                        let written = edit::string(value);
+                        let text = change(setting.table, setting.key, Some(&written)).make("").unwrap();
+                        assert_eq!(get(&Config::parse(&text).unwrap()), *value);
                     }
                 }
                 Kind::Number { get, least, most, .. } => {

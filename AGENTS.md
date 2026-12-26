@@ -12,7 +12,7 @@ they are.
 
 **What works now:** one window for all folders, which opens where it was on the screens there are, with tabs in the title strip or the sidebar that come back
 after a restart, each with one folder or two side by side. It reads folders off the interface thread, follows their changes in
-place, sorts, goes back, forward and up, goes to typed paths, opens ZIP files like folders, has a window for its settings, finds files here and below, at once with an index if the user wants one, shows rows (with columns to
+place, sorts, goes back, forward and up, goes to typed paths, opens ZIP files like folders, has a window for its settings, has its sidebar and bar arranged by dragging, shows folders as rules say, finds files here and below, at once with an index if the user wants one, shows rows (with columns to
 choose, move and widen) or a grid as each folder remembers it, or folders beside those that hold them, finds names by typing, chooses several, scrolls smoothly, opens files, lists the user's folders,
 favourites and drives, shows icons of programs and shortcuts, counts what is in folders, shows what is in a file with Space or beside the list, and small pictures of that in a grid, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders

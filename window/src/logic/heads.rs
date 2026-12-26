@@ -5,7 +5,7 @@ use files_core::columns::Columns;
 use files_core::entry::Column;
 use mochi_ui::edit::Modifiers;
 
-use super::{DRAG, State, Target, vk};
+use super::{DRAG, Menu, Of, State, Target, Tool, vk};
 use crate::view;
 
 /// How much wider or narrower one press of a key makes a column, DIPs.
@@ -106,7 +106,7 @@ impl State {
     }
 
     /// The right button came down on `target` beside the entries: on a heading it shows which columns there are, on a
-    /// favourite what can be done with it.
+    /// place or a button what can be done with it.
     pub fn press_right(&mut self, target: Option<&Target>) {
         self.notice = None;
         self.question = None;
@@ -118,6 +118,10 @@ impl State {
             Target::Place(index) => {
                 (self.typing, self.picking, self.menu) = (None, None, None);
                 self.open_menu(*index);
+            }
+            inner if Tool::of_target(inner).is_some() && self.search.is_none() => {
+                (self.typing, self.picking) = (None, None);
+                self.menu = Tool::of_target(inner).map(|tool| Menu::Lines { of: Of::Tool(tool), line: 0 });
             }
             Target::Column(column) | Target::Edge(column) => {
                 if !matches!(target, Target::There(_)) || self.switch() {
@@ -142,9 +146,20 @@ impl State {
     pub fn pick(&mut self, line: usize) {
         self.picking = Some(line);
         let columns = &mut self.views.columns;
-        match columns.all().get(line).map(|shape| shape.column) {
-            Some(column) => columns.toggle(column),
-            None => *columns = Columns::default(),
+        let ruled = self.rule.as_mut().map(|rule| &mut rule.columns);
+        match (columns.all().get(line).map(|shape| shape.column), ruled) {
+            // Of a folder whose rule says which there are, until it is left.
+            (Some(column), Some(Some(shown))) => match shown.iter().position(|known| *known == column) {
+                Some(at) => drop(shown.remove(at)),
+                None => shown.push(column),
+            },
+            (Some(column), _) => columns.toggle(column),
+            (None, ruled) => {
+                *columns = Columns::default();
+                if let Some(ruled) = ruled {
+                    *ruled = None;
+                }
+            }
         }
     }
 

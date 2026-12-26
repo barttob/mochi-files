@@ -9,12 +9,11 @@ use std::path::PathBuf;
 use files_core::entry::{Column, Counted, Entry};
 use files_core::history::Step;
 use files_core::sizes;
-use files_core::views::Kind;
 use files_services::{Group, Seen};
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
-use crate::logic::{Action, Area, Ask, At, FAVOURITE_LINES, Part, Question, State, Taken, Target};
+use crate::logic::{Action, Area, Ask, At, Part, Question, State, Taken, Target, Tool};
 use crate::view::{self, Frame, Look, Pane};
 
 /// So many lines of a text are read from where it is scrolled to.
@@ -36,7 +35,7 @@ enum Subject {
     PlaceName,
     /// The name of a file while it is typed.
     NewName,
-    /// The menu of a favourite, and a line in it.
+    /// The menu of a place or a button, and a line in it.
     Menu,
     Line(usize),
     /// The list of actions, the field to find one in, and one in it.
@@ -93,8 +92,7 @@ enum Subject {
     Jobs,
     Job(u64),
     Again,
-    Kind,
-    Split,
+    Tool(Tool),
     ClosePane,
     /// One of two folders side by side.
     Pane,
@@ -187,15 +185,27 @@ impl Draft<'_> {
                 }
             }
         }
-        let kind = match state.next_kind() {
-            Kind::Grid => "Show as a grid",
-            Kind::Columns => "Show in columns",
-            Kind::Details => "Show as rows",
-        };
+        // As they are drawn, from right to left.
+        let mut tools: Vec<(RectF, Tool)> = self
+            .look
+            .hits
+            .iter()
+            .filter_map(|(rect, hit)| {
+                let here = matches!(hit, Target::There(_)) == self.there;
+                Some((*rect, Tool::of_target(hit.inner()).filter(|_| here)?))
+            })
+            .collect();
+        tools.sort_by(|a, b| a.0.x.total_cmp(&b.0.x));
+        for (rect, tool) in
+            tools.into_iter().filter(|(_, tool)| state.search.is_none() || *tool != Tool::Does(Action::Find))
+        {
+            let node = self.add(bar, Role::Button, Subject::Tool(tool), state.tool_words(tool));
+            self.nodes[node].rect = self.pixels(rect);
+            self.nodes[node].acts = true;
+            self.nodes[node].disabled = !self.there && !state.may(tool);
+        }
         for (target, subject, name) in [
-            (Target::Kind, Subject::Kind, kind),
             (Target::SearchClose, Subject::SearchClose, "End the search"),
-            (Target::Split, Subject::Split, "Two folders side by side"),
             (Target::ClosePane, Subject::ClosePane, "Close this folder"),
         ] {
             let Some(rect) = self.hit(&target) else { continue };
@@ -328,7 +338,7 @@ impl Draft<'_> {
         if let Some(line) = state.picking {
             let panel = self.add(window, Role::List, Subject::Picker, "Columns to show");
             self.nodes[panel].rect = self.hit(&Target::Picker);
-            let shapes = state.views().columns;
+            let shapes = state.columns();
             let lines = shapes.all().iter().map(Some).chain([None]);
             for (i, shape) in lines.enumerate() {
                 let name = shape.map_or("The usual columns", |shape| shape.column.title());
@@ -449,15 +459,16 @@ impl Aloud {
         let mut line = None;
         draft.side = None;
         draft.there = false;
-        if let Some((index, on)) = state.menu_at() {
-            let list = draft.add(window, Role::List, Subject::Menu, state.places[index].name.clone());
+        if let Some((name, _, on)) = state.menu_at() {
+            let list = draft.add(window, Role::List, Subject::Menu, name);
+            let lines = state.menu_lines();
             draft.nodes[list].rect = draft.hit(&Target::Menu);
-            for (i, (words, _)) in FAVOURITE_LINES.into_iter().enumerate() {
-                let node = draft.add(list, Role::Item, Subject::Line(i), words);
+            for (i, (_, words, _)) in lines.iter().enumerate() {
+                let node = draft.add(list, Role::Item, Subject::Line(i), *words);
                 draft.nodes[node].rect = draft.hit(&Target::Line(i));
                 draft.nodes[node].acts = true;
                 draft.nodes[node].focusable = true;
-                draft.nodes[node].place = Some((i + 1, FAVOURITE_LINES.len()));
+                draft.nodes[node].place = Some((i + 1, lines.len()));
                 if on == i {
                     line = Some(node);
                 }
@@ -748,7 +759,7 @@ impl Aloud {
             }
             Subject::Pick(column) => {
                 state.picking?;
-                let shapes = state.views().columns;
+                let shapes = state.columns();
                 let index = shapes.all().iter().position(|shape| Some(shape.column) == *column);
                 let shown = index.map(|index| shapes.all()[index].shown);
                 let line = index.unwrap_or(shapes.all().len());
@@ -790,10 +801,9 @@ impl Aloud {
             Subject::PreviewClose => Target::PreviewClose,
             Subject::Again => Target::Again,
             Subject::Stop(number) => Target::Stop(*number),
-            Subject::Kind => Target::Kind,
+            Subject::Tool(tool) => tool.target(),
             Subject::Search => Target::Search,
             Subject::SearchClose => Target::SearchClose,
-            Subject::Split => Target::Split,
             Subject::ClosePane => Target::ClosePane,
             Subject::Window
             | Subject::Near(_)
@@ -1192,7 +1202,7 @@ mod tests {
         assert_eq!(state.favourites().0[0].name, "Mine");
         state.press_right(Some(&Target::Place(5)));
         let (scene, _) = tell(&mut aloud, &mut state, true);
-        aloud.act(&mut state, node(&scene, "Remove from the sidebar").id, Act::Do);
+        aloud.act(&mut state, node(&scene, "Take out of the sidebar").id, Act::Do);
         assert_eq!(state.favourites().0.len(), 2);
     }
 

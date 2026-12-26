@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use files_core::arranged::Arranged;
 use files_core::columns::Columns;
 use files_core::entry::{Column, Counted, Entry};
 use files_core::favourites::{Favourite, Favourites};
@@ -24,7 +25,7 @@ use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
 use crate::logic::{
-    Action, Area, At, FAVOURITE_LINES, Part, Programs, Question, Search, Shown, Spot, State, Taken, Target, Wants,
+    Action, Area, At, Part, Programs, Question, Search, Shown, Spot, State, Taken, Target, Tool, Wants,
 };
 
 const SIDEBAR: f32 = 204.0;
@@ -294,7 +295,7 @@ fn columns(columns: &Columns, list: RectF) -> Vec<(Column, f32, f32)> {
 
 /// The same for the folder in use in a window of this size.
 pub fn column_places(state: &State, size: (f32, f32)) -> Vec<(Column, f32, f32)> {
-    columns(&state.views().columns, lists_of(state, size).0)
+    columns(&state.columns(), lists_of(state, size).0)
 }
 
 /// Whether the wheel at `x`, `y` is for the folder that is not in use.
@@ -407,36 +408,56 @@ pub fn over_places(state: &State, size: (f32, f32), x: f32, y: f32) -> bool {
     over && rects.last().is_some_and(|last| last.bottom() > end)
 }
 
-/// Before which favourite a folder let go of at `x`, `y` would go; None when that is not among the places.
-pub fn place_slot(state: &State, size: (f32, f32), x: f32, y: f32) -> Option<usize> {
+/// Where the places of `group` begin among all, and how many there are.
+fn group(state: &State, group: Group) -> (usize, usize) {
+    let rank = |group: Group| [Group::Own, Group::Favourite, Group::Drive].iter().position(|known| *known == group);
+    let first = state.places.iter().take_while(|place| rank(place.group) < rank(group)).count();
+    (first, state.places[first..].iter().take_while(|place| place.group == group).count())
+}
+
+/// Before which place of `among` one let go of at `x`, `y` would go; None when that is not among the places.
+pub fn place_slot(state: &State, size: (f32, f32), among: Group, x: f32, y: f32) -> Option<usize> {
     let (_, end) = place_rects(state, size);
     if size.0 < SIDEBAR_FROM || !(0.0..SIDEBAR).contains(&x) || !(CAPTION_HEIGHT..end).contains(&y) {
         return None;
     }
-    let first = state.places.iter().take_while(|place| place.group == Group::Own).count();
-    let count = state.places.iter().filter(|place| place.group == Group::Favourite).count();
+    let (first, count) = group(state, among);
     let seen = places_seen(state, size);
     let below = seen.iter().find(|(_, rect)| y < rect.y + rect.h / 2.0).map_or(usize::MAX, |(i, _)| *i);
     Some(below.clamp(first, first + count) - first)
 }
 
-/// The same for a folder that could also go into the places: only between two, or below all of them.
+/// The same for a folder that could also go into the places: only between two favourites, or below all of them.
 pub fn keep_slot(state: &State, size: (f32, f32), x: f32, y: f32) -> Option<usize> {
-    let slot = place_slot(state, size, x, y)?;
+    let slot = place_slot(state, size, Group::Favourite, x, y)?;
     let seen = places_seen(state, size);
     let below = seen.last().is_none_or(|(_, last)| y > last.bottom());
-    (below || (y - slot_line(state, &seen, slot)).abs() <= KEEP).then_some(slot)
+    (below || (y - slot_line(state, &seen, Group::Favourite, slot)).abs() <= KEEP).then_some(slot)
 }
 
-/// Where the line is that shows that a folder would go before the favourite at `slot`, with these places in sight.
-fn slot_line(state: &State, seen: &[(usize, RectF)], slot: usize) -> f32 {
-    let place = slot + state.places.iter().take_while(|place| place.group == Group::Own).count();
-    match (seen.iter().find(|(i, _)| *i == place), seen.iter().rfind(|(i, _)| *i < place)) {
+/// Where the line is that shows that one would go before that at `slot` of `among`, with these places in sight.
+fn slot_line(state: &State, seen: &[(usize, RectF)], among: Group, slot: usize) -> f32 {
+    let place = slot + group(state, among).0;
+    let (at, above) = (seen.iter().find(|(i, _)| *i == place), seen.iter().rfind(|(i, _)| *i < place));
+    match (at, above) {
+        // Over the first drive rather than under what is above the gap.
+        (Some((_, below)), Some(_)) if slot == 0 && among != Group::Favourite => below.y,
         // Under the last one of its group rather than in the gap to the next.
         (_, Some((_, above))) => above.bottom(),
         (Some((_, below)), None) => below.y,
         (None, None) => PLACES_FROM,
     }
+}
+
+/// Before which button of the bar in use one let go of at `x`, `y` would go, or None for the last; nothing when that is not
+/// on the bar.
+pub fn tool_slot(look: &Look, x: f32, y: f32) -> Option<Option<Tool>> {
+    let list = look.parts.pane.columns;
+    let on = (CAPTION_HEIGHT..CAPTION_HEIGHT + BAR).contains(&y) && (list.x..list.right()).contains(&x);
+    let next =
+        |(rect, target): &(RectF, Target)| (x < rect.x + STEP / 2.0).then_some((rect.x, Tool::of_target(target)?));
+    let near = look.hits.iter().filter(|(rect, _)| rect.w == STEP).filter_map(next);
+    on.then(|| near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, tool)| tool))
 }
 
 /// Whether `x`, `y` is on the icon or the name of `entry`, in whose row or tile it is.
@@ -549,7 +570,8 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
     let look = Look { ops: DrawOp::wash(bounds, 0.0, theme), ..Look::default() };
     let (list, other) = lists_of(state, (frame.width, frame.height));
     let columns = state.views().columns;
-    let mut draw = Draw { frame, theme, measure, look, columns, two: other.is_some(), there: false, near: None };
+    let tools = state.tools();
+    let mut draw = Draw { frame, theme, measure, look, columns, tools, two: other.is_some(), there: false, near: None };
     if frame.width >= SIDEBAR_FROM {
         draw.sidebar(state);
     }
@@ -582,6 +604,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.programs(state, pane.list);
         draw.carried(state);
         draw.dragged(state);
+        draw.in_hand(state, pane.columns);
         draw.many(state);
         draw.question(state);
         draw.taken(state);
@@ -599,6 +622,8 @@ struct Draw<'a> {
     measure: &'a dyn Measure,
     look: Look,
     columns: Columns,
+    /// The buttons on the bar.
+    tools: Vec<Tool>,
     /// Two folders are drawn.
     two: bool,
     /// What is being drawn belongs to the one not in use.
@@ -610,6 +635,8 @@ struct Draw<'a> {
 impl Draw<'_> {
     /// A folder with everything of its own, its rows in `list`.
     fn pane(&mut self, state: &State, list: RectF) -> Pane {
+        let all = self.columns;
+        self.columns = state.dressed(all);
         let path = self.bar(state, RectF::new(list.x, CAPTION_HEIGHT, list.w, BAR));
         let columns = RectF::new(list.x, list.y - HEAD, list.w, HEAD);
         self.head(state, columns);
@@ -627,6 +654,7 @@ impl Draw<'_> {
         self.look.rows.append(&mut rows);
         let footer = RectF::new(list.x, self.frame.height - FOOTER, list.w, FOOTER);
         self.footer(state, footer);
+        self.columns = all;
         Pane { path, columns, list: column(state, list, state.slot()), footer }
     }
 
@@ -827,25 +855,28 @@ impl Draw<'_> {
 
     /// The line where a folder that is carried would go among the places in sight.
     fn slot(&mut self, state: &State, seen: &[(usize, RectF)]) {
-        let carried = state.carry.as_ref().filter(|carry| carry.moved).and_then(|carry| carry.slot);
-        let Some(slot) = carried.or(state.keeps_at()) else { return };
-        let y = slot_line(state, seen, slot);
+        let carried = state.carry.as_ref().filter(|carry| carry.moved);
+        let carried = carried.and_then(|carry| Some((carry.group, carry.slot?)));
+        let kept = || Some((Group::Favourite, state.keeps_at()?));
+        let Some((group, slot)) = carried.or_else(kept) else { return };
+        let y = slot_line(state, seen, group, slot);
         self.fill(RectF::new(PAD, y - 1.0, SIDEBAR - 2.0 * PAD, 2.0), 1.0, self.theme.palette.accent);
     }
 
-    /// What can be done with a favourite, under it.
+    /// What can be done with a place or a button, under it.
     fn menu(&mut self, state: &State) {
-        let Some((index, on)) = state.menu_at() else { return };
-        let size = (self.frame.width, self.frame.height);
-        let place = places_seen(state, size).into_iter().find(|(i, _)| *i == index).filter(|_| size.0 >= SIDEBAR_FROM);
-        let under = place.map_or(CAPTION_HEIGHT, |(_, rect)| rect.bottom());
-        let height = FAVOURITE_LINES.len() as f32 * OFFER + 2.0 * PANEL_EDGE;
+        let Some((_, target, on)) = state.menu_at() else { return };
+        let of = self.look.hits.iter().find(|(_, known)| *known == target).map(|(rect, _)| *rect);
+        let (x, under) = of.map_or((PAD, CAPTION_HEIGHT), |rect| (rect.x, rect.bottom()));
+        let lines = state.menu_lines();
+        let height = lines.len() as f32 * OFFER + 2.0 * PANEL_EDGE;
+        let x = x.min(self.frame.width - MENU - PANEL_EDGE);
         let y = (under + 2.0).min(self.frame.height - height - PANEL_EDGE);
-        let panel = RectF::new(PAD, y, MENU, height);
+        let panel = RectF::new(x, y, MENU, height);
         self.panel(panel);
         self.look.hits.push((panel, Target::Menu));
         let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, OFFER);
-        for (i, (words, key)) in FAVOURITE_LINES.into_iter().enumerate() {
+        for (i, (_, words, key)) in lines.into_iter().enumerate() {
             self.line(rect, rect.x + INSET, words, key, on == i, Target::Line(i));
             rect.y += OFFER;
         }
@@ -883,7 +914,12 @@ impl Draw<'_> {
         let mut rect = RectF::new(panel.x + PANEL_EDGE, panel.y + PANEL_EDGE, panel.w - 2.0 * PANEL_EDGE, OFFER);
         if whole {
             let about = RectF { x: rect.x + INSET, w: rect.w - 2.0 * INSET, h: ACTIONS_ABOUT, ..rect };
-            self.text(about, state.subject(), TextSize::Caption, p.text_muted);
+            let hint = "Ctrl+B: on the bar";
+            let wide = self.measure.text(hint, &self.font(TextSize::Caption)).0 + 2.0;
+            let left = RectF { w: about.w - wide - INSET, ..about };
+            self.text(left, state.subject(), TextSize::Caption, p.text_muted);
+            let right = RectF { x: about.right() - wide, w: wide, ..about };
+            self.text(right, hint, TextSize::Caption, p.text_muted);
             let field = RectF { y: rect.y + ACTIONS_ABOUT, h: ACTIONS_FIELD, ..rect };
             // Without a ring: the line below has that, and shows what Enter does.
             self.fill(field, (self.theme.radius * 0.6).round(), p.raised.with_alpha(16));
@@ -1205,9 +1241,56 @@ impl Draw<'_> {
         let wide = NAME_FROM + self.measure.text(&carry.name, &self.font(TextSize::Body)).0 + 2.0 + INSET;
         let rect = RectF::new(carry.at.0 + 12.0, carry.at.1 + 8.0, wide.min(CARRIED), PLACE);
         self.panel(rect);
-        self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), glyph::FOLDER, 15.0, p.accent);
+        let sign = if carry.group == Group::Drive { glyph::DRIVE } else { glyph::FOLDER };
+        self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), sign, 15.0, p.accent);
         let room = RectF::new(rect.x + NAME_FROM, rect.y, rect.w - NAME_FROM - INSET, rect.h);
         self.text(room, carry.name.clone(), TextSize::Body, p.text);
+    }
+
+    /// A button that is dragged, beside the pointer with what letting go does, and where on the bar it would go.
+    fn in_hand(&mut self, state: &State, heads: RectF) {
+        let Some(hand) = state.hand.as_ref().filter(|hand| hand.moved) else { return };
+        let p = self.theme.palette;
+        if let Some(slot) = hand.slot {
+            let tools =
+                self.look.hits.iter().filter(|(rect, target)| rect.w == STEP && Tool::of_target(target).is_some());
+            let at = slot.and_then(|slot| tools.clone().find(|(_, target)| *target == slot.target()));
+            let end = || {
+                tools.map(|(rect, _)| rect.right()).fold(None, |most: Option<f32>, x| Some(most.unwrap_or(x).max(x)))
+            };
+            let x = at.map(|(rect, _)| rect.x).or_else(end).unwrap_or(heads.right());
+            self.fill(RectF::new(x - 1.0, CAPTION_HEIGHT + 8.0, 2.0, BAR - 16.0), 1.0, p.accent);
+        }
+        let words = match (hand.slot.is_some(), hand.listed) {
+            (true, _) => state.tool_words(hand.tool),
+            (false, true) => "Drag it onto the bar above the list".into(),
+            (false, false) => "Take it off the bar".into(),
+        };
+        let wide = NAME_FROM + self.measure.text(&words, &self.font(TextSize::Body)).0 + 2.0 + INSET;
+        let x = (hand.at.0 + 12.0).min(self.frame.width - wide - PANEL_EDGE).max(PANEL_EDGE);
+        let rect = RectF::new(x, (hand.at.1 + 16.0).min(self.frame.height - PLACE), wide, PLACE);
+        self.panel(rect);
+        self.sign(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), hand.tool, state, p.accent);
+        let room = RectF::new(rect.x + NAME_FROM, rect.y, rect.w - NAME_FROM - INSET, rect.h);
+        self.text(room, words, TextSize::Body, p.text);
+    }
+
+    /// The sign of a button in the middle of `rect`.
+    fn sign(&mut self, rect: RectF, tool: Tool, state: &State, colour: Rgba) {
+        match tool {
+            Tool::View => self.kinds(rect, state.next_kind(), colour),
+            Tool::Does(Action::Rows) => self.kinds(rect, Kind::Details, colour),
+            Tool::Does(Action::Grid) => self.kinds(rect, Kind::Grid, colour),
+            Tool::Does(Action::InColumns) => self.kinds(rect, Kind::Columns, colour),
+            Tool::Does(Action::Split) => {
+                // Two folders side by side; the icon font has nothing like it.
+                let (w, h) = (15.0, 12.0);
+                let sheet = RectF::new(rect.x + (rect.w - w) / 2.0, rect.y + (rect.h - h) / 2.0, w, h);
+                self.look.ops.push(DrawOp::Stroke { rect: sheet, radius: 2.0, colour, width: 1.0 });
+                self.fill(RectF::new(sheet.x + 7.0, sheet.y, 1.0, h), 0.0, colour);
+            }
+            Tool::Does(action) => self.icon(rect, action_glyph(action), 13.0, colour),
+        }
     }
 
     /// Files that are dragged over the window: what they would go into, and what letting go does, beside the pointer.
@@ -1245,37 +1328,37 @@ impl Draw<'_> {
         let p = self.theme.palette;
         let mut x = rect.x;
         let place = |rect: RectF| RectF::new(rect.right(), rect.y + (rect.h - STEP) / 2.0, STEP, STEP);
-        if room_for_two(state, self.frame.width) {
+        let mut shown = 0;
+        if self.two {
             rect.w -= STEP;
+            shown = 1;
             let button = place(rect);
-            let target = if self.two { Target::ClosePane } else { Target::Split };
-            let pointed = self.hovers(&target);
+            let pointed = self.hovers(&Target::ClosePane);
             self.back(button, false, false, pointed);
-            if self.two {
-                self.icon(button, glyph::CLOSE, 9.0, p.text_muted);
-            } else {
-                // Two folders side by side; the icon font has nothing like it.
-                let (w, h) = (15.0, 12.0);
-                let sheet = RectF::new(button.x + (STEP - w) / 2.0, button.y + (STEP - h) / 2.0, w, h);
-                self.look.ops.push(DrawOp::Stroke { rect: sheet, radius: 2.0, colour: p.text_muted, width: 1.0 });
-                self.fill(RectF::new(sheet.x + 7.0, sheet.y, 1.0, h), 0.0, p.text_muted);
+            self.icon(button, glyph::CLOSE, 9.0, p.text_muted);
+            self.look.hits.push((button, Target::ClosePane));
+        }
+        let tools = std::mem::take(&mut self.tools);
+        for &tool in tools.iter().rev() {
+            match tool {
+                Tool::Does(Action::Find) if state.search.is_some() => continue,
+                Tool::Does(Action::Split) if self.two || !room_for_two(state, self.frame.width) => continue,
+                // The path goes before all but two.
+                _ if shown >= 2 && rect.w < FINDS => break,
+                _ => {}
             }
+            rect.w -= STEP;
+            shown += 1;
+            let button = place(rect);
+            let target = tool.target();
+            // What the window knows is in the folder in use.
+            let may = self.there || state.may(tool);
+            let pointed = may && self.hovers(&target);
+            self.back(button, false, false, pointed);
+            self.sign(button, tool, state, if may { p.text_muted } else { p.text_muted.with_alpha(90) });
             self.look.hits.push((button, target));
         }
-        rect.w -= STEP;
-        let button = place(rect);
-        let pointed = self.hovers(&Target::Kind);
-        self.back(button, false, false, pointed);
-        self.kinds(button, state.next_kind());
-        self.look.hits.push((button, Target::Kind));
-        if state.search.is_none() && rect.w >= FINDS {
-            rect.w -= STEP;
-            let button = place(rect);
-            let pointed = self.hovers(&Target::Search);
-            self.back(button, false, false, pointed);
-            self.icon(button, glyph::SEARCH, 13.0, p.text_muted);
-            self.look.hits.push((button, Target::Search));
-        }
+        self.tools = tools;
         rect.w -= 4.0;
         let steps =
             [(Step::Back, glyph::CHEVRON_LEFT), (Step::Forward, glyph::CHEVRON_RIGHT), (Step::Up, glyph::ARROW_UP)];
@@ -1371,10 +1454,9 @@ impl Draw<'_> {
     }
 
     /// The sign for a way to show folders, in the middle of `rect`: four squares, three columns or three lines.
-    fn kinds(&mut self, rect: RectF, kind: Kind) {
+    fn kinds(&mut self, rect: RectF, kind: Kind, colour: Rgba) {
         const SIDE: f32 = 13.0;
         let (x, y) = (rect.x + ((rect.w - SIDE) / 2.0).floor(), rect.y + ((rect.h - SIDE) / 2.0).floor());
-        let colour = self.theme.palette.text_muted;
         match kind {
             Kind::Grid => {
                 for (dx, dy) in [(0.0, 0.0), (8.0, 0.0), (0.0, 8.0), (8.0, 8.0)] {
@@ -1522,8 +1604,8 @@ impl Draw<'_> {
     fn picker(&mut self, state: &State, heads: RectF) {
         let Some(line) = state.picking else { return };
         let p = self.theme.palette;
-        let fitting = self.columns.fitting(column_room(heads.w));
-        let all = self.columns;
+        let all = state.columns();
+        let fitting = all.fitting(column_room(heads.w));
         let lines = all.all().iter().map(Some).chain([None]);
         let height = (all.all().len() + 1) as f32 * OFFER + PICKER_HINT + 2.0 * PANEL_EDGE;
         let wide = PICKER.min(heads.w);
@@ -1746,7 +1828,12 @@ impl Draw<'_> {
             Some(notice) => (notice.clone(), if state.is_glad() { p.text } else { p.warning }),
             None => match state.search.as_ref().and_then(|search| search.problem.clone()) {
                 Some(problem) => (problem, p.warning),
-                None => (state.doing().unwrap_or_else(|| summary(state)), p.text_muted),
+                None => {
+                    let pointed = self.frame.hover.as_ref().and_then(Tool::of_target);
+                    let tool =
+                        pointed.filter(|_| !self.there && state.search.is_none()).map(|tool| tool_help(state, tool));
+                    (state.doing().or(tool).unwrap_or_else(|| summary(state)), p.text_muted)
+                }
             },
         };
         let mut room = RectF::new(rect.x + INSET, rect.y, rect.w - 2.0 * INSET, rect.h);
@@ -1854,6 +1941,13 @@ pub(crate) fn sides(entry: &Entry, other: &Entry, date: fn(i64) -> String) -> [S
     [date(entry.modified) + &beside(entry.modified > other.modified, "newer"), size]
 }
 
+/// What a button of the bar does, with its key.
+fn tool_help(state: &State, tool: Tool) -> String {
+    let key = if let Tool::Does(action) = tool { state.key_words(action) } else { String::new() };
+    let words = state.tool_words(tool);
+    if key.is_empty() { words } else { format!("{words}   ·   {key}") }
+}
+
 /// What stands in place of the rows, when there are none.
 fn empty(state: &State) -> Option<&str> {
     match &state.problem {
@@ -1936,7 +2030,7 @@ fn action_glyph(action: Action) -> char {
         Action::Terminal => glyph::TERMINAL,
         Action::Paste => glyph::PASTE,
         Action::NewFolder => glyph::FOLDER,
-        Action::Undo => glyph::UNDO,
+        Action::Undo | Action::Tidy => glyph::UNDO,
         Action::Redo => glyph::REDO,
         Action::ChooseAll => glyph::CHECKLIST,
         Action::Refresh => glyph::REFRESH,
@@ -1985,10 +2079,11 @@ pub fn samples() -> Vec<(&'static str, State)> {
     let mut list = State::new(r"C:\Users\mochi\Pictures\Kyoto".into());
     let folders = [("", "Home"), (r"\Desktop", "Desktop"), (r"\Documents", "Documents"), (r"\Downloads", "Downloads")];
     let place = |path: String, name: &str, group| Place { name: name.into(), path: path.into(), group };
-    list.places = folders.map(|(path, name)| place(format!(r"C:\Users\mochi{path}"), name, Group::Own)).into();
-    list.places.push(place(r"C:\Users\mochi\Pictures\Kyoto".into(), "Pictures", Group::Own));
-    list.places.push(place(r"C:\".into(), "Windows (C:)", Group::Drive));
-    list.places.push(place(r"D:\".into(), "Work (D:)", Group::Drive));
+    let mut places = folders.map(|(path, name)| place(format!(r"C:\Users\mochi{path}"), name, Group::Own)).to_vec();
+    places.push(place(r"C:\Users\mochi\Pictures\Kyoto".into(), "Pictures", Group::Own));
+    places.push(place(r"C:\".into(), "Windows (C:)", Group::Drive));
+    places.push(place(r"D:\".into(), "Work (D:)", Group::Drive));
+    list.set_places(places);
     list.tabs.shell = true;
     let day = 86_400i64;
     let file = |name: &str, size, days| Entry::new(name.into(), false, size, 1_798_200_000 - days * day, false);
@@ -2149,6 +2244,13 @@ pub fn samples() -> Vec<(&'static str, State)> {
     menu.press_right(Some(&Target::Place(5)));
     carried.hold_place(&Target::Place(5), (90.0, 210.0));
     carried.drag_carry((90.0, 262.0), Some(2));
+    let mut tools = list.clone();
+    let names = ["new_folder", "terminal", "windows_menu", "paste", "find", "view", "split"];
+    tools.set_arranged(Arranged { bar: Some(names.map(Into::into).into()), ..Arranged::default() });
+    let mut tool = tools.clone();
+    tools.press_right(Some(&Target::Tool(Action::Terminal)));
+    tool.hold_tool(&Target::Tool(Action::Terminal), (850.0, 60.0), 1, Modifiers::default());
+    tool.drag_tool((940.0, 62.0), Some(Some(Tool::View)));
     let now = std::time::Instant::now();
     let wants = Wants { copy: true, moves: true, ..Wants::default() };
     let mut dragged = list.clone();
@@ -2287,6 +2389,8 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("in-columns", near),
         ("columns", columns),
         ("menu", menu),
+        ("bar-menu", tools),
+        ("bar-dragged", tool),
         ("carried", carried),
         ("dragged", dragged),
         ("kept", kept),
@@ -2460,7 +2564,7 @@ mod tests {
     fn a_folder_goes_among_the_favourites_where_the_line_is() {
         let (_, mut state) = samples().into_iter().find(|(name, _)| *name == "menu").unwrap();
         let size = (1100.0, 700.0);
-        let slot = |state: &State, y: f32| place_slot(state, size, 100.0, y);
+        let slot = |state: &State, y: f32| place_slot(state, size, Group::Favourite, 100.0, y);
         let seen = places_seen(&state, size);
         // The favourites are at 5 to 7.
         for (i, (_, rect)) in seen.iter().enumerate() {
@@ -2469,8 +2573,8 @@ mod tests {
             assert_eq!(slot(&state, rect.bottom() - 2.0), Some((i + 1).clamp(5, 8) - 5));
         }
         assert_eq!(slot(&state, 690.0), Some(3));
-        assert_eq!((slot(&state, 5.0), place_slot(&state, size, SIDEBAR, 200.0)), (None, None));
-        assert_eq!(place_slot(&state, (500.0, 700.0), 100.0, 200.0), None, "no sidebar");
+        assert_eq!((slot(&state, 5.0), place_slot(&state, size, Group::Favourite, SIDEBAR, 200.0)), (None, None));
+        assert_eq!(place_slot(&state, (500.0, 700.0), Group::Favourite, 100.0, 200.0), None, "no sidebar");
         state.set_favourites(Favourites::default());
         assert_eq!((slot(&state, 60.0), slot(&state, 690.0)), (Some(0), Some(0)));
     }

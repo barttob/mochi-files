@@ -180,6 +180,17 @@ impl Settings {
                 let value = (get(&self.config) + step).clamp(*least, *most);
                 self.change(Change { table, key, value: Some(value.to_string()) })
             }
+            ("less" | "more", Some(Setting { table, key, kind: Kind::Choice { get, all }, .. }), _) => {
+                let on = all.iter().position(|(value, _)| *value == get(&self.config));
+                let to = match (on, name) {
+                    (Some(on), "less") => on.checked_sub(1).unwrap_or(all.len() - 1),
+                    (Some(on), _) => (on + 1) % all.len(),
+                    // The user's own words, which are not among them.
+                    (None, _) => 0,
+                };
+                let value = (to > 0).then(|| mochi_core::edit::string(all[to].0));
+                self.change(Change { table, key, value })
+            }
             ("reset", Some(Setting { table, key, .. }), _) => self.change(Change { table, key, value: None }),
             ("reset", None, Some(known)) => self.change(Change::shortcut(known, None)),
             ("take", None, Some(known)) => {
@@ -254,7 +265,7 @@ impl Settings {
             "turn" => settings::all().find(|setting| Some(place(setting)) == command.arg).and_then(|setting| {
                 match setting.kind {
                     Kind::Switch(get) => Some(get(&self.config)),
-                    Kind::Number { .. } => None,
+                    Kind::Number { .. } | Kind::Choice { .. } => None,
                 }
             }),
             _ => None,
@@ -266,6 +277,23 @@ impl Settings {
         let control = match setting.kind {
             Kind::Switch(get) => {
                 Node::Switch { on: get(&self.config), action: command("turn", &place), label: title.into() }
+            }
+            Kind::Choice { get, all } => {
+                let now = get(&self.config);
+                let words = all.iter().find(|(value, _)| *value == now).map_or(now, |(_, words)| words);
+                Node::row([
+                    Node::text(words).tone(if now.is_empty() { Tone::Muted } else { Tone::Normal }).into(),
+                    Node::icon_button(
+                        glyph::CHEVRON_LEFT,
+                        format!("{title}: {words}. The one before"),
+                        command("less", &place),
+                    ),
+                    Node::icon_button(
+                        glyph::CHEVRON_RIGHT,
+                        format!("{title}: {words}. The next"),
+                        command("more", &place),
+                    ),
+                ])
             }
             Kind::Number { get, .. } => Node::row([
                 Node::icon_button(glyph::SUBTRACT, format!("{title}, less"), command("less", &place)),

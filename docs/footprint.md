@@ -42,6 +42,7 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-26 | opening folders instead of Explorer (off) | `C:\Windows` | 16.5 MB | 0.000 % | 2.45 MB | 195 ms; median of 20: 171 ms, from 165 to 197 ms |
 | 2026-12-26 | ZIP files like folders | `C:\Windows` | 17.1 MB | 0.003 % | 2.51 MB | 191 ms; median of 20: 171 ms, from 165 to 211 ms |
 | 2026-12-26 | settings window | `C:\Windows` | 16.5 MB | 0.000 % | 2.63 MB | 195 ms; median of 20: 171 ms, from 166 to 183 ms. The settings window, a process of its own: 17.5 MB while it is open |
+| 2026-12-26 | arranging, rules for folders | `C:\Windows` | 16.6 MB | 0.000 % | 2.67 MB | 197 ms; median of 20: 171 ms, from 166 to 203 ms |
 
 Of the start, about 142 ms are Direct3D making its device, most of it the graphics card's driver being loaded (RTX 4070 Ti, in the shell's shared
 `mochi-windows/src/paint.rs`), and that varies by 35 ms by itself. All of this program's own work is about 25 ms.

@@ -274,7 +274,7 @@ mod tests {
     fn both_come_back_with_the_tab_and_after_a_restart() {
         let mut s = two();
         let session = s.session();
-        let back = State::of_session(session.clone(), Default::default()).unwrap();
+        let back = State::of_session(session.clone(), Default::default(), Default::default()).unwrap();
         assert_eq!((back.session(), back.is_right()), (session, true));
         assert_eq!(back.other().unwrap().here(), Path::new(r"C:\work"));
 

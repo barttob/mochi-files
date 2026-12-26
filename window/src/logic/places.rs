@@ -1,29 +1,60 @@
-//! The places in the sidebar and the user's favourites among them: adding, moving, naming and removing those, by
+//! The places in the sidebar: moving them and taking them away, and adding and naming the user's favourites among them, by
 //! dragging, from a small menu and with the keyboard.
 
 use std::path::{Path, PathBuf};
 
+use files_core::arranged::{Arranged, Kept, with_new};
 use files_core::favourites::{Favourite, Favourites, usual_name};
 use files_services::{Group, Place};
 use mochi_ui::edit::{Editor, Modifiers};
 
-use super::{DRAG, Menu, State, Target, vk};
+use super::{Action, At, DRAG, Menu, State, Target, Tool, vk};
 
-/// A favourite held by the pointer, which carries it once it has moved.
+/// A place held by the pointer, which carries it once it has moved.
 #[derive(Clone, Debug)]
 pub struct Carry {
     pub name: String,
+    /// It stays among those.
+    pub group: Group,
     path: PathBuf,
     /// Where it was taken hold of and where it is, DIPs in the window.
     from: (f32, f32),
     pub at: (f32, f32),
     pub moved: bool,
-    /// Before which favourite it would go, were it let go of here.
+    /// Before which of its group it would go, were it let go of here.
     pub slot: Option<usize>,
 }
 
-/// What can be done with a favourite, each with the key that does the same.
-pub const FAVOURITE_LINES: [(&str, &str); 2] = [("Rename in the sidebar", "F2"), ("Remove from the sidebar", "Delete")];
+/// What the menu is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Of {
+    /// By its folder.
+    Place(PathBuf),
+    Tool(Tool),
+}
+
+/// What can be done with that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Line {
+    Rename,
+    Remove,
+    /// Shows the places again that were taken away.
+    ShowAll,
+    /// Shows the actions, to drag others onto the bar.
+    Others,
+    /// The buttons there are at first.
+    Usual,
+}
+
+impl Line {
+    fn key(self) -> Option<u16> {
+        match self {
+            Self::Rename => Some(vk::F2),
+            Self::Remove => Some(vk::DELETE),
+            _ => None,
+        }
+    }
+}
 
 impl State {
     pub fn favourites(&self) -> Favourites {
@@ -31,31 +62,60 @@ impl State {
         Favourites(own.map(|place| Favourite { name: place.name.clone(), path: place.path.clone() }).collect())
     }
 
-    /// The user's folders and drives have been looked for. The favourites stay.
-    pub fn set_places(&mut self, found: Vec<Place>) {
-        self.arrange(found, self.favourites());
+    /// What the user has put where, to be kept.
+    pub fn arranged(&self) -> Arranged {
+        Arranged { favourites: self.favourites(), places: self.tabs.kept.clone(), bar: self.tool_names() }
     }
 
-    pub fn set_favourites(&mut self, favourites: Favourites) {
-        let found = self.places.iter().filter(|place| place.group != Group::Favourite).cloned().collect();
-        self.arrange(found, favourites);
+    pub fn set_arranged(&mut self, arranged: Arranged) {
+        self.tabs.kept = arranged.places;
+        self.set_tools(arranged.bar);
+        self.set_favourites(arranged.favourites);
+    }
+
+    /// The user's folders and drives have been looked for. The favourites stay.
+    pub fn set_places(&mut self, found: Vec<Place>) {
+        self.tabs.found = found;
+        self.set_favourites(self.favourites());
+    }
+
+    fn kept(&self) -> Vec<Kept> {
+        let found: Vec<PathBuf> = self.tabs.found.iter().map(|place| place.path.clone()).collect();
+        with_new(&self.tabs.kept, &found)
     }
 
     /// Puts the favourites between the user's own folders and the drives. The keyboard stays on its place.
-    fn arrange(&mut self, mut found: Vec<Place>, favourites: Favourites) {
+    pub fn set_favourites(&mut self, favourites: Favourites) {
         let on = self.places.get(self.place).map(|place| place.path.clone());
-        let at = found.iter().take_while(|place| place.group == Group::Own).count();
+        let kept = self.kept();
+        let found = &self.tabs.found;
+        let of = |group: Group| {
+            let shown = kept.iter().filter(|(_, shown)| *shown);
+            shown.filter_map(move |(path, _)| found.iter().find(|place| place.path == *path && place.group == group))
+        };
         let place = |Favourite { name, path }| Place { name, path, group: Group::Favourite };
-        found.splice(at..at, favourites.0.into_iter().map(place));
-        self.places = found;
+        let own = of(Group::Own).cloned().chain(favourites.0.into_iter().map(place));
+        self.places = own.chain(of(Group::Drive).cloned()).collect();
         let found = self.places.iter().position(|place| Some(&place.path) == on.as_ref());
         self.place = found.unwrap_or(self.place).min(self.places.len().saturating_sub(1));
     }
 
+    /// Everything is where it is at first. The favourites stay.
+    pub(super) fn tidy(&mut self) {
+        (self.tabs.kept, self.tabs.tools) = (Vec::new(), None);
+        self.set_favourites(self.favourites());
+    }
+
+    /// Which of its group the place at `index` is.
+    fn in_group(&self, index: usize) -> Option<usize> {
+        let group = self.places.get(index)?.group;
+        Some(self.places[..index].iter().filter(|place| place.group == group).count())
+    }
+
     /// Which favourite the place at `index` is.
     fn favourite(&self, index: usize) -> Option<usize> {
-        let place = self.places.get(index).filter(|place| place.group == Group::Favourite)?;
-        self.favourites().0.iter().position(|favourite| favourite.path == place.path)
+        self.places.get(index).filter(|place| place.group == Group::Favourite)?;
+        self.in_group(index)
     }
 
     /// Folders have other names now, as `now` says. A favourite that was called like its folder still is.
@@ -101,21 +161,47 @@ impl State {
         }
     }
 
-    /// Moves the favourite at the place `index` to before the one at `slot`. The keyboard goes with it.
-    fn move_favourite(&mut self, index: usize, slot: usize) {
-        if let Some(from) = self.favourite(index) {
-            self.place = index;
+    /// Moves the place at `index` to before the one at `slot` of its group. The keyboard goes with it.
+    fn move_place(&mut self, index: usize, slot: usize) {
+        let Some(from) = self.in_group(index) else { return };
+        (self.place, self.bring_place) = (index, true);
+        if self.favourite(index).is_some() {
             let mut favourites = self.favourites();
             favourites.put(from, slot);
-            self.set_favourites(favourites);
-            self.bring_place = true;
+            return self.set_favourites(favourites);
         }
+        let Place { path, group, .. } = self.places[index].clone();
+        let shown: Vec<&PathBuf> =
+            self.places.iter().filter(|place| place.group == group).map(|place| &place.path).collect();
+        let (other, after) = match shown.get(slot) {
+            Some(before) => (*before, 0),
+            None => (shown[shown.len() - 1], 1),
+        };
+        if *other == path {
+            return;
+        }
+        let mut kept = self.kept();
+        kept.retain(|(known, _)| *known != path);
+        let at = kept.iter().position(|(known, _)| known == other).map_or(kept.len(), |at| at + after);
+        kept.insert(at, (path, true));
+        self.tabs.kept = kept;
+        self.set_favourites(self.favourites());
     }
 
-    fn remove_favourite(&mut self, index: usize) {
+    /// Takes the place at `index` out of the sidebar. A favourite is then forgotten; the others come back when asked for.
+    fn remove_place(&mut self, index: usize) {
         if let Some(at) = self.favourite(index) {
-            self.change_favourites(|all| drop(all.remove(at)));
+            return self.change_favourites(|all| drop(all.remove(at)));
         }
+        let Some(Place { name, path, .. }) = self.places.get(index).cloned() else { return };
+        let mut kept = self.kept();
+        kept.iter_mut().filter(|(known, _)| *known == path).for_each(|(_, shown)| *shown = false);
+        self.tabs.kept = kept;
+        self.set_favourites(self.favourites());
+        let words = self.action_words(Action::Tidy);
+        self.did(format!(
+            "{name} is out of the sidebar. A right click on another place, or \"{words}\" on Ctrl+K, brings it back"
+        ));
     }
 
     fn name_place(&mut self, index: usize) {
@@ -142,85 +228,123 @@ impl State {
         (place.group == Group::Favourite && place.path == *path).then_some(name)
     }
 
-    /// Opens the menu of the place at `index`, when it is a favourite.
+    /// Opens the menu of the place at `index`.
     pub(super) fn open_menu(&mut self, index: usize) {
-        if self.favourite(index).is_some() {
-            self.menu = Some(Menu::Favourite { path: self.places[index].path.clone(), line: 0 });
+        if let Some(place) = self.places.get(index) {
+            self.menu = Some(Menu::Lines { of: Of::Place(place.path.clone()), line: 0 });
         }
     }
 
-    /// The place the menu is of, and the line of it with the keyboard.
-    pub fn menu_at(&self) -> Option<(usize, usize)> {
-        let Some(Menu::Favourite { path, line }) = &self.menu else { return None };
-        let found = self.places.iter().position(|place| place.group == Group::Favourite && place.path == *path);
-        found.map(|index| (index, *line))
+    /// What the menu is about, the target that has it, and the line with the keyboard.
+    pub fn menu_at(&self) -> Option<(String, Target, usize)> {
+        let Some(Menu::Lines { of, line }) = &self.menu else { return None };
+        Some(match of {
+            Of::Place(path) => {
+                let index = self.places.iter().position(|place| place.path == *path)?;
+                (self.places[index].name.clone(), Target::Place(index), *line)
+            }
+            Of::Tool(tool) => (self.tool_words(*tool), tool.target(), *line),
+        })
+    }
+
+    /// Its lines, each with its words and the key that does the same.
+    pub fn menu_lines(&self) -> Vec<(Line, &'static str, &'static str)> {
+        let mut out = Vec::new();
+        match &self.menu {
+            Some(Menu::Lines { of: Of::Place(path), .. }) => {
+                if self.places.iter().any(|place| place.group == Group::Favourite && place.path == *path) {
+                    out.push((Line::Rename, "Rename in the sidebar", "F2"));
+                }
+                out.push((Line::Remove, "Take out of the sidebar", "Delete"));
+                if self.tabs.kept.iter().any(|(_, shown)| !shown) {
+                    out.push((Line::ShowAll, "Show all places again", ""));
+                }
+            }
+            Some(Menu::Lines { of: Of::Tool(_), .. }) => {
+                out.push((Line::Remove, "Take off the bar", "Delete"));
+                out.push((Line::Others, "Others, to drag here…", ""));
+                if self.tabs.tools.is_some() {
+                    out.push((Line::Usual, "The usual buttons", ""));
+                }
+            }
+            _ => {}
+        }
+        out
     }
 
     /// Does what this line of the menu says.
     pub(super) fn choose_line(&mut self, line: usize) {
-        let at = self.menu_at();
-        self.menu = None;
-        match (at, line) {
-            (Some((index, _)), 0) => self.name_place(index),
-            (Some((index, _)), 1) => self.remove_favourite(index),
+        let what = self.menu_lines().get(line).map(|(what, ..)| *what);
+        let place =
+            self.menu_at().and_then(|(_, target, _)| if let Target::Place(at) = target { Some(at) } else { None });
+        let of = if let Some(Menu::Lines { of, .. }) = self.menu.take() { of } else { return };
+        match (what, of, place) {
+            (Some(Line::Rename), _, Some(index)) => self.name_place(index),
+            (Some(Line::Remove), _, Some(index)) => self.remove_place(index),
+            (Some(Line::Remove), Of::Tool(tool), _) => self.take_off(tool),
+            (Some(Line::ShowAll), ..) => {
+                self.tabs.kept.iter_mut().for_each(|(_, shown)| *shown = true);
+                self.set_favourites(self.favourites());
+            }
+            (Some(Line::Others), ..) => self.show_actions(At::Middle),
+            (Some(Line::Usual), ..) => self.tabs.tools = None,
             _ => {}
         }
     }
 
     /// A key while the menu is open. False when it means what it always does.
     pub(super) fn menu_key(&mut self, key: u16, held: Modifiers) -> bool {
-        let Some(Menu::Favourite { line, .. }) = &mut self.menu else { return false };
+        let lines = self.menu_lines();
+        let Some(Menu::Lines { line, .. }) = &mut self.menu else { return false };
         match key {
             _ if held.ctrl || held.alt => {
                 self.menu = None;
                 return false;
             }
             vk::UP => *line = line.saturating_sub(1),
-            vk::DOWN => *line = (*line + 1).min(FAVOURITE_LINES.len() - 1),
+            vk::DOWN => *line = (*line + 1).min(lines.len() - 1),
             vk::ENTER => {
                 let line = *line;
                 self.choose_line(line);
             }
-            vk::F2 => self.choose_line(0),
-            vk::DELETE => self.choose_line(1),
-            _ => self.menu = None,
+            _ => match lines.iter().position(|(what, ..)| what.key() == Some(key)) {
+                Some(line) => self.choose_line(line),
+                None => self.menu = None,
+            },
         }
         true
     }
 
-    /// A key while the keyboard is among the places. False when it is not for the favourite there.
-    pub(super) fn favourite_key(&mut self, key: u16, held: Modifiers) -> bool {
-        let Some(at) = self.favourite(self.place) else { return false };
+    /// A key while the keyboard is among the places. False when it is not for the one there.
+    pub(super) fn place_key(&mut self, key: u16, held: Modifiers) -> bool {
+        let Some(at) = self.in_group(self.place) else { return false };
         match key {
             vk::F2 => self.name_place(self.place),
-            vk::DELETE => self.remove_favourite(self.place),
+            vk::DELETE => self.remove_place(self.place),
             vk::MENU => self.open_menu(self.place),
-            vk::UP if held.ctrl => self.move_favourite(self.place, at.saturating_sub(1)),
-            vk::DOWN if held.ctrl => self.move_favourite(self.place, at + 2),
+            vk::UP if held.ctrl => self.move_place(self.place, at.saturating_sub(1)),
+            vk::DOWN if held.ctrl => self.move_place(self.place, at + 2),
             _ => return false,
         }
         true
     }
 
-    /// The left button came down at `at` on a favourite, which opens once it is up again. False for anything else.
+    /// The left button came down at `at` on a place, which opens once it is up again. False for anything else.
     pub fn hold_place(&mut self, target: &Target, at: (f32, f32)) -> bool {
         let Target::Place(index) = *target else { return false };
-        if self.favourite(index).is_none() {
-            return false;
-        }
+        let Some(place) = self.places.get(index).cloned() else { return false };
         self.notice = None;
         self.end_naming();
         self.typing = None;
         self.picking = None;
         self.menu = None;
         self.question = None;
-        let place = &self.places[index];
-        self.carry =
-            Some(Carry { name: place.name.clone(), path: place.path.clone(), from: at, at, moved: false, slot: None });
+        let Place { name, path, group } = place;
+        self.carry = Some(Carry { name, group, path, from: at, at, moved: false, slot: None });
         true
     }
 
-    /// The pointer moved to `at` while it holds a favourite, over the place for one before that at `slot`.
+    /// The pointer moved to `at` while it holds a place, over that for one before the one at `slot` of its group.
     /// Whether that shows.
     pub fn drag_carry(&mut self, at: (f32, f32), slot: Option<usize>) -> bool {
         let Some(carry) = &mut self.carry else { return false };
@@ -229,15 +353,15 @@ impl State {
         carry.moved
     }
 
-    /// The button is up: the favourite goes where it was carried. Gives the place that was only clicked.
+    /// The button is up: the place goes where it was carried. Gives the place that was only clicked.
     pub fn drop_carry(&mut self) -> Option<usize> {
         let carry = self.carry.take()?;
-        let index = self.places.iter().position(|p| p.group == Group::Favourite && p.path == carry.path);
+        let index = self.places.iter().position(|p| p.group == carry.group && p.path == carry.path);
         if !carry.moved {
             return index;
         }
         if let (Some(slot), Some(index)) = (carry.slot, index) {
-            self.move_favourite(index, slot);
+            self.move_place(index, slot);
         }
         None
     }
@@ -316,7 +440,7 @@ mod tests {
         let clicked = s.drop_carry().unwrap();
         assert_eq!(s.press(&Target::Place(clicked), 1, NONE), Some(Ask::Read));
         assert_eq!(s.here(), Path::new(r"C:\work\c"));
-        assert!(!s.hold_place(&Target::Place(0), (0.0, 0.0)), "Home opens at once");
+        assert!(!s.hold_place(&Target::Row(0), (0.0, 0.0)));
     }
 
     #[test]
@@ -348,10 +472,8 @@ mod tests {
         s.key(vk::DELETE, NONE);
         assert_eq!((all(&s).as_str(), s.place), ("Home a b c Disk", 2), "on what took its place");
         s.key(vk::HOME, NONE);
-        for key in [vk::DELETE, vk::F2, vk::MENU] {
-            s.key(key, NONE);
-        }
-        assert!(all(&s) == "Home a b c Disk" && s.field().is_none() && s.menu.is_none(), "Home is no favourite");
+        s.key(vk::F2, NONE);
+        assert!(s.field().is_none(), "Home has its own name");
     }
 
     #[test]
@@ -359,15 +481,14 @@ mod tests {
         let mut s = state();
         s.key(vk::A, CTRL);
         s.key(vk::D, BOTH);
-        s.press_right(Some(&Target::Place(0)));
-        assert!(s.menu_at().is_none());
+        let at = |s: &State| s.menu_at().map(|(_, target, line)| (target, line));
         s.press_right(Some(&Target::Place(2)));
-        assert_eq!(s.menu_at(), Some((2, 0)));
+        assert_eq!(at(&s), Some((Target::Place(2), 0)));
         // The drives are looked for again, and there is one more folder of the user's.
         let mut more = found();
         more.insert(1, Place { name: "Music".into(), path: r"C:\me\Music".into(), group: Group::Own });
         s.set_places(more);
-        assert_eq!(s.menu_at(), Some((3, 0)));
+        assert_eq!(at(&s), Some((Target::Place(3), 0)));
         s.key(vk::DOWN, NONE);
         s.key(vk::ENTER, NONE);
         assert_eq!((all(&s).as_str(), s.menu.is_none()), ("Home Music a c Disk", true));
@@ -381,6 +502,44 @@ mod tests {
             s.press(&end, 1, NONE);
             assert!(s.menu.is_none(), "{end:?}");
         }
+    }
+
+    #[test]
+    fn every_place_moves_in_its_group_and_goes_and_comes_back() {
+        let mut s = state();
+        let more = |s: &mut State, drives: &[&str]| {
+            let own = [("Home", r"C:\me"), ("Music", r"C:\m"), ("Videos", r"C:\v")].map(|(n, p)| (n, p, Group::Own));
+            let drives = drives.iter().map(|name| (*name, *name, Group::Drive));
+            let place =
+                |(name, path, group): (&str, &str, Group)| Place { name: name.into(), path: path.into(), group };
+            s.set_places(own.into_iter().chain(drives).map(place).collect());
+        };
+        more(&mut s, &["C", "E"]);
+        assert!(s.arranged().is_usual());
+        assert!(s.hold_place(&Target::Place(2), (0.0, 0.0)));
+        s.drag_carry((0.0, 50.0), Some(0));
+        assert_eq!((s.drop_carry(), all(&s).as_str()), (None, "Videos Home Music C E"));
+        s.key(vk::TAB, NONE);
+        s.place = 4;
+        s.key(vk::UP, CTRL);
+        s.key(vk::UP, CTRL);
+        assert_eq!((all(&s).as_str(), s.place), ("Videos Home Music E C", 3), "not past its group");
+        s.place = 1;
+        s.key(vk::DELETE, NONE);
+        assert!(all(&s) == "Videos Music E C" && s.notice.is_some());
+        more(&mut s, &["C", "D"]);
+        assert_eq!(all(&s), "Videos Music C D");
+        // Another window, and the drive is there again.
+        let mut other = state();
+        other.set_arranged(Arranged::read(&s.arranged().write()).unwrap());
+        more(&mut other, &["C", "D", "E"]);
+        assert_eq!(all(&other), "Videos Music E C D");
+        other.press_right(Some(&Target::Place(0)));
+        assert_eq!(other.menu_lines().len(), 2);
+        other.press(&Target::Line(1), 1, NONE);
+        assert_eq!(all(&other), "Videos Home Music E C D");
+        other.act(Action::Tidy);
+        assert!(all(&other) == "Home Music Videos C D E" && other.arranged().is_usual());
     }
 
     #[test]

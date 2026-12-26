@@ -41,3 +41,5 @@ and hold here too unless one here says otherwise.
 | [0033](0033-instead-of-explorer.md) | Folders open here instead of in Explorer when the user says so, and as before when they say that | Accepted |
 | [0034](0034-archives.md) | ZIP files open like folders to look into and copy out of, and are never written to | Accepted |
 | [0035](0035-settings-window.md) | The settings have a window of their own, in a process of its own | Accepted |
+| [0036](0036-arranging.md) | The sidebar and the bar are arranged by dragging, right on the window | Accepted |
+| [0037](0037-rules.md) | Rules say how folders are shown, by what is in them or where they are | Accepted |

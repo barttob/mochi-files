@@ -2,6 +2,7 @@
 //! `Ask`.
 
 mod actions;
+mod bar;
 mod change;
 mod clash;
 mod clip;
@@ -15,6 +16,7 @@ mod places;
 mod preview;
 mod programs;
 mod question;
+mod ruled;
 mod search;
 mod tabs;
 
@@ -29,6 +31,7 @@ use files_core::changes::{Change, Mark, apply, merge};
 use files_core::config::Config;
 use files_core::entry::{Column, Counted, Entry, Order, sort, starting_with};
 use files_core::history::{History, Step};
+use files_core::rules::Rule;
 use files_core::typed;
 use files_core::views::{Kind, View, Views};
 use files_services::shell::Wish;
@@ -38,11 +41,12 @@ use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
 pub(crate) use actions::command_words;
 pub use actions::{Action, At, Menu};
+pub use bar::{Hand, Tool};
 pub use clash::Taken;
 pub use drag::{Drag, Wants};
 pub use going::Going;
 pub use many::{Many, Part};
-pub use places::{Carry, FAVOURITE_LINES};
+pub use places::{Carry, Line, Of};
 pub use preview::Preview;
 pub use programs::Programs;
 pub use question::Question;
@@ -89,6 +93,7 @@ mod vk {
     pub const THREE: u16 = 0x33;
     pub const SIX: u16 = 0x36;
     pub const A: u16 = 0x41;
+    pub const B: u16 = 0x42;
     pub const C: u16 = 0x43;
     pub const D: u16 = 0x44;
     pub const F: u16 = 0x46;
@@ -140,7 +145,7 @@ pub enum Target {
     /// The panel in which columns are chosen, and a line in it by its index: the columns, then the usual ones.
     Picker,
     Pick(usize),
-    /// The menu of a favourite, and a line in it by its index.
+    /// The menu of a place or a button, and a line in it by its index.
     Menu,
     Line(usize),
     /// The list of actions, and one in it.
@@ -195,6 +200,8 @@ pub enum Target {
     NewTab,
     /// Shows the folder as a grid, in columns, or as rows again.
     Kind,
+    /// Another button of the bar.
+    Tool(Action),
     /// Shows two folders side by side.
     Split,
     /// Closes the one of two folders this is in.
@@ -464,8 +471,14 @@ pub struct State {
     pub question: Option<Question>,
     /// What was cut here, for as long as it is on the clipboard.
     cut: Option<Arc<clip::Cut>>,
-    /// The pointer holds a favourite.
+    /// The pointer holds a place, or a button of the bar.
     pub carry: Option<Carry>,
+    pub hand: Option<Hand>,
+    /// The rule for how this folder is shown, whether it is still to be found out if there is one, and whether the user
+    /// has shown it in a way of its own, which goes before.
+    rule: Option<Rule>,
+    unruled: bool,
+    own: bool,
     pub area: Area,
     pub config: Config,
     /// The folder being read is another one than that of `entries`.
@@ -540,6 +553,10 @@ impl State {
             question: None,
             cut: None,
             carry: None,
+            hand: None,
+            rule: None,
+            unruled: true,
+            own: false,
             area: Area::default(),
             config: Config::default(),
             arriving: true,
@@ -614,7 +631,8 @@ impl State {
         }
         self.leave_search();
         let left = (self.kind == Kind::Columns).then(|| self.leave());
-        let view = self.views.of(self.here());
+        self.forget_rule();
+        let view = self.dress(self.views.of(self.here()));
         self.order = view.order;
         // Columns stay until another view is chosen, or every step would end them.
         if self.coming != Kind::Columns {
@@ -951,10 +969,10 @@ impl State {
         self.hold = Some(Hold { from: at, to: at, add: held.ctrl || held.shift, framing: false });
     }
 
-    /// Whether the pointer drags a frame, the scroll bar, a tab, a column or a favourite, or holds a name.
+    /// Whether the pointer drags a frame, the scroll bar, a tab, a column, a place or a button, or holds a name.
     pub fn is_held(&self) -> bool {
         let list = self.hold.is_some() || self.lift.is_some() || self.grip.is_some();
-        list || self.tabs.held || self.head.is_some() || self.carry.is_some()
+        list || self.tabs.held || self.head.is_some() || self.carry.is_some() || self.hand.is_some()
     }
 
     /// The pointer moved to `at` with the button down. False when that changes nothing.
@@ -1006,7 +1024,7 @@ impl State {
         self.lift = None;
         self.grip = None;
         self.head = None;
-        self.carry = None;
+        (self.carry, self.hand) = (None, None);
         self.tabs.held = false;
     }
 
@@ -1020,12 +1038,19 @@ impl State {
         if let Some(other) = &mut self.other {
             other.set_config(config.clone());
         }
-        let reads = config.view.hidden != self.config.view.hidden;
+        let ruled = config.rules != self.config.rules;
+        let reads = ruled || config.view.hidden != self.config.view.hidden;
         // Views that are not remembered any more still hold until the window closes.
         let first = self.goal / self.row();
         self.neighbours_mut().for_each(|near| near.config = config.clone());
         self.config = config;
         self.scroll_to(first * self.row());
+        if ruled {
+            self.forget_rule();
+            let own = self.own.then_some(View { kind: self.coming, order: self.order });
+            let view = self.dress(own);
+            self.wear(view);
+        }
         reads.then(|| self.refresh_all())
     }
 
@@ -1102,9 +1127,10 @@ impl State {
     }
 
     fn remember(&mut self) {
-        let here = self.history.here();
-        let kind = if self.coming == Kind::Columns { self.views.of(here).kind } else { self.coming };
-        self.views.set(here, View { kind, order: self.order });
+        let (here, usual) = (self.history.here(), self.usual());
+        let kind = if self.coming == Kind::Columns { self.views.of(here).unwrap_or(usual).kind } else { self.coming };
+        self.views.set(here, View { kind, order: self.order }, usual);
+        self.own = self.views.of(here).is_some();
     }
 
     /// How many entries are beside one another.
@@ -1531,6 +1557,7 @@ impl State {
                 self.set_kind(self.next_kind());
                 None
             }
+            Target::Tool(action) => self.act(*action),
             Target::Split => self.split(),
             Target::ClosePane => self.close_pane(),
             Target::Step(step) => self.step(*step),
@@ -1619,7 +1646,7 @@ impl State {
                 return None;
             }
             (_, true) => return None,
-            (vk::ESCAPE, _) if self.carry.take().is_some() => return None,
+            (vk::ESCAPE, _) if self.carry.take().is_some() || self.hand.take().is_some() => return None,
             (vk::ESCAPE, _) => {
                 if self.frame().is_some() {
                     self.cancel_frame()
@@ -1695,7 +1722,7 @@ impl State {
         match self.area {
             _ if key == vk::TAB => self.next_area(held.shift),
             Area::Places => {
-                if self.favourite_key(key, held) {
+                if self.place_key(key, held) {
                     return None;
                 }
                 self.bring_place = true;
@@ -1775,7 +1802,7 @@ impl State {
             return None;
         }
         match self.menu {
-            Some(Menu::Favourite { line, .. }) => {
+            Some(Menu::Lines { line, .. }) => {
                 if ch == ' ' {
                     self.choose_line(line);
                 }

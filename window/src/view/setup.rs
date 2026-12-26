@@ -34,7 +34,8 @@ pub(crate) fn look(
     let ops = DrawOp::wash(RectF::new(0.0, 0.0, width, height), 0.0, theme);
     let look = Look { ops, ..Look::default() };
     let columns = Columns::default();
-    let mut draw = Draw { frame: &frame, theme, measure, look, columns, two: false, there: false, near: None };
+    let mut draw =
+        Draw { frame: &frame, theme, measure, look, columns, tools: Vec::new(), two: false, there: false, near: None };
     let p = theme.palette;
     let mut hits = Vec::new();
 

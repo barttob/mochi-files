@@ -8,11 +8,13 @@ use serde::Deserialize;
 use toml::Spanned;
 
 use crate::keys::Keys;
+use crate::rules::Rules;
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
     pub view: View,
+    pub rules: Rules,
     pub tabs: Tabs,
     pub find: Find,
     pub shell: Shell,
@@ -101,6 +103,7 @@ impl Config {
             return Err(ConfigError::at(text, at, format!("row_height must be from 24 to 64, not {height}")));
         }
         config.keys.check().map_err(|(at, problem)| ConfigError::at(text, at, problem))?;
+        config.rules.check().map_err(|(at, problem)| ConfigError::at(text, at, problem))?;
         Ok(config)
     }
 }
@@ -117,6 +120,13 @@ pub const TEMPLATE: &str = "\
 # thumbnails = true             # in a grid, pictures, films and PDFs show what is in them
 # preview = false               # what is in the file under the cursor, beside the list; Alt+P does it for one window
 # archives = true               # ZIP files open like folders; false leaves them to their program
+
+# [rules]                       # for folders you have not shown in another way; docs/config.md says what they can say
+# pictures = \"\"               # when most files are that, for one \"grid\" or \"grid by modified down\"
+# films = \"\"
+# music = \"\"
+# documents = \"\"
+# \"C:\\\\Scans\" = \"\"           # a folder and those in it, for one \"rows by modified down with modified size\"
 
 # [tabs]
 # restore = true                # open the tabs of the last window again
@@ -159,6 +169,9 @@ mod tests {
             .replace("# remember", "remember")
             .replace("# thumbnails", "thumbnails")
             .replace("# preview", "preview")
+            .replace("# pictures", "pictures")
+            .replace("# music", "music")
+            .replace("# \"C:", "\"C:")
             .replace("# restore", "restore")
             .replace("# sidebar", "sidebar")
             .replace("# index", "index")
@@ -172,6 +185,7 @@ mod tests {
         assert_eq!(written.view.remember, default.view.remember);
         assert_eq!((written.view.thumbnails, written.view.preview), (true, false));
         assert_eq!((&written.shell, &written.updates), (&default.shell, &default.updates));
+        assert!(written.rules.is_empty() && !written.rules.look_inside());
         assert_eq!((&written.find, written.find.index), (&default.find, false));
         assert!(crate::keys::COMMANDS.iter().all(|(name, _)| written.keys.of(name) == default.keys.of(name)));
         assert_eq!(written.view.row_height.get_ref(), default.view.row_height.get_ref());
