@@ -103,7 +103,8 @@ reports and the privacy page are there.
 - [x] Undo and redo of all of these
 - [x] "In use by" and "not enough rights" say who, and what is left can be tried again
     - [ ] Tried with Office and on a server
-- [ ] What is left for lack of rights done as administrator, in a process started for just that
+- [x] What is left for lack of rights done as administrator, in a process started for just that
+    - [ ] A no to Windows' question, and an account that needs another one's password, tried by hand
 - [ ] Many small files at the same time, on drives that gain by it
 
 ### Tests that must pass, automatically

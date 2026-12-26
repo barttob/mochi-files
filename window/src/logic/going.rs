@@ -30,13 +30,14 @@ impl Going {
     fn new(job: &Job) -> Self {
         let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
         let to = |paths: &[PathBuf], into: &Path| format!("{} to {}", question::what(paths), name(into));
-        let (words, what) = match job {
+        let (words, what) = match job.inner() {
             Job::NewFolder(folder) | Job::NewFile(folder) => ("Making something new", format!("in {}", name(folder))),
             Job::Rename { from, .. } => ("Renaming", name(from)),
             Job::Delete { paths, .. } => ("Deleting", question::what(paths)),
             Job::Copy { paths, into } => ("Copying", to(paths, into)),
             Job::Move { paths, into, .. } => ("Moving", to(paths, into)),
-            Job::Undo => ("Undoing", String::new()),
+            // One in another makes no sense.
+            Job::Undo | Job::AsAdmin(_) => ("Undoing", String::new()),
             Job::Redo => ("Doing again", String::new()),
         };
         Self { number: None, words, what, step: None, waits: false, paused: false, late: false }

@@ -250,7 +250,7 @@ impl Draft<'_> {
         }
         let several = state.going().count() > 1;
         let mut buttons = vec![
-            (Target::Again, Subject::Again, "Try again".to_string()),
+            (Target::Again, Subject::Again, state.again_words().to_string()),
             (Target::ShowJobs, Subject::ShowJobs, "Show all jobs".into()),
         ];
         for going in state.going() {
@@ -695,7 +695,7 @@ fn remark(state: &State, frame: &Frame) -> Option<String> {
         return Some(format!("{} {}. {}", Question::TITLE, question.what, question.more));
     }
     if let Some(notice) = &state.notice {
-        let more = if state.may_try_again() { ". Ctrl+R tries again" } else { "" };
+        let more = if state.may_try_again() { format!(". {}: Ctrl+R", state.again_words()) } else { String::new() };
         return Some(format!("{notice}{more}"));
     }
     if let Some(typing) = &state.typing {

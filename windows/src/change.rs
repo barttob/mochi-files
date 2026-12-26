@@ -26,6 +26,17 @@ pub struct Id {
     index: u64,
 }
 
+impl Id {
+    /// To send it to another process, which `from_parts` makes it from again.
+    pub fn parts(self) -> (u32, u64) {
+        (self.volume, self.index)
+    }
+
+    pub fn from_parts((volume, index): (u32, u64)) -> Self {
+        Self { volume, index }
+    }
+}
+
 /// Why a file was left as it is.
 #[derive(Debug)]
 pub enum Refused {
@@ -91,14 +102,14 @@ fn set<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, info: *const T, size: u
     unsafe { SetFileInformationByHandle(HANDLE(file.as_raw_handle()), class, info.cast(), size as u32) }.map_err(error)
 }
 
-/// Which file `path` is.
+/// Which file `path` is. Takes no more than the right to look at it.
 pub fn id(path: &Path) -> io::Result<Id> {
-    look(&open(path, all())?).map(|(id, _)| id)
+    look(&crate::access::open(path, FILE_READ_ATTRIBUTES.0)?).map(|(id, _)| id)
 }
 
 /// The number of the drive that `path` is on.
 pub fn drive(path: &Path) -> io::Result<u32> {
-    look(&crate::access::open(path, FILE_READ_ATTRIBUTES.0)?).map(|(id, _)| id.volume)
+    id(path).map(|id| id.volume)
 }
 
 /// Gives the file, folder or link at `from` the path `to` on the same drive, when it is the one `expected`. Fails with

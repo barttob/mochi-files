@@ -2,10 +2,12 @@
 //!
 //! The rules are in docs/decisions/0015-changing-files.md. Nothing is ever replaced without having asked.
 
+mod admin;
 mod board;
 mod bring;
 #[cfg(test)]
 mod torn;
+mod wire;
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -20,7 +22,9 @@ use files_windows::bin::{self, Fate};
 use files_windows::change::{self, Id, Refused, exact};
 use files_windows::holders::{self, Why};
 
-use board::Step as Last;
+pub use admin::ROLE;
+pub(crate) use admin::{Talk, help, run as run_as_admin};
+use board::Last;
 pub(crate) use board::{Board, Turn};
 use bring::Pair;
 pub use bring::{Answer, Clash, Replace, Reply};
@@ -41,6 +45,8 @@ const ERROR_FILE_TOO_LARGE: i32 = 223;
 /// Windows' word for a copy that was told to stop.
 const ERROR_REQUEST_ABORTED: i32 = 1235;
 const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+/// Said by the helper that puts files into the bin.
+const ERROR_TIMEOUT: i32 = 1460;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -70,6 +76,18 @@ pub enum Job {
     /// Undo the last job, and do the last one undone again.
     Undo,
     Redo,
+    /// This one, by a helper with an administrator's rights, once the user has said yes to Windows.
+    AsAdmin(Box<Job>),
+}
+
+impl Job {
+    /// What it does, whoever does it.
+    pub fn inner(&self) -> &Self {
+        match self {
+            Self::AsAdmin(job) => job,
+            job => job,
+        }
+    }
 }
 
 /// What came of a job.
@@ -185,6 +203,10 @@ pub(crate) struct Changer<'a> {
     of: u64,
     /// What of the last job may go well when it is tried again.
     again: Option<Job>,
+    /// This process has an administrator's rights, so that nobody can offer more.
+    admin: bool,
+    /// What went wrong did so for lack of rights.
+    rights: bool,
 }
 
 /// What went wrong with which file.
@@ -198,11 +220,19 @@ struct Problem {
     stopped: bool,
     /// Whether to find out who has this file open, or whose it is. That takes a moment, so only for what is said.
     look: Option<PathBuf>,
+    /// An administrator could do it, as far as is known without looking.
+    rights: bool,
+}
+
+/// A problem as it is told, and whether an administrator could do better.
+struct Said {
+    words: String,
+    rights: bool,
 }
 
 impl Problem {
     fn new(words: impl Into<String>, passing: bool) -> Self {
-        Self { before: String::new(), words: words.into(), passing, stopped: false, look: None }
+        Self { before: String::new(), words: words.into(), passing, stopped: false, look: None, rights: false }
     }
 
     fn after(self, before: &str) -> Self {
@@ -210,9 +240,11 @@ impl Problem {
     }
 
     /// The whole of it, for people.
-    fn said(&self) -> String {
-        let found = self.look.as_deref().and_then(|path| because(path, holders::why(path)));
-        format!("{}{}", self.before, found.as_ref().unwrap_or(&self.words))
+    fn said(&self) -> Said {
+        let why = self.look.as_deref().map(|path| (path, holders::why(path)));
+        let rights = self.rights && !matches!(why, Some((_, Why::Open { .. })));
+        let found = why.and_then(|(path, why)| because(path, why));
+        Said { words: format!("{}{}", self.before, found.as_ref().unwrap_or(&self.words)), rights }
     }
 }
 
@@ -258,7 +290,20 @@ impl<'a> Changer<'a> {
         board: Arc<Board>,
         before: u64,
     ) -> Self {
-        Self { bin, rename, step, stopped, ask, large, board, at: before, of: 0, again: None }
+        Self {
+            bin,
+            rename,
+            step,
+            stopped,
+            ask,
+            large,
+            board,
+            at: before,
+            of: 0,
+            again: None,
+            admin: false,
+            rights: false,
+        }
     }
 
     /// `done` can be undone from now on.
@@ -270,15 +315,31 @@ impl<'a> Changer<'a> {
         self.board.history(|history| history.put_redo(at, done));
     }
 
-    /// What of the last job did not go, but may when it is tried again.
+    /// What of the last job did not go, but may when it is tried again, or tried with an administrator's rights.
     pub(crate) fn again(&mut self) -> Option<Job> {
-        self.again.take()
+        match self.again.take()? {
+            // There is no more to be had.
+            _ if self.rights && self.admin => None,
+            job if self.rights => Some(Job::AsAdmin(Box::new(job))),
+            job => Some(job),
+        }
+    }
+
+    /// Whether this process has an administrator's rights.
+    pub(crate) fn is_admin(&mut self, admin: bool) {
+        self.admin = admin;
+    }
+
+    fn say(&mut self, said: Option<Said>) -> Option<String> {
+        let Said { words, rights } = said?;
+        self.rights = rights;
+        Some(words)
     }
 
     /// Does `job`. `let_go` has the window stop watching what is below a folder, and says whether it did.
     pub(crate) fn run(&mut self, job: Job, let_go: &dyn Fn(&Path) -> bool) -> Told {
         self.at += 1;
-        self.again = None;
+        (self.again, self.rights) = (None, false);
         let done = match &job {
             Job::NewFolder(folder) => self.new_one(folder, true),
             Job::NewFile(folder) => self.new_one(folder, false),
@@ -294,7 +355,7 @@ impl<'a> Changer<'a> {
             Job::Delete { paths, for_good: true } => {
                 // What was undone before may have been about these.
                 self.board.history(|history| history.clear_redo(self.at));
-                let told = erase_all(paths);
+                let told = self.erase_all(paths);
                 self.again = still(paths, &told, true);
                 Ok(told)
             }
@@ -308,18 +369,21 @@ impl<'a> Changer<'a> {
             }
             Job::Undo => self.undo(let_go),
             Job::Redo => self.redo(let_go),
+            // With what rights is not for this to say.
+            Job::AsAdmin(job) => return self.run((**job).clone(), let_go),
         };
-        done.unwrap_or_else(|problem| Told::Refused { job, problem: problem.said() })
+        done.unwrap_or_else(|problem| {
+            let problem = self.say(Some(problem.said())).unwrap_or_default();
+            // Another name is typed again; only somebody with more rights can do more about the same.
+            if self.rights && matches!(job, Job::NewFolder(_) | Job::NewFile(_) | Job::Rename { .. }) {
+                self.again = Some(job.clone());
+            }
+            Told::Refused { job, problem }
+        })
     }
 
-    /// The file that was `old` is `new`: made again, or numbered anew by its drive. All steps that are about it are now
-    /// about that.
     fn became(&mut self, old: Id, new: Id) {
-        self.board.history(|history| {
-            for id in history.all().flat_map(Done::ids).filter(|id| **id == old) {
-                *id = new;
-            }
-        });
+        self.board.history(|history| history.turn(old, new));
     }
 
     /// Puts files into the bin, and says what became of each. Folders that this program watches something in are let go of.
@@ -369,7 +433,7 @@ impl<'a> Changer<'a> {
                 }
             }
         }
-        let problem = several(count, &problems, "deleted");
+        let problem = self.say(several(count, &problems, "deleted"));
         let told = Told::Deleted { gone, no_bin, back: Vec::new(), problem };
         (told, (!all.is_empty()).then_some(Done::Binned(all)))
     }
@@ -408,7 +472,7 @@ impl<'a> Changer<'a> {
         if !done.is_empty() {
             self.put_redo(self.at, Done::Binned(done));
         }
-        Ok(Told::Restored { back, problem: several(count, &problems, "brought back whole") })
+        Ok(Told::Restored { back, problem: self.say(several(count, &problems, "brought back whole")) })
     }
 
     /// Gives a file another path on its drive. A folder that this program watches something in is let go of first.
@@ -451,7 +515,7 @@ impl<'a> Changer<'a> {
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                     let folder = shown(folder) + &whose(folder);
                     let words = format!("Windows does not let you make anything in {folder}");
-                    return Err(Problem::new(words, true));
+                    return Err(Problem { rights: true, ..Problem::new(words, true) });
                 }
                 Err(error) => return Err(problem(folder, None, error.into())),
                 Ok(()) => {
@@ -588,33 +652,36 @@ fn still(paths: &[PathBuf], told: &Told, for_good: bool) -> Option<Job> {
     (!paths.is_empty()).then_some(Job::Delete { paths, for_good })
 }
 
-/// Deletes files for good, folders with all that is in them. Links go, not what they point to.
-fn erase_all(paths: &[PathBuf]) -> Told {
-    let (mut gone, mut problems) = (Vec::new(), Vec::new());
-    for path in paths {
-        match erase(path) {
-            Ok(()) => gone.push(path.clone()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && !fs::exists(exact(path)).unwrap_or(true) => {
-                gone.push(path.clone());
-            }
-            Err(error) => {
-                let problem = problem(path, None, error.into());
-                let folder = entry(path).is_ok_and(|entry| entry.folder);
-                // Some of what was in it is gone by now, and that must not go unsaid.
-                let before = if folder { format!("{} is not deleted whole. ", shown(path)) } else { String::new() };
-                problems.push(problem.after(&before));
+impl Changer<'_> {
+    /// Deletes files for good, folders with all that is in them. Links go, not what they point to.
+    fn erase_all(&mut self, paths: &[PathBuf]) -> Told {
+        let (mut gone, mut problems) = (Vec::new(), Vec::new());
+        for path in paths {
+            match erase(path) {
+                Ok(()) => gone.push(path.clone()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound && !fs::exists(exact(path)).unwrap_or(true) => {
+                    gone.push(path.clone());
+                }
+                Err(error) => {
+                    let problem = problem(path, None, error.into());
+                    let folder = entry(path).is_ok_and(|entry| entry.folder);
+                    // Some of what was in it is gone by now, and that must not go unsaid.
+                    let before = if folder { format!("{} is not deleted whole. ", shown(path)) } else { String::new() };
+                    problems.push(problem.after(&before));
+                }
             }
         }
+        let problem = self.say(several(paths.len(), &problems, "deleted"));
+        Told::Deleted { gone, no_bin: Vec::new(), back: Vec::new(), problem }
     }
-    let problem = several(paths.len(), &problems, "deleted");
-    Told::Deleted { gone, no_bin: Vec::new(), back: Vec::new(), problem }
 }
 
 /// What to say when some of `count` files had `problems`.
-fn several<'a>(count: usize, problems: impl IntoIterator<Item = &'a Problem>, done: &str) -> Option<String> {
+fn several<'a>(count: usize, problems: impl IntoIterator<Item = &'a Problem>, done: &str) -> Option<Said> {
     let mut problems = problems.into_iter();
-    let first = problems.next()?.said();
-    Some(if count == 1 { first } else { format!("{} of {count} are not {done}. {first}", 1 + problems.count()) })
+    let Said { words, rights } = problems.next()?.said();
+    let words = if count == 1 { words } else { format!("{} of {count} are not {done}. {words}", 1 + problems.count()) };
+    Some(Said { words, rights })
 }
 
 /// Makes a new, empty one. Never over one that is there.
@@ -681,11 +748,15 @@ fn problem(at: &Path, to: Option<&Path>, refused: Refused) -> Problem {
         (_, Some(ERROR_NOT_SAME_DEVICE)) => (format!("{path} is on another drive"), false),
         (io::ErrorKind::StorageFull, _) => ("The drive is full".into(), true),
         (io::ErrorKind::ReadOnlyFilesystem, _) => ("Nothing can be changed on this drive".into(), true),
+        (_, Some(ERROR_TIMEOUT)) => {
+            (format!("{path} is still here: Windows does not answer about its Recycle Bin just now"), true)
+        }
         // One of the shell's own, for which Windows has no words.
         (_, Some(code)) if code < 0 => (format!("{path} cannot be changed. Windows says only 0x{code:08X}"), true),
         _ => (format!("{path} cannot be changed: {error}"), true),
     };
-    Problem { look, ..Problem::new(words, passing) }
+    let rights = !held && look.is_some();
+    Problem { look, rights, ..Problem::new(words, passing) }
 }
 
 #[cfg(test)]
@@ -1133,6 +1204,51 @@ pub(crate) mod tests {
             all.run(Job::Undo, &never);
             assert_eq!(folder.names(), "dir, free.txt, to");
         }
+    }
+
+    #[test]
+    fn what_fails_for_lack_of_rights_is_offered_to_an_administrator() {
+        let folder = Folder::new("locked-out");
+        let locked = folder.at("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("a"), "x").unwrap();
+        fs::write(folder.at("b"), "x").unwrap();
+        let access = |arguments: &[&str]| {
+            let mut icacls = std::process::Command::new("icacls");
+            assert!(icacls.arg(&locked).args(arguments).output().unwrap().status.success());
+        };
+        let user = std::env::var("USERNAME").unwrap();
+        access(&["/grant", &format!("{user}:(OI)(CI)(RX)")]);
+        access(&["/inheritance:r"]);
+        let jobs = [
+            Job::NewFolder(locked.clone()),
+            Job::Rename { from: locked.join("a"), to: locked.join("c") },
+            Job::Delete { paths: vec![locked.join("a")], for_good: false },
+            Job::Delete { paths: vec![locked.join("a")], for_good: true },
+            Job::Copy { paths: vec![folder.at("b")], into: locked.clone() },
+            Job::Move { paths: vec![folder.at("b")], into: locked.clone(), cut: Some(3) },
+            Job::Copy { paths: vec![folder.at("a")], into: locked.clone() },
+        ];
+        fs::write(folder.at("a"), "new").unwrap();
+        let replace = |clash: Clash| {
+            assert_eq!(clash.replace, Replace::ToBin, "whether it can be is for the user to find out");
+            Some(Reply { answer: Answer::Replace, all: true })
+        };
+        let mut offered = Vec::new();
+        for admin in [false, true] {
+            let mut all = Changer { ask: &replace, admin, ..changer() };
+            for job in &jobs {
+                let told = all.run(job.clone(), &never);
+                offered.push((job.clone(), all.again(), told));
+            }
+        }
+        access(&["/reset", "/T"]);
+        for (i, (job, again, told)) in offered.into_iter().enumerate() {
+            let wanted = (i < jobs.len()).then(|| Job::AsAdmin(Box::new(job)));
+            assert_eq!(again, wanted, "{told:?}");
+        }
+        assert_eq!((names(&locked), folder.names()), ("a".into(), "a, b, locked".into()));
+        assert_eq!(fs::read(locked.join("a")).unwrap(), b"x");
     }
 
     #[test]

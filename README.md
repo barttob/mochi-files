@@ -35,7 +35,7 @@ cargo run --release -- C:\Users
 | Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
 | Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |
 | Ctrl+J | everything that is going on, each to be paused or stopped |
-| Ctrl+R | when something did not go, as with a file open in another program: try again |
+| Ctrl+R | when something did not go, as with a file open in another program: try again; without the rights: do it as administrator, after Windows has asked |
 | Delete | what is chosen goes to the Recycle Bin |
 | Shift+Delete | delete it for good, after a question. This cannot be undone |
 | Ctrl+Z, Ctrl+Y | undo the last of these changes, do it again. What was deleted for good stays gone |

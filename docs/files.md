@@ -71,8 +71,11 @@ write down what you find.
 - Write to a name beside the target, then rename. A half-written file never has the real name.
 - Check the free space before starting. FAT32 has no files over 4 GB; exFAT and FAT have coarser dates.
 - **Undo** keeps what was done, item by item, and checks that a file is still the one it left before undoing.
-- Not enough rights: do the rest, then offer to do what is left as administrator, in a process started for just that. The window
-  itself never runs as administrator.
+- Not enough rights: do the rest, then offer to do what is left as administrator, in a process started for just that
+  ([0021](decisions/0021-as-administrator.md)). The window itself never runs as administrator.
+- **The bin can hang for minutes**, for every program: `IFileOperation` waits for a lock on Explorer's list of recent folders, which
+  Explorer held for 30 s at a time after thousands of files had gone into the bin. Only the helper may wait for it, and tests that
+  recycle in large numbers are not for everyday.
 - "In use by another program": `holders::why` says which, or whose the file is. Folders give "access denied" for both.
 - A folder is behind with the dates and sizes of its files until a while after they are closed. Before deciding by them, ask the
   file itself (`symlink_metadata`, not `DirEntry::metadata`).

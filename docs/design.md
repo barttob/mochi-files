@@ -100,7 +100,7 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | Panel over a list | lines of 32, 4 inside its edge, 4 below what opened it; solid, with a line of 1 in `border` |
 | Question | 340 × 148, 16 inside its edge, a little above the middle; title, what it is about, what follows from it, then the answers at the right. The one that changes nothing comes first and has the keyboard; the other is in `warning` |
 | Question with two files | the same, 420 wide; the files side by side in fields of `raised` at 14, corners 8, 12 apart; under them what follows, then a choice for all others. In windows too low for it, without what follows |
-| Something that can be tried again | what went wrong in `warning` at the left of the footer, "Try again" in `accent` with its key at the right |
+| Something that can be tried again | what went wrong in `warning` at the left of the footer, "Try again" or "Do it as administrator" in `accent` with its key at the right |
 | List of jobs | a panel 420 wide over the right end of the footer; each 52 high: what it does, how far it is in `text_muted`, a line of 2 under both, its buttons of 30 at the right. Paused ones have the line in `text_muted` |
 | How far a job is | a line of 2 over the footer in `accent`, on one in `border`; words at the left, what can be done at the right |
 | Files that are cut | as faint as hidden ones, until they are pasted or something else is copied |

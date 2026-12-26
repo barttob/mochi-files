@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use files_windows::change::Id;
+
 use super::{Done, Job};
 use crate::flow::Flow;
 
@@ -20,21 +22,25 @@ const MOST: usize = 100;
 
 /// Something that was done, by the job with the number `at`.
 #[derive(Debug)]
-pub(super) struct Step {
+pub(super) struct Last {
     pub at: u64,
     pub done: Done,
 }
 
+type Steps = Vec<(u64, Done)>;
+
 /// Both in the order of the jobs, whichever was over first.
 #[derive(Debug, Default)]
 pub(super) struct History {
-    undo: Vec<Step>,
-    redo: Vec<Step>,
+    undo: Vec<Last>,
+    redo: Vec<Last>,
+    /// Files that got another number, when somebody else has to know.
+    turned: Option<Vec<(Id, Id)>>,
 }
 
-fn put(list: &mut Vec<Step>, at: u64, done: Done) {
+fn put(list: &mut Vec<Last>, at: u64, done: Done) {
     let place = list.partition_point(|step| step.at <= at);
-    list.insert(place, Step { at, done });
+    list.insert(place, Last { at, done });
 }
 
 impl History {
@@ -54,8 +60,25 @@ impl History {
         self.redo.retain(|step| step.at > at);
     }
 
-    pub(super) fn all(&mut self) -> impl Iterator<Item = &mut Done> {
-        self.undo.iter_mut().chain(&mut self.redo).map(|step| &mut step.done)
+    /// The file that was `old` is `new`: made again, or numbered anew by its drive. All steps that are about it are now
+    /// about that.
+    pub(super) fn turn(&mut self, old: Id, new: Id) {
+        let all = self.undo.iter_mut().chain(&mut self.redo).flat_map(|step| step.done.ids());
+        all.filter(|id| **id == old).for_each(|id| *id = new);
+        if let Some(turned) = &mut self.turned {
+            turned.push((old, new));
+        }
+    }
+
+    /// Keeps what `turn` is told from now on, for `take`.
+    pub(super) fn note(&mut self) {
+        self.turned = Some(Vec::new());
+    }
+
+    /// All of it, to be put into another one.
+    pub(super) fn take(&mut self) -> (Steps, Steps, Vec<(Id, Id)>) {
+        let steps = |list: &mut Vec<Last>| list.drain(..).map(|Last { at, done }| (at, done)).collect();
+        (steps(&mut self.undo), steps(&mut self.redo), self.turned.take().unwrap_or_default())
     }
 }
 
@@ -92,6 +115,7 @@ impl Touch {
             files(paths.iter().chain(&to).map(PathBuf::as_path))
         };
         Self::Files(match job {
+            Job::AsAdmin(job) => return Self::of(job),
             Job::Undo => return Self::Undo,
             Job::Redo => return Self::Redo,
             Job::NewFolder(folder) | Job::NewFile(folder) => files([folder.join("New").as_path()]),
@@ -196,15 +220,15 @@ impl Board {
     }
 
     /// The last thing done, which the job `number` undoes.
-    pub(super) fn pop_undo(&self, number: u64) -> Option<Step> {
+    pub(super) fn pop_undo(&self, number: u64) -> Option<Last> {
         self.pop(number, |history| history.undo.pop())
     }
 
-    pub(super) fn pop_redo(&self, number: u64) -> Option<Step> {
+    pub(super) fn pop_redo(&self, number: u64) -> Option<Last> {
         self.pop(number, |history| history.redo.pop())
     }
 
-    fn pop(&self, number: u64, last: impl FnOnce(&mut History) -> Option<Step>) -> Option<Step> {
+    fn pop(&self, number: u64, last: impl FnOnce(&mut History) -> Option<Last>) -> Option<Last> {
         let mut now = self.now();
         let step = last(&mut now.history)?;
         if let Some(one) = now.one(number) {
@@ -241,6 +265,15 @@ impl Board {
         }
         now.front = Some(number);
         true
+    }
+
+    /// The job `number` leaves the front to others, since it waits for the user.
+    pub(super) fn step_aside(&self, number: u64) {
+        let mut now = self.now();
+        if now.front == Some(number) {
+            now.front = None;
+            self.changed.notify_all();
+        }
     }
 
     /// The job `number` has files to copy that come to `cost`. When that is much it leaves the front, and waits until

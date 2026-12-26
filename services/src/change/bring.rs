@@ -129,7 +129,7 @@ impl Changer<'_> {
         };
         let froms: Vec<PathBuf> = wanted.iter().map(|one| one.from.clone()).collect();
         let mut passed = self.bring(wanted, moves, let_go);
-        let problem = passed.problem(paths.len(), moves);
+        let problem = passed.problem(self, paths.len(), moves);
         if passed.may_go() {
             let (paths, into) = (passed.left(&froms), into.to_path_buf());
             self.again = Some(if moves { Job::Move { paths, into, cut: None } } else { Job::Copy { paths, into } });
@@ -477,7 +477,7 @@ impl Changer<'_> {
                 Some(kept)
             }
             Err(refused) => {
-                let why = from_bin_problem(&kept.path, refused).said();
+                let why = from_bin_problem(&kept.path, refused).said().words;
                 words.push(format!("What was replaced did not come back: {why}"));
                 None
             }
@@ -492,7 +492,7 @@ impl Changer<'_> {
             Wanted { from, to, expected: Some(pair.id), name: if back { Name::Only } else { pair.name() } }
         });
         let mut passed = self.bring(wanted.collect(), true, let_go);
-        let mut problem = passed.problem(all.len(), true);
+        let mut problem = passed.problem(self, all.len(), true);
         // What can never be moved must not stand in the way of what was done before it.
         let left = passed.left(&all);
         self.again = passed.may_go().then_some(if back { Job::Undo } else { Job::Redo });
@@ -555,7 +555,7 @@ impl Changer<'_> {
             Wanted { from: pair.from.clone(), to: pair.to.clone(), expected: None, name }
         });
         let mut passed = self.bring(wanted.collect(), false, let_go);
-        let problem = passed.problem(all.len(), false);
+        let problem = passed.problem(self, all.len(), false);
         for (i, pair) in &passed.copied {
             // Steps after it may be about the copy that was taken away.
             self.became(all[*i].id, pair.id);
@@ -593,9 +593,9 @@ impl Passed {
         if gone { &mut self.moved } else { &mut self.copied }.push((i, pair));
     }
 
-    fn problem(&mut self, count: usize, moves: bool) -> Option<String> {
+    fn problem(&mut self, all: &mut Changer, count: usize, moves: bool) -> Option<String> {
         let problems = self.problems.iter().map(|(_, problem)| problem);
-        several(count, problems, if moves { "moved" } else { "copied" }).or(self.remark.take())
+        all.say(several(count, problems, if moves { "moved" } else { "copied" })).or(self.remark.take())
     }
 
     /// Those of `all` that may still go another time.
@@ -637,6 +637,8 @@ fn copy_problem(from: &Path, to: &Path, trouble: Trouble) -> Problem {
     let Trouble { path, error } = trouble;
     let name = shown(&path);
     let into = to.parent().unwrap_or(to);
+    let link = error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD);
+    let rights = link || error.raw_os_error() == Some(ERROR_ACCESS_DENIED);
     let (words, passing) = match (error.kind(), error.raw_os_error()) {
         (io::ErrorKind::Interrupted, _) | (_, Some(ERROR_REQUEST_ABORTED)) => return stopped(from),
         (io::ErrorKind::NotFound, _) if fs::metadata(exact(into)).is_err() => {
@@ -645,7 +647,7 @@ fn copy_problem(from: &Path, to: &Path, trouble: Trouble) -> Problem {
         (io::ErrorKind::UnexpectedEof, _) => (format!("{name} was changed while it was copied"), true),
         (_, Some(ERROR_FILE_TOO_LARGE)) => (format!("{name} is too large for this drive"), false),
         (_, Some(ERROR_PRIVILEGE_NOT_HELD)) => {
-            (format!("{name} is a link that Windows lets only administrators make"), false)
+            (format!("{name} is a link that Windows lets only administrators make"), true)
         }
         (io::ErrorKind::PermissionDenied, Some(ERROR_ACCESS_DENIED)) => {
             let readable = match fs::metadata(exact(&path)) {
@@ -660,7 +662,7 @@ fn copy_problem(from: &Path, to: &Path, trouble: Trouble) -> Problem {
         }
         _ => return problem(&path, Some(to), error.into()),
     };
-    Problem::new(words, passing)
+    Problem { rights, ..Problem::new(words, passing) }
 }
 
 #[cfg(test)]

@@ -34,7 +34,7 @@ impl State {
     pub fn offer_again(&mut self, job: Option<Job>) {
         // Undoing would be about something else after the jobs that still wait.
         let last = self.tabs.going.is_empty();
-        let job = job.filter(|job| last || !matches!(job, Job::Undo | Job::Redo));
+        let job = job.filter(|job| last || !matches!(job.inner(), Job::Undo | Job::Redo));
         self.tabs.again = self.notice.clone().zip(job);
     }
 
@@ -44,16 +44,26 @@ impl State {
             && self.tabs.again.as_ref().is_some_and(|(notice, _)| self.notice.as_ref() == Some(notice))
     }
 
+    /// What `try_again` does, in words.
+    pub fn again_words(&self) -> &'static str {
+        match self.tabs.again {
+            Some((_, Job::AsAdmin(_))) => "Do it as administrator",
+            _ => "Try again",
+        }
+    }
+
     pub(super) fn try_again(&mut self) {
         if !self.may_try_again() {
             return;
         }
         let Some((_, job)) = self.tabs.again.take() else { return };
         self.notice = None;
-        match job {
+        // The name typed goes with the job.
+        self.renaming = None;
+        match job.inner() {
             // There may be others with these names by now.
-            Job::Delete { paths, for_good: true } => self.delete_for_good(paths),
-            job => self.ask_for(job),
+            Job::Delete { for_good: true, .. } => self.ask_about(job, "This cannot be undone."),
+            _ => self.ask_for(job),
         }
     }
 
@@ -268,6 +278,33 @@ mod tests {
         s.key(vk::RIGHT, NONE);
         s.key(vk::ENTER, NONE);
         assert_eq!(s.jobs(), [job]);
+
+        let admin = |job| Job::AsAdmin(Box::new(job));
+        s.over(1);
+        s.numbered(1);
+        s.over(1);
+        for for_good in [false, true] {
+            let job = failed(&mut s, for_good);
+            s.offer_again(Some(admin(job.clone())));
+            assert_eq!(s.again_words(), "Do it as administrator");
+            s.key(vk::R, CTRL);
+            if for_good {
+                assert!(s.jobs().is_empty(), "asked first here, then by Windows");
+                s.key(vk::RIGHT, NONE);
+                s.key(vk::ENTER, NONE);
+            }
+            assert_eq!(s.jobs(), [admin(job)]);
+            s.numbered(1);
+            s.over(1);
+        }
+        let Job::Rename { from, to } = rename("a", "z") else { unreachable!() };
+        s.told(Told::Refused { job: rename("a", "z"), problem: "no right".into() });
+        s.offer_again(Some(admin(Job::Rename { from, to })));
+        assert!(s.renaming().is_some());
+        s.key(vk::R, CTRL);
+        assert!(s.renaming().is_none() && s.jobs() == [admin(rename("a", "z"))]);
+        s.numbered(1);
+        s.over(1);
 
         s.ask_for(Job::NewFolder(r"C:\work".into()));
         s.notice = Some("not undone".into());

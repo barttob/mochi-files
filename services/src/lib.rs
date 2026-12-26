@@ -36,11 +36,12 @@ use files_core::names;
 use files_windows::watch::Stop;
 use files_windows::{clip, open};
 use mochi_core::events::Picture;
+use mochi_windows::elevation;
 use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
 pub use change::{Answer, Brought, Clash, Job, Replace, Reply, Told};
-use change::{Board, Changer};
+use change::{Board, Changer, Talk};
 pub use copy::Step;
 pub use count::Count;
 pub use files_windows::clip::Files;
@@ -48,6 +49,14 @@ pub use find::Found;
 use flow::Flow;
 use follow::Follow;
 pub use places::{Group, Place};
+
+/// The first argument that makes this program the helper with an administrator's rights; `help_admin` is its whole life.
+pub const ADMIN: &str = change::ROLE;
+
+/// `name` is the argument after that.
+pub fn help_admin(name: &str) -> std::io::Result<()> {
+    change::help(name, bin::take, files_windows::change::rename)
+}
 
 /// How long closing the window waits for a job that is being done, and a job for the window.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -379,21 +388,35 @@ impl Desk {
                 board.large(number, cost, drives, &waits)
             };
             let rename = files_windows::change::rename;
-            let mut all = Changer::new(bin::take, rename, &step, &stopped, &ask, &large, board.clone(), number - 1);
             let let_go = |below: &Path| {
                 let (answer, answered) = channel();
                 tell(News::LetGo { below: below.into(), answer });
                 answered.recv_timeout(PATIENCE).unwrap_or(false)
             };
-            let cut = if let Job::Move { paths, cut, .. } = &job { cut.map(|cut| (cut, paths.len())) } else { None };
-            let told = all.run(job, &let_go);
+            let cut = match job.inner() {
+                Job::Move { paths, cut, .. } => cut.map(|cut| (cut, paths.len())),
+                _ => None,
+            };
+            let (told, again) = match job {
+                Job::AsAdmin(job) => {
+                    let (step, ask, large, let_go) = (&step, &ask, &large, &let_go);
+                    change::run_as_admin(number, *job, &Talk { step, ask, large, let_go, flow: &flow, board: &board })
+                }
+                job => {
+                    let before = number - 1;
+                    let mut all = Changer::new(bin::take, rename, &step, &stopped, &ask, &large, board.clone(), before);
+                    all.is_admin(elevation::current().is_ok_and(|ours| ours.elevated));
+                    let told = all.run(job, &let_go);
+                    (told, all.again())
+                }
+            };
             if let (Some((sequence, count)), Told::Brought { files, .. }) = (cut, &told)
                 && files.iter().filter(|file| file.from.is_some()).count() == count
             {
                 // Another program may hold it; then it only offers files that are gone.
                 let _ = clip::forget(sequence);
             }
-            tell(News::Told(number, told, all.again()));
+            tell(News::Told(number, told, again));
         });
         number
     }

@@ -34,5 +34,8 @@ Deleted files are in Windows' Recycle Bin. Mochi Files keeps no list of them onc
 
 It keeps no other list of the folders and files you open.
 
+"Do it as administrator" starts Mochi Files once more with those rights, after Windows has asked you, for that one job. The two talk through
+pipes with a name made up each time, which only programs of your own account and administrators on this PC could use, and only that one does.
+
 A Mochi Files started while its window is open tells that window which folder to show, through a pipe that only programs of your own account
 on this PC can use.

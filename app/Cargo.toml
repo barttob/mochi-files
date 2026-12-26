@@ -18,5 +18,8 @@ mochi-look.workspace = true
 mochi-ui.workspace = true
 mochi-windows.workspace = true
 
+[dev-dependencies]
+files-windows.workspace = true
+
 [lints]
 workspace = true

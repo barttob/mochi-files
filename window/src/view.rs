@@ -1349,7 +1349,7 @@ impl Draw<'_> {
                 }
             }
         } else if state.may_try_again() {
-            self.link(&mut room, "Try again", "Ctrl+R", Target::Again, FOOT);
+            self.link(&mut room, state.again_words(), "Ctrl+R", Target::Again, FOOT);
         } else if state.notice.is_none() && state.chosen.uncounted > 0 {
             // Only where the words leave room for it.
             let words = if state.chosen.count == 1 { "Count its size" } else { "Count their size" };
@@ -1614,6 +1614,9 @@ pub fn samples() -> Vec<(&'static str, State)> {
     copying.numbered(1);
     copying.say_doing();
     copying.gone_on(1, files_services::Step { hundredths: 40, speed: 320 << 20 });
+    let mut rights = list.clone();
+    rights.notice = Some("hosts belongs to SYSTEM, and you have no right to change it".into());
+    rights.offer_again(Some(files_services::Job::AsAdmin(Box::new(files_services::Job::Undo))));
     let mut jobs = list.clone();
     for (number, path, cut) in [(1, r"D:\Kyoto", false), (2, r"D:\train.mp4", false), (3, r"E:\old invoices", true)] {
         jobs.pasted(r"C:\Photos".into(), Some(Files { paths: vec![path.into()], cut, sequence: 0 }));
@@ -1680,6 +1683,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("copying", copying),
         ("held", held),
         ("jobs", jobs),
+        ("rights", rights),
         ("in-columns", near),
         ("columns", columns),
         ("menu", menu),

@@ -26,3 +26,4 @@ and hold here too unless one here says otherwise.
 | [0018](0018-taken-names.md) | Taken names are asked about first, and what is replaced can come back | Accepted |
 | [0019](0019-refusals.md) | What Windows refuses is said with who and why, and can be tried again | Accepted |
 | [0020](0020-several-jobs.md) | Jobs go on beside each other, unless they are about the same files | Accepted |
+| [0021](0021-as-administrator.md) | An administrator's rights are for one job, in a process of its own | Accepted |

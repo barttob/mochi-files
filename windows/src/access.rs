@@ -104,22 +104,36 @@ pub fn other_owner(path: &Path) -> Option<String> {
     name
 }
 
+/// The user that this program runs for. Boxed, since what Windows fills it with points into it.
+pub(crate) struct User(Box<[u64; 16]>);
+
+impl User {
+    pub(crate) fn this() -> Option<Self> {
+        let mut token = HANDLE::default();
+        // Of u64 for the alignment. The longest that there can be takes 84 bytes.
+        let mut buffer = Box::new([0u64; 16]);
+        let mut size = 0;
+        // SAFETY: the buffer is as long as is said.
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+            let room = Some(buffer.as_mut_ptr().cast());
+            let known = GetTokenInformation(token, TokenUser, room, size_of_val(&*buffer) as u32, &mut size);
+            let _ = CloseHandle(token);
+            known.ok()?;
+        }
+        Some(Self(buffer))
+    }
+
+    /// Good for as long as `self`.
+    pub(crate) fn sid(&self) -> PSID {
+        // SAFETY: once filled, it begins with a TOKEN_USER that points into it.
+        unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+    }
+}
+
 /// Whether `who` is the user that this program runs for.
 fn is_user(who: PSID) -> bool {
-    let mut token = HANDLE::default();
-    // Of u64 for the alignment. The longest that there can be takes 84 bytes.
-    let mut buffer = [0u64; 16];
-    let mut size = 0;
-    // SAFETY: the buffer is as long as is said and, once filled, begins with a TOKEN_USER that points into it.
-    unsafe {
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-            return false;
-        }
-        let room = Some(buffer.as_mut_ptr().cast());
-        let known = GetTokenInformation(token, TokenUser, room, size_of_val(&buffer) as u32, &mut size);
-        let _ = CloseHandle(token);
-        known.is_ok() && EqualSid((*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid, who).is_ok()
-    }
+    User::this().is_some_and(|user| unsafe { EqualSid(user.sid(), who) }.is_ok())
 }
 
 /// The name of a user or a group.

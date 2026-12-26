@@ -8,6 +8,8 @@ struct Now {
     stopped: bool,
     /// The window closes: this job stops, and so do all after it.
     ended: bool,
+    /// Nobody needs to hear of it any more.
+    closed: bool,
 }
 
 #[derive(Default)]
@@ -50,6 +52,19 @@ impl Flow {
     pub(crate) fn is_over(&self) -> bool {
         let now = self.now();
         now.stopped || now.ended
+    }
+
+    /// The job is over.
+    pub(crate) fn close(&self) {
+        self.change(|now| now.closed = true);
+    }
+
+    /// Waits until whether it is paused, and whether it is to stop, are not `last` any more. None once it is closed.
+    pub(crate) fn next(&self, last: (bool, bool)) -> Option<(bool, bool)> {
+        let state = |now: &Now| (now.paused, now.stopped || now.ended);
+        let same = |now: &mut Now| !now.closed && state(now) == last;
+        let now = self.changed.wait_while(self.now(), same).unwrap_or_else(PoisonError::into_inner);
+        (!now.closed).then(|| state(&now))
     }
 
     /// Whether the job is to stop. Waits for as long as it is paused.

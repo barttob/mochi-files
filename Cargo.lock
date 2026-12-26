@@ -80,6 +80,7 @@ dependencies = [
  "files-core",
  "files-services",
  "files-window",
+ "files-windows",
  "mochi-core",
  "mochi-glaze",
  "mochi-look",

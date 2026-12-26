@@ -12,7 +12,8 @@ use super::{Area, State, vk};
 /// Whether files are to be deleted for good.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
-    paths: Vec<PathBuf>,
+    /// What a yes does.
+    job: Job,
     /// The name of the one, or how many there are.
     pub what: String,
     /// What else there is to know.
@@ -53,16 +54,17 @@ impl State {
     }
 
     /// Deletes these for good, once the user has said so.
-    pub(super) fn delete_for_good(&mut self, paths: Vec<PathBuf>) {
-        self.ask_about(paths, "This cannot be undone.");
+    fn delete_for_good(&mut self, paths: Vec<PathBuf>) {
+        self.ask_about(Job::Delete { paths, for_good: true }, "This cannot be undone.");
     }
 
-    /// Asks whether these are to be deleted for good.
-    fn ask_about(&mut self, paths: Vec<PathBuf>, more: &'static str) {
+    /// Asks whether `job` is to delete what it is about for good.
+    pub(super) fn ask_about(&mut self, job: Job, more: &'static str) {
+        let Job::Delete { paths, .. } = job.inner() else { return };
         self.end_naming();
         self.let_go();
         (self.typing, self.picking, self.menu) = (None, None, None);
-        self.question = Some(Question { what: what(&paths), paths, more, line: 0 });
+        self.question = Some(Question { what: what(paths), job, more, line: 0 });
     }
 
     /// Takes the answer: only the second one deletes.
@@ -70,7 +72,7 @@ impl State {
         if let Some(question) = self.question.take()
             && line == 1
         {
-            self.ask_for(Job::Delete { paths: question.paths, for_good: true });
+            self.ask_for(question.job);
         }
     }
 
@@ -93,7 +95,8 @@ impl State {
     pub(super) fn deleted(&mut self, gone: &[PathBuf], no_bin: Vec<PathBuf>) {
         self.show_changes(gone, |path| Some(Change::Gone(path.file_name()?.to_os_string())));
         if !no_bin.is_empty() {
-            self.ask_about(no_bin, "Windows has no Recycle Bin for this. It cannot be undone.");
+            let job = Job::Delete { paths: no_bin, for_good: true };
+            self.ask_about(job, "Windows has no Recycle Bin for this. It cannot be undone.");
         }
     }
 

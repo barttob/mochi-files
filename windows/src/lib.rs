@@ -2,6 +2,7 @@
 //! mochi-windows.
 
 pub mod access;
+pub mod admin;
 pub mod bin;
 pub mod change;
 pub mod clip;
