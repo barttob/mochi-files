@@ -10,12 +10,15 @@ use files_core::entry::{Column, Counted, Entry};
 use files_core::history::Step;
 use files_core::sizes;
 use files_core::views::Kind;
-use files_services::Group;
+use files_services::{Group, Seen};
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
 use crate::logic::{Action, Area, Ask, At, FAVOURITE_LINES, Part, Question, State, Taken, Target};
 use crate::view::{self, Frame, Look, Pane};
+
+/// So many lines of a text are read from where it is scrolled to.
+const LINES_READ: usize = 40;
 
 /// What a node stands for, by name rather than by place, since places change until a reader's wish arrives.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -43,6 +46,11 @@ enum Subject {
     /// The programs for a file, and one in that list.
     Programs,
     Program(usize),
+    /// What is in a file, a line of that, and what can be done there.
+    Preview,
+    PreviewLine(usize),
+    PreviewOpen,
+    PreviewClose,
     /// The panel for renaming many files, something in it, and a file there.
     Many,
     ManyPart(Part),
@@ -445,6 +453,28 @@ impl Aloud {
             }
         }
 
+        if let Some((preview, front)) = state.preview.as_ref().and_then(|preview| Some((preview, preview.front()?))) {
+            let name = format!("Look into {}", front.entry.name);
+            let group = draft.add(window, Role::Group, Subject::Preview, name);
+            draft.nodes[group].rect = draft.hit(&Target::Preview);
+            draft.nodes[group].help = state.preview_words().unwrap_or_default();
+            if let Some(Seen::Text { lines, .. }) = &front.seen {
+                let first = preview.first();
+                let seen = lines.iter().enumerate().skip(first).take(LINES_READ);
+                for (i, line) in seen.filter(|(_, line)| !line.trim().is_empty()) {
+                    draft.add(group, Role::Text, Subject::PreviewLine(i), line);
+                }
+            }
+            for (target, subject, words) in [
+                (Target::PreviewOpen, Subject::PreviewOpen, "Open"),
+                (Target::PreviewClose, Subject::PreviewClose, "Close the preview"),
+            ] {
+                let node = draft.add(group, Role::Button, subject, words);
+                draft.nodes[node].rect = draft.hit(&target);
+                draft.nodes[node].acts = true;
+            }
+        }
+
         if let Some(actions) = state.actions() {
             let name = format!("What to do with {}", state.subject());
             let list = draft.add(window, Role::List, Subject::Actions, name);
@@ -745,6 +775,8 @@ impl Aloud {
                 }
                 return None;
             }
+            Subject::PreviewOpen => Target::PreviewOpen,
+            Subject::PreviewClose => Target::PreviewClose,
             Subject::Again => Target::Again,
             Subject::Stop(number) => Target::Stop(*number),
             Subject::Kind => Target::Kind,
@@ -763,6 +795,8 @@ impl Aloud {
             | Subject::Menu
             | Subject::Actions
             | Subject::Programs
+            | Subject::Preview
+            | Subject::PreviewLine(_)
             | Subject::Many
             | Subject::ManyFile(_)
             | Subject::Question
@@ -828,6 +862,9 @@ fn remark(state: &State, frame: &Frame) -> Option<String> {
     if let Some(notice) = &state.notice {
         let more = if state.may_try_again() { format!(". {}: Ctrl+R", state.again_words()) } else { String::new() };
         return Some(format!("{notice}{more}"));
+    }
+    if let Some(words) = state.preview_words() {
+        return Some(words);
     }
     if let Some(many) = &state.many {
         return (many.wrong > 0).then(|| many.state());
@@ -1073,6 +1110,20 @@ mod tests {
         assert_eq!(focused(&scene), "GIMP");
         let Some(Ask::OpenWith(_, program)) = aloud.act(&mut state, gimp, Act::Do) else { panic!() };
         assert_eq!(program, Some("GIMP".into()));
+    }
+
+    #[test]
+    fn what_is_in_a_file_is_read_and_the_keyboard_stays_in_the_list() {
+        let mut state = sample("text");
+        let mut aloud = Aloud::default();
+        let (scene, said) = tell(&mut aloud, &mut state, true);
+        assert_eq!((focused(&scene), said.as_deref()), ("packing list.txt", Some("63 lines")));
+        assert_eq!(node(&scene, "Look into packing list.txt").help, "63 lines");
+        assert!(scene.nodes.iter().any(|node| node.name == "[ ] Passport"));
+        aloud.act(&mut state, node(&scene, "Close the preview").id, Act::Do);
+        assert!(state.preview.is_none());
+        let (scene, said) = tell(&mut Aloud::default(), &mut sample("photo"), true);
+        assert_eq!(said.as_deref(), Some("6000 × 4000"), "{:?}", focused(&scene));
     }
 
     #[test]

@@ -1,11 +1,13 @@
 //! What the window draws and where its clicks go, in DIPs from its top left. Pure, so that `mochi-files render` and
 //! tests see what the window shows. Rows are apart from the rest, since they are cut off at the edges of the list.
 
+pub mod preview;
 pub mod setup;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use files_core::columns::Columns;
 use files_core::entry::{Column, Counted, Entry};
@@ -13,7 +15,7 @@ use files_core::favourites::{Favourite, Favourites};
 use files_core::history::Step;
 use files_core::sizes;
 use files_core::views::Kind;
-use files_services::{Answer, Clash, Count, Files, Group, Place, Replace};
+use files_services::{Answer, Clash, Count, Files, Group, Place, Replace, Seen};
 use mochi_core::events::Picture;
 use mochi_core::time::LocalTime;
 use mochi_glaze::{Rgba, TextSize, Theme};
@@ -556,6 +558,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
     });
     let pane = draw.pane(state, list);
     draw.look.over = draw.apart(|draw| {
+        draw.preview(state);
         draw.offers(state, pane.path);
         draw.jobs(state, pane.footer);
         draw.picker(state, pane.columns);
@@ -1846,6 +1849,7 @@ fn action_glyph(action: Action) -> char {
         Action::CopyPath => glyph::LINK,
         Action::Rename | Action::NameTab => glyph::EDIT,
         Action::Delete | Action::DeleteForGood => glyph::DELETE,
+        Action::Preview => glyph::PICTURE,
         Action::Update => glyph::DOWNLOAD,
         Action::Pocket => glyph::POCKET,
         Action::Pin => glyph::PIN,
@@ -2096,6 +2100,42 @@ pub fn samples() -> Vec<(&'static str, State)> {
     wrong.press(&Target::Many(Part::With), 1, Modifiers::default());
     write(&mut wrong, "kyoto 2");
     wrong.press(&Target::Many(Part::Extension), 1, Modifiers::default());
+    let look_at = |row: usize, seen: Seen| {
+        let mut state = list.clone();
+        press(&mut state, row, false);
+        state.type_char(' ', now);
+        if let Some((path, modified)) = state.follow_preview() {
+            state.previewed(&path, modified, seen);
+        }
+        state
+    };
+    // Hills under an evening sky, wider than high.
+    let (wide, high) = (900usize, 600usize);
+    let hills = |x: usize, y: usize| {
+        let ridge = |base: f32, tall: f32, step: f32| {
+            base + tall * (x as f32 / step).sin() + tall * 0.4 * (x as f32 / step * 2.7).cos()
+        };
+        let down = y as f32 - (high as f32 * 0.5 - 150.0);
+        match down {
+            down if down > ridge(420.0, 24.0, 110.0) => [46, 34, 30, 255],
+            down if down > ridge(330.0, 34.0, 150.0) => [92, 66, 74, 255],
+            down => {
+                [(170.0 - down * 0.12) as u8, (120.0 + down * 0.1) as u8, (110.0 + down * 0.36).min(250.0) as u8, 255]
+            }
+        }
+    };
+    let pixels = (0..wide * wide).flat_map(|i| {
+        let (x, y) = (i % wide, i / wide);
+        if (150..750).contains(&y) { hills(x, y - 150) } else { [0; 4] }
+    });
+    let picture = Picture::new(wide as u32, pixels.collect(), None);
+    let photo = Seen::Picture { picture, size: (wide as u32, high as u32), whole: (6000, 4000), pages: None };
+    let photo = look_at(3, photo);
+    let words =
+        "Packing list\n\n[ ] Passport\n[ ] Rail pass, both parts\n[x] Camera, two batteries\n[ ] A small towel\n\n";
+    let lines: Vec<String> = words.repeat(9).lines().map(String::from).collect();
+    let text = look_at(34, Seen::Text { lines: Arc::new(lines), cut: false });
+    let nothing = look_at(36, Seen::Online);
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -2112,6 +2152,9 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("grid", grid),
         ("renaming", renaming),
         ("question", question),
+        ("photo", photo),
+        ("text", text),
+        ("online", nothing),
         ("many", many),
         ("many-wrong", wrong),
         ("actions", actions),

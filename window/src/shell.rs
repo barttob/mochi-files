@@ -21,9 +21,10 @@ use files_windows::drag::{Effect, Hear, Over, Source, Starter};
 use files_windows::reader::{Act, Reader};
 use files_windows::strip::Strip;
 use files_windows::{dates, drag, place};
-use mochi_glaze::{Scheme, Theme};
+use mochi_core::events::Picture;
+use mochi_glaze::{Scheme, TextSize, Theme};
 use mochi_look::LookWatch;
-use mochi_ui::{DrawOp, edit};
+use mochi_ui::{DrawOp, RectF, edit};
 use mochi_windows::composition::{Compositor, Fill, Layer, Panel};
 use mochi_windows::paint::{Painter, Surface};
 use mochi_windows::window::{
@@ -57,6 +58,13 @@ const LONG: Duration = Duration::from_secs(5);
 /// While files are over the window: how often it is looked whether they rest on something. Windows tells only of moves.
 const DRAG_TIMER: usize = 5;
 const DRAG_MS: u32 = 100;
+/// How long a file may be looked into before that is said. Until then the last one stays.
+const PREVIEW_TIMER: usize = 6;
+const PREVIEW_MS: u32 = 300;
+/// Pictures that the shared painter keeps. It cannot be told to forget any, and does when there are more.
+const PAINTED: u8 = 16;
+/// Icons are smaller, pixels each way.
+const LARGE: u32 = 256;
 const VK_SHIFT: u16 = 0x10;
 const VK_CONTROL: u16 = 0x11;
 
@@ -140,6 +148,8 @@ struct Files {
     rows_at: i32,
     /// What is on the two surfaces; None when that is not known.
     drawn: [Option<Vec<DrawOp>>; 2],
+    /// The large picture that is painted, by its id.
+    painted: Option<u64>,
     /// Holds the panel and surfaces on the window.
     layer: Layer,
     painter: Painter,
@@ -243,6 +253,7 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         rows,
         rows_at: -1,
         drawn: [None, None],
+        painted: None,
         layer,
         painter,
         _compositor: compositor,
@@ -513,6 +524,10 @@ impl Files {
                 News::Icon { folder, name, modified, picture } => {
                     self.state.icon_found(&folder, &name, modified, picture);
                 }
+                News::Seen { path, modified, seen } => {
+                    self.window.kill_timer(PREVIEW_TIMER);
+                    self.state.previewed(&path, modified, seen);
+                }
                 News::Counted { folder, name, count, done } => self.state.counted(&folder, &name, count, done),
                 News::Places(places) => self.state.set_places(places),
                 // Something changed here meanwhile is newer than what the file had.
@@ -659,6 +674,7 @@ impl Files {
         }
         self.state.above = view::places_above(&self.state, self.size());
         self.state.bring_place = false;
+        self.follow_preview();
         let fits = view::many_fits(&self.state, self.size());
         if let Some(many) = &mut self.state.many {
             many.fit(fits);
@@ -693,6 +709,10 @@ impl Files {
             self.rows.resize(strip_size.0, strip_size.1)?;
         }
         let mut look = view::look(&self.state, &frame, &self.theme, self.painter.measurer());
+        let large = look.over.iter().find_map(|op| match op {
+            DrawOp::Picture { picture, .. } if picture.side() > LARGE => Some(picture.id()),
+            _ => None,
+        });
         let mut all = std::mem::take(&mut look.ops);
         all.extend(look.over.iter().cloned());
         let up = -top as f32 / scale;
@@ -710,6 +730,35 @@ impl Files {
                 *drawn = Some(ops);
             }
         }
+        self.painted_large(large)
+    }
+
+    /// Has the file under the cursor looked into while there is a preview.
+    fn follow_preview(&mut self) {
+        let (size, scale) = (self.size(), self.scale());
+        if let Some((path, modified)) = self.state.follow_preview() {
+            let body = view::preview::body(size);
+            self.desk.preview(path, modified, ((body.w * scale) as u32, (body.h * scale) as u32));
+            self.window.set_timer(PREVIEW_TIMER, PREVIEW_MS);
+        }
+        let lines = view::preview::lines(size, self.theme.text_size(TextSize::Body) * 0.93);
+        if let Some(preview) = &mut self.state.preview {
+            preview.fit(lines);
+        }
+    }
+
+    /// Has the painter forget a large picture that is not shown any more: it would keep megabytes of each of the last ones.
+    fn painted_large(&mut self, shown: Option<u64>) -> mochi_windows::Result<()> {
+        if self.painted != shown && self.painted.is_some() {
+            let dot = |i: u8| DrawOp::Picture {
+                rect: RectF::new(0.0, 0.0, 1.0, 1.0),
+                radius: 0.0,
+                picture: Picture::new(1, vec![i, 0, 0, 255], None),
+            };
+            let dots: Vec<DrawOp> = (0..PAINTED).map(dot).collect();
+            self.painter.draw(&self.painter.surface(1, 1)?, &dots, 1.0)?;
+        }
+        self.painted = shown;
         Ok(())
     }
 
@@ -1010,6 +1059,15 @@ impl Files {
                 self.paint();
                 self.point();
             }
+            WindowEvent::Wheel { delta, x, y }
+                if matches!(self.target(x, y), Some(Target::Preview | Target::PreviewOpen | Target::PreviewClose)) =>
+            {
+                if let Some(preview) = &mut self.state.preview {
+                    preview.scroll(-f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH);
+                }
+                self.pointer = Some((x, y));
+                self.paint();
+            }
             WindowEvent::Wheel { delta, x, y } if self.state.many.is_some() => {
                 if let Some(many) = &mut self.state.many {
                     many.scroll(-f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH);
@@ -1069,6 +1127,8 @@ impl Files {
                 let ask = self.state.key(vk, modifiers);
                 self.ask(ask);
             }
+            // The key before it has chosen something.
+            WindowEvent::Char(' ') if window::key_down(VK_CONTROL) => return true,
             WindowEvent::Char(ch) => {
                 let ask = self.state.type_char(ch, Instant::now());
                 self.ask(ask);
@@ -1106,6 +1166,10 @@ impl Files {
             WindowEvent::Timer(DOING_TIMER) => {
                 self.window.kill_timer(DOING_TIMER);
                 self.state.say_doing();
+            }
+            WindowEvent::Timer(PREVIEW_TIMER) => {
+                self.window.kill_timer(PREVIEW_TIMER);
+                self.state.preview_is_late();
             }
             WindowEvent::Timer(DRAG_TIMER) => {
                 self.look_under();

@@ -18,6 +18,7 @@ pub mod known;
 pub mod menu;
 pub mod open;
 pub mod place;
+pub mod preview;
 pub mod reader;
 pub mod strip;
 pub mod watch;

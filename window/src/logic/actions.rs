@@ -27,6 +27,7 @@ const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     Open,
+    Preview,
     OpenTab,
     OpenWith,
     Cut,
@@ -74,8 +75,9 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 44] = [
+const ALL: [Action; 45] = [
     Action::Open,
+    Action::Preview,
     Action::OpenTab,
     Action::OpenWith,
     Action::Cut,
@@ -122,8 +124,9 @@ const ALL: [Action; 44] = [
 ];
 
 /// The short menu, when something is chosen and when nothing is.
-const FOR_CHOSEN: [Action; 13] = [
+const FOR_CHOSEN: [Action; 14] = [
     Action::Open,
+    Action::Preview,
     Action::OpenTab,
     Action::OpenWith,
     Action::Cut,
@@ -154,6 +157,7 @@ impl Action {
     pub fn name(self) -> &'static str {
         match self {
             Self::Open => "open",
+            Self::Preview => "preview",
             Self::OpenTab => "open_tab",
             Self::OpenWith => "open_with",
             Self::Cut => "cut",
@@ -215,6 +219,7 @@ impl Action {
     /// Other words that people look for it by.
     fn also(self) -> &'static str {
         match self {
+            Self::Preview => "quick look peek see inside",
             Self::OpenTab => "beside",
             Self::OpenWith => "program application choose default",
             Self::Properties => "details information attributes permissions security",
@@ -320,6 +325,7 @@ impl State {
         match action {
             Action::Open => self.only().is_some(),
             Action::Rename => self.only().is_some() || self.chosen.count > 1,
+            Action::Preview => self.may_preview() && any,
             Action::OpenTab => self.only().is_some_and(|entry| entry.folder),
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
@@ -346,6 +352,7 @@ impl State {
         let several = self.chosen.count > 1;
         match action {
             Action::Open => "Open",
+            Action::Preview => "Look into it",
             Action::OpenTab => "Open in a new tab",
             Action::OpenWith => "Open with…",
             Action::Properties if self.chosen.count == 0 => "Properties of this folder",
@@ -418,7 +425,12 @@ impl State {
 
     /// The shortcut of `action`, for people.
     pub fn key_words(&self, action: Action) -> String {
-        self.config.keys.of(action.name()).map_or(String::new(), |key| key.to_string())
+        match self.config.keys.of(action.name()) {
+            Some(key) => key.to_string(),
+            // A letter and not a shortcut: in the middle of a name it is just that.
+            None if action == Action::Preview => "Space".into(),
+            None => String::new(),
+        }
     }
 
     /// The action whose shortcut this is. None in place of it for a key that has lost its action to another shortcut, and
@@ -509,6 +521,7 @@ impl State {
         self.end_naming();
         self.let_go();
         (self.typing, self.picking, self.question, self.tabs.looking) = (None, None, None, None);
+        self.preview = None;
         if self.chosen.count == 1 && self.only().is_none() {
             // The cursor was moved away from it with Ctrl. What is said to be done is done to the chosen one.
             self.cursor = self.entries.iter().position(|entry| entry.chosen);
@@ -561,6 +574,10 @@ impl State {
             (None, Action::More) => {
                 let at = if let Some(At::Pointer(x, y)) = at { Some((x, y)) } else { None };
                 Some(Ask::Shell { wish: Wish::Menu, paths: self.chosen_paths(), at })
+            }
+            (None, Action::Preview) => {
+                self.turn_preview();
+                None
             }
             (None, Action::Update) => Some(Ask::LookForUpdate),
             (None, Action::Pocket) => Some(Ask::Pocket(self.chosen_paths())),
@@ -660,6 +677,7 @@ impl State {
                 self.show_actions(At::Pointer(at.0, at.1));
             }
             Some(Target::Actions | Target::Act(_)) => {}
+            Some(Target::Preview | Target::PreviewOpen | Target::PreviewClose) => {}
             target => self.press_right(target),
         }
         None

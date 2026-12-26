@@ -13,11 +13,13 @@ mod find;
 mod flow;
 mod follow;
 pub mod hand;
+mod helper;
 pub mod icons;
 pub mod keep;
 mod mochi;
 mod pipe;
 mod places;
+pub mod preview;
 mod read;
 pub mod shell;
 
@@ -53,6 +55,7 @@ pub use find::Found;
 use flow::Flow;
 use follow::Follow;
 pub use places::{Group, Place};
+pub use preview::Seen;
 
 /// The first argument that makes this program the helper with an administrator's rights; `help_admin` is its whole life.
 pub const ADMIN: &str = change::ROLE;
@@ -100,6 +103,12 @@ pub enum News {
         name: OsString,
         modified: i64,
         picture: Option<Picture>,
+    },
+    /// What is in this file, as it was when changed at `modified`.
+    Seen {
+        path: PathBuf,
+        modified: i64,
+        seen: Seen,
     },
     /// How much is in the folder `name` in `folder`, so far or in all.
     Counted {
@@ -233,6 +242,8 @@ pub struct Desk {
     count: Arc<AtomicU64>,
     /// To the thread that finds icons, once there were any to find.
     icons: Option<Sender<icons::Wanted>>,
+    /// To the thread that looks into files, once one was to be seen.
+    previews: Option<Sender<preview::Wanted>>,
     changes: Changes,
     /// To the thread that uses the clipboard, once something was copied or pasted.
     clips: Option<Sender<Clip>>,
@@ -263,6 +274,7 @@ impl Desk {
             beside: HashMap::new(),
             count: Arc::default(),
             icons: None,
+            previews: None,
             changes: Changes::default(),
             clips: None,
             _settings: None,
@@ -371,6 +383,22 @@ impl Desk {
         // Without the thread there are the icons by kind.
         let _ = orders.send(icons::Wanted { pane, folder, names: names.into(), side });
         self.icons = Some(orders);
+    }
+
+    /// Asks what is in a file, which was changed at `modified`, as a picture of no more than `most` pixels: `News::Seen`, unless
+    /// another is asked for meanwhile.
+    pub fn preview(&mut self, path: PathBuf, modified: i64, most: (u32, u32)) {
+        let orders = self.previews.take().unwrap_or_else(|| {
+            let (tx, orders) = channel();
+            self.work("files-preview", move |tell| {
+                preview::run(&orders, &|preview::Wanted { path, modified, .. }, seen| {
+                    tell(News::Seen { path, modified, seen });
+                });
+            });
+            tx
+        });
+        let _ = orders.send(preview::Wanted { path, modified, most });
+        self.previews = Some(orders);
     }
 
     /// Asks how much is in each of the folders with these names in `folder`: `News::Counted`, more than once for each.

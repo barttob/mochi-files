@@ -51,6 +51,7 @@ as a tag's, use `palette.on_surface(colour)`.
 | Under the pointer | `raised` at 16 to 18 (28 for the window's own buttons) |
 | Chosen, a row | `accent` at 34, with a 3 DIP bar in the accent at its left, half the row tall |
 | Chosen, a tile or preview | `accent` at 40, with a 2 DIP ring in `focus` |
+| What is in a file | a panel over the lists, 14 from its edges, the name and facts in 46 at the top; text in Consolas at 93% of the body size |
 | The keyboard is here | a 2 DIP ring in `focus`, 1 DIP inside. A list whose chosen row shows it already needs none |
 | Cannot be used | the same place, its text at alpha 90; never removed, so nothing jumps |
 | A frame dragged to choose | `accent` at 24, with a 1 DIP line in the accent, corners 4 |

@@ -29,6 +29,7 @@ fn main() -> ExitCode {
         Role::Window { .. } => Some(crash::WINDOW),
         Role::Icons => Some(files_services::icons::ROLE),
         Role::Bin => Some(files_services::bin::ROLE),
+        Role::Preview => Some(files_services::preview::ROLE),
         Role::Shell => Some(files_services::shell::ROLE),
         Role::Admin(_) => Some(files_services::ADMIN),
         _ => None,
@@ -95,6 +96,7 @@ fn main() -> ExitCode {
         Role::Render(options) => render::run(&options),
         Role::Icons => files_services::icons::help().map_err(|error| error.to_string()),
         Role::Bin => files_services::bin::help().map_err(|error| error.to_string()),
+        Role::Preview => files_services::preview::help().map_err(|error| error.to_string()),
         Role::Shell => files_services::shell::help().map_err(|error| error.to_string()),
         Role::Admin(name) => files_services::help_admin(&name).map_err(|error| error.to_string()),
         Role::Setup(kind) => setup::run(kind).map_err(|error| error.to_string()).and_then(|removed| {

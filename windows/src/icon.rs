@@ -48,7 +48,7 @@ fn picture(name: &HSTRING, side: u32) -> Option<Vec<u8>> {
     let item: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(name, None) }.ok()?;
     let size = SIZE { cx: side as i32, cy: side as i32 };
     let bitmap = unsafe { item.GetImage(size, SIIGBF_ICONONLY) }.ok()?;
-    let pixels = pixels(bitmap, side);
+    let pixels = pixels(bitmap, side, side);
     let _ = unsafe { DeleteObject(bitmap.into()) };
     pixels
 }
@@ -61,13 +61,17 @@ fn index(name: &HSTRING, attributes: FILE_FLAGS_AND_ATTRIBUTES, flags: SHGFI_FLA
     (found != 0).then_some(info.iIcon)
 }
 
-fn pixels(bitmap: HBITMAP, side: u32) -> Option<Vec<u8>> {
+/// The largest picture asked of a bitmap, pixels each way.
+pub(crate) const LARGEST: u32 = 4096;
+
+/// The pixels of `bitmap`, which is `width` × `height`, as in `Icons::of`.
+pub(crate) fn pixels(bitmap: HBITMAP, width: u32, height: u32) -> Option<Vec<u8>> {
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: side as i32,
+            biWidth: width as i32,
             // Below 0 for the top row first.
-            biHeight: -(side as i32),
+            biHeight: -(height as i32),
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -75,12 +79,13 @@ fn pixels(bitmap: HBITMAP, side: u32) -> Option<Vec<u8>> {
         },
         ..Default::default()
     };
-    let mut out = vec![0u8; (side * side * 4) as usize];
+    let mut out = vec![0u8; (width * height * 4) as usize];
     let screen = unsafe { CreateCompatibleDC(None) };
-    // SAFETY: `out` holds `side` rows of `side` pixels of the four bytes asked for.
-    let rows = unsafe { GetDIBits(screen, bitmap, 0, side, Some(out.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS) };
+    // SAFETY: `out` holds `height` rows of `width` pixels of the four bytes asked for.
+    let rows =
+        unsafe { GetDIBits(screen, bitmap, 0, height, Some(out.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS) };
     let _ = unsafe { DeleteDC(screen) };
-    if rows != side as i32 {
+    if rows != height as i32 {
         return None;
     }
     if out.iter().skip(3).step_by(4).all(|&alpha| alpha == 0) {

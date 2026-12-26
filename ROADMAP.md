@@ -146,11 +146,16 @@ reports and the privacy page are there.
 
 ## Phase 5: seeing inside
 
-- [ ] Space shows a preview; arrows go on while it is open; Space or Escape closes it
-- [ ] Pictures, text and code, PDF, sound and video through what Windows has, each decoded in the helper process
+- [x] Space shows a preview; arrows go on while it is open; Space or Escape closes it
+- [x] Pictures, text and code, the first page of a PDF, and Windows' thumbnail of anything else, decoded in a helper process
+  - [ ] Sound and video play
+  - [ ] The other pages of a PDF
+  - [ ] Tried: HEIC and raw photos, a PDF with a password, Narrator
 - [ ] A preview beside the list
 - [ ] Thumbnails in the grid, for what is in sight first, kept within a limit
 - [ ] Online-only files are never downloaded for any of this
+  - [x] For the preview, with files marked so
+  - [ ] Tried in a real cloud drive
 
 ## Phase 6: finding, and being the one that opens
 

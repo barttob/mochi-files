@@ -34,7 +34,8 @@ There is no release to download yet.
 | --- | --- |
 | Up, Down, Page Up, Page Down, Home, End | move through the list |
 | Shift with those, or with a click | choose everything from there to here |
-| Ctrl with those, then Space; or Ctrl with a click | choose one more, or one less |
+| Ctrl with those, then Ctrl+Space; or Ctrl with a click | choose one more, or one less |
+| Space | show what is in the chosen file: a picture, text, the first page of a PDF. Arrows go on to the next, Page Up and Page Down read on, Space or Escape closes it |
 | Ctrl+A, Escape | choose everything, nothing |
 | Dragging in the list | choose what the frame touches; with Ctrl, as well as what is chosen. Begin beside a name, not on it |
 | Dragging by a name | take what is chosen into a folder, a tab, a place, the other folder or another program. Within a drive it moves, elsewhere it is copied; Shift moves, Ctrl copies, Escape gives up. A folder or tab opens when you rest on it |

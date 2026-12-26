@@ -74,6 +74,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | Name | Usually | What |
 | --- | --- | --- |
 | `open` | `Enter` | open what is chosen |
+| `preview` | none | show what is in the chosen file, or no longer; Space does it too, whatever you set here |
 | `open_tab` | `Ctrl+Enter` | open the folder in a new tab |
 | `open_with` | none | choose a program for the file |
 | `cut` | `Ctrl+X` | cut |

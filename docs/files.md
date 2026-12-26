@@ -87,6 +87,7 @@ write down what you find.
   its helper roles), talk over a pipe, give up after a time, and end it when it hangs.
 - The helper is `services/src/icons.rs`: `mochi-files.exe icons-helper`, asked over its standard input and output. Thumbnails and
   previews go the same way. It is ended after 3 s without an answer and after 10 s without a question, and with the window by a job.
+- `services/src/preview.rs` (`preview-helper`) looks into files for the preview, in the same way ([0029](decisions/0029-preview.md)). Both are kept by `services/src/helper.rs`.
 - Windows' own menu, properties and "Open with" are in `services/src/shell.rs` ([0023](decisions/0023-windows-own-menu.md)). That helper outlives the
   window, since what it starts is the user's. What Windows' menu would do to files is given back to the window.
 - `IShellItemImageFactory` gives icons without the shortcut's arrow. Only programs, shortcuts and folders with their own have one here;

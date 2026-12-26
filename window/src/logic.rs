@@ -12,6 +12,7 @@ mod many;
 mod near;
 mod panes;
 mod places;
+mod preview;
 mod programs;
 mod question;
 mod tabs;
@@ -40,6 +41,7 @@ pub use drag::{Drag, Wants};
 pub use going::Going;
 pub use many::{Many, Part};
 pub use places::{Carry, FAVOURITE_LINES};
+pub use preview::Preview;
 pub use programs::Programs;
 pub use question::Question;
 pub use tabs::{Shown, Tabs};
@@ -66,6 +68,7 @@ mod vk {
     pub const CONTROL: u16 = 0x11;
     pub const ALT: u16 = 0x12;
     pub const ESCAPE: u16 = 0x1B;
+    pub const SPACE: u16 = 0x20;
     pub const PAGE_UP: u16 = 0x21;
     pub const PAGE_DOWN: u16 = 0x22;
     pub const END: u16 = 0x23;
@@ -138,6 +141,10 @@ pub enum Target {
     /// The programs to open a file with, and a line in that by its index.
     Programs,
     Program(usize),
+    /// What is in a file, over the list, and what can be pressed there.
+    Preview,
+    PreviewOpen,
+    PreviewClose,
     /// The panel for renaming many files.
     Many(Part),
     /// The question whether to delete for good, and an answer to it by its index.
@@ -428,6 +435,8 @@ pub struct State {
     renaming: Option<(OsString, Editor)>,
     /// The menu of a favourite, or the list of actions.
     pub menu: Option<Menu>,
+    /// What is in the file under the cursor is shown.
+    pub preview: Option<Preview>,
     /// Many files are to get other names.
     pub many: Option<Many>,
     /// Whether to delete something for good.
@@ -500,6 +509,7 @@ impl State {
             ahead: HashMap::new(),
             renaming: None,
             menu: None,
+            preview: None,
             many: None,
             question: None,
             cut: None,
@@ -585,6 +595,7 @@ impl State {
         self.renaming = None;
         self.picking = None;
         self.menu = None;
+        self.preview = None;
         self.many = None;
         self.question = None;
         self.grip = None;
@@ -1328,6 +1339,12 @@ impl State {
                 self.look_at(*line);
                 return None;
             }
+            Target::Preview => return None,
+            Target::PreviewOpen => return self.cursor.and_then(|cursor| self.open(cursor)),
+            Target::PreviewClose => {
+                self.preview = None;
+                return None;
+            }
             Target::Actions => return None,
             Target::Act(action) => return self.act(*action),
             Target::Programs => return None,
@@ -1341,6 +1358,7 @@ impl State {
             _ => self.question = None,
         }
         self.end_naming();
+        self.preview = None;
         if let Target::There(inner) = target {
             if **inner == Target::ClosePane {
                 return self.close_other();
@@ -1380,6 +1398,7 @@ impl State {
             Target::Question | Target::Answer(_) | Target::Taken | Target::Settle(_) => None,
             Target::Pause(_) | Target::Stop(_) | Target::Again => None,
             Target::Actions | Target::Act(_) | Target::Programs | Target::Program(_) | Target::Many(_) => None,
+            Target::Preview | Target::PreviewOpen | Target::PreviewClose => None,
             Target::ShowJobs | Target::Jobs | Target::Job(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),
@@ -1452,6 +1471,9 @@ impl State {
 
     /// The same where every key means what it usually does.
     fn usual_key(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
+        if self.preview_key(key, held) {
+            return None;
+        }
         if let (true, ask) = self.tabs_key(key, held) {
             return ask;
         }
@@ -1564,6 +1586,7 @@ impl State {
                 let page = ((self.room / self.row()) as isize - 1).max(1);
                 match (key, self.cursor) {
                     (vk::F2, _) => self.rename(),
+                    (vk::SPACE, Some(cursor)) if held.ctrl => self.toggle(cursor),
                     (vk::DELETE, _) => self.delete(held.shift),
                     (vk::MENU, _) => self.show_actions(At::Cursor),
                     (vk::F10, _) if held.shift => self.show_actions(At::Cursor),
@@ -1589,7 +1612,7 @@ impl State {
     }
 
     /// A character typed at `now`: goes to the next name that starts with what was typed. A space that belongs to no
-    /// name chooses the entry under the cursor, or no longer.
+    /// name shows what is in the entry under the cursor, or chooses that first.
     pub fn type_char(&mut self, ch: char, now: Instant) -> Option<Ask> {
         if let Some(taken) = &self.tabs.taken {
             let line = taken.line;
@@ -1638,9 +1661,12 @@ impl State {
         if self.typed_at.is_none_or(|at| now.duration_since(at) > TYPING) {
             self.typed.clear();
         }
-        if ch == ' ' && self.typed.is_empty() {
-            if let (Area::List, Some(cursor)) = (self.area, self.cursor) {
-                self.toggle(cursor);
+        if ch == ' ' && (self.typed.is_empty() || self.preview.is_some()) {
+            match (self.area, self.cursor) {
+                (Area::List, Some(cursor)) if self.entries[cursor].chosen => self.turn_preview(),
+                _ if self.preview.is_some() => self.preview = None,
+                (Area::List, Some(cursor)) => self.toggle(cursor),
+                _ => {}
             }
             return None;
         }
@@ -1743,7 +1769,11 @@ mod tests {
             s.type_char(ch, start);
         }
         assert_eq!((chosen(&s).as_str(), name(&s)), ("to do", "to do"));
+        assert!(s.preview.is_none());
         s.type_char(' ', start + Duration::from_secs(5));
+        assert!(s.preview.is_some(), "by itself it shows what is in there");
+        s.type_char(' ', start + Duration::from_secs(5));
+        s.key(vk::SPACE, CTRL);
         assert_eq!(chosen(&s), "");
         s.type_char('t', start + Duration::from_secs(9));
         s.key(vk::DOWN, CTRL);

@@ -6,14 +6,14 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::process::Command;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use files_windows::icon;
-use files_windows::job::Job;
 use mochi_core::events::Picture;
 
+use crate::helper;
 use crate::pipe::{read_path, read_upto, write, write_path};
 
 /// The first argument that makes this program the helper.
@@ -40,12 +40,11 @@ pub(crate) struct Wanted {
     pub side: u32,
 }
 
-fn ask(out: &mut impl Write, path: &Path, side: u32) -> io::Result<()> {
+fn question(path: &Path, side: u32) -> io::Result<Vec<u8>> {
     let mut question = Vec::new();
     write(&mut question, side)?;
     write_path(&mut question, path)?;
-    out.write_all(&question)?;
-    out.flush()
+    Ok(question)
 }
 
 fn hear(from: &mut impl Read) -> io::Result<Option<Picture>> {
@@ -83,50 +82,17 @@ pub fn help() -> io::Result<()> {
 }
 
 /// The helper as seen from here. Dropping it ends it.
-pub struct Helper {
-    child: Child,
-    questions: ChildStdin,
-    answers: Receiver<io::Result<Option<Picture>>>,
-    /// Ends the helper when this process ends in a way that runs no `drop`.
-    _job: Option<Job>,
-}
+pub struct Helper(helper::Helper<Option<Picture>>);
 
 impl Helper {
-    pub fn start(mut command: Command) -> io::Result<Self> {
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
-        let job = Job::new().ok();
-        if let Some(job) = &job {
-            let _ = job.add(&child);
-        }
-        let (Some(questions), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        };
-        let (tx, answers) = channel();
-        let hear = move || {
-            loop {
-                let answer = hear(&mut from);
-                let ended = answer.is_err();
-                if tx.send(answer).is_err() || ended {
-                    return;
-                }
-            }
-        };
-        let helper = Self { child, questions, answers, _job: job };
-        std::thread::Builder::new().name("files-icons-hear".into()).spawn(hear)?;
-        Ok(helper)
+    pub fn start(command: Command) -> io::Result<Self> {
+        helper::Helper::start(command, hear).map(Self)
     }
 
     /// The icon of `path`, or None when it has none of its own. After an error the helper is of no more use.
     pub fn icon(&mut self, path: &Path, side: u32, patience: Duration) -> io::Result<Option<Picture>> {
-        ask(&mut self.questions, path, side)?;
-        self.answers.recv_timeout(patience).map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
-    }
-}
-
-impl Drop for Helper {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.0.ask(&question(path, side)?)?;
+        self.0.wait(patience)?.ok_or_else(|| io::ErrorKind::TimedOut.into())
     }
 }
 
@@ -226,9 +192,7 @@ mod tests {
     #[test]
     fn questions_and_answers_arrive_as_they_were_sent() {
         let half = PathBuf::from(OsString::from_wide(&[0xD83C, u16::from(b'x')]));
-        let mut questions = Vec::new();
-        ask(&mut questions, &half, 2).unwrap();
-        ask(&mut questions, Path::new("zażółć"), 1).unwrap();
+        let questions = [question(&half, 2).unwrap(), question(Path::new("zażółć"), 1).unwrap()].concat();
         let mut answers = Vec::new();
         let icon = |path: &Path, side: u32| (path == half).then(|| vec![7; (side * side * 4) as usize]);
         answer(&questions[..], &mut answers, icon).unwrap();

@@ -34,3 +34,4 @@ and hold here too unless one here says otherwise.
 | [0026](0026-with-mochi-shell.md) | With Mochi Shell, files go to its Pocket and Box, and its Blob tells of long jobs | Accepted |
 | [0027](0027-shortcuts.md) | Shortcuts are the user's, by the names of actions | Accepted |
 | [0028](0028-installing-and-updates.md) | It is installed for one user, updated after a click once its windows are closed, and says when it crashed | Accepted |
+| [0029](0029-preview.md) | Space shows what is in a file, and a helper looks into it | Accepted |

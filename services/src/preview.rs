@@ -1,0 +1,357 @@
+//! What is in a file, to be seen without opening it: a picture, a page or the text. A helper looks into it, since codecs are
+//! other programs' code. A file that is only online is never looked into: that would download it.
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+use files_windows::bin::tidied;
+use files_windows::change::exact;
+use files_windows::preview::{Eyes, Image, old_text};
+use mochi_core::events::Picture;
+
+use crate::helper::Helper;
+use crate::pipe::{read, read_path, read_upto, write, write_path};
+use crate::read::ONLINE_ONLY;
+
+/// The first argument that makes this program the helper.
+pub const ROLE: &str = "preview-helper";
+/// How long one file may take, the start of the helper included.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// How long the user has to have gone on before a helper is ended that still looks into the last one.
+const OVERTAKEN: Duration = Duration::from_millis(250);
+const LOOK: Duration = Duration::from_millis(25);
+/// How long the helper stays without a question.
+const IDLE: Duration = Duration::from_secs(20);
+/// So much of a text is shown: bytes read, lines, and letters of each.
+const TEXT: u64 = 256 << 10;
+const LINES: usize = 5000;
+const LETTERS: usize = 500;
+/// So much is looked at to tell whether it is text.
+const START: usize = 8 << 10;
+/// Larger pictures are not asked for, pixels each way.
+const LARGEST: u32 = 4096;
+
+const PICTURES: [&str; 17] = [
+    "jpg", "jpeg", "jpe", "jfif", "png", "gif", "bmp", "dib", "tif", "tiff", "webp", "heic", "heif", "avif", "ico",
+    "jxl", "dng",
+];
+
+/// What is shown of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Picture {
+        /// In the middle of a square, with nothing around it: shared pictures have no other shape.
+        picture: Picture,
+        /// Of that, what it takes, pixels.
+        size: (u32, u32),
+        /// How large it is in the file, or 0 when that is not known.
+        whole: (u32, u32),
+        /// Of a document.
+        pages: Option<u32>,
+    },
+    Text {
+        lines: Arc<Vec<String>>,
+        /// There is more of it.
+        cut: bool,
+    },
+    /// Its contents are not on this PC.
+    Online,
+    /// There is nothing to show of it.
+    Nothing,
+}
+
+/// A file to look into, no larger than so many pixels.
+#[derive(Clone, Debug)]
+pub(crate) struct Wanted {
+    pub path: PathBuf,
+    pub modified: i64,
+    pub most: (u32, u32),
+}
+
+/// What the helper says of a file.
+#[derive(Debug, PartialEq)]
+enum Told {
+    Nothing,
+    Online,
+    Text(String, bool),
+    Image(Image, Option<u32>),
+}
+
+fn look(eyes: &Eyes, path: &Path, most: (u32, u32)) -> io::Result<Told> {
+    let there = exact(path);
+    // Of the link and not of what it leads to, which costs nothing online.
+    let about = fs::symlink_metadata(&there)?;
+    if about.file_attributes() & ONLINE_ONLY != 0 {
+        return Ok(Told::Online);
+    }
+    if about.is_dir() {
+        return Ok(Told::Nothing);
+    }
+    let kind = path.extension().map(|kind| kind.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if PICTURES.contains(&kind.as_str())
+        && let Ok(image) = eyes.picture(path, most)
+    {
+        return Ok(Told::Image(image, None));
+    }
+    // Windows takes such a path for that of another file here.
+    if kind == "pdf"
+        && !tidied(path)
+        && let Ok((image, pages)) = eyes.pdf(path, most)
+    {
+        return Ok(Told::Image(image, Some(pages)));
+    }
+    let mut bytes = Vec::new();
+    File::open(&there)?.take(TEXT).read_to_end(&mut bytes)?;
+    let cut = about.len() > bytes.len() as u64;
+    if let Some(text) = text(&bytes) {
+        return Ok(Told::Text(text, cut));
+    }
+    let side = most.0.max(most.1);
+    Ok(eyes.thumbnail(path, side).map_or(Told::Nothing, |image| Told::Image(image, None)))
+}
+
+/// `bytes`, perhaps cut off, as text; None when they are something else.
+fn text(bytes: &[u8]) -> Option<String> {
+    let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|pair| unit(*pair)).collect();
+        Some(String::from_utf16_lossy(&units))
+    };
+    match bytes {
+        [0xFF, 0xFE, rest @ ..] => return wide(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => return wide(rest, u16::from_be_bytes),
+        _ => {}
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let start = &bytes[..bytes.len().min(START)];
+    let odd = |byte: &&u8| matches!(byte, 0..=8 | 14..=26 | 28..=31);
+    // Text has no zeros, and hardly any other signs that write nothing.
+    if start.contains(&0) || start.iter().filter(odd).count() * 50 > start.len() {
+        return None;
+    }
+    Some(match std::str::from_utf8(bytes) {
+        Ok(text) => text.into(),
+        // The last letter was cut in two.
+        Err(error) if error.error_len().is_none() => String::from_utf8_lossy(&bytes[..error.valid_up_to()]).into(),
+        Err(_) => old_text(bytes),
+    })
+}
+
+/// `text` in lines as they are shown. Whether something was left out.
+fn lines(text: &str) -> (Vec<String>, bool) {
+    let shown = |line: &str| {
+        let mut out = String::new();
+        for letter in line.chars().take(LETTERS) {
+            match letter {
+                '\t' => out.push_str("    "),
+                letter if letter.is_control() => out.push(' '),
+                letter => out.push(letter),
+            }
+        }
+        out
+    };
+    let mut all = text.lines();
+    let lines = all.by_ref().take(LINES).map(shown).collect();
+    (lines, all.next().is_some())
+}
+
+fn say(out: &mut impl Write, told: &Told) -> io::Result<()> {
+    match told {
+        Told::Nothing => write(out, 0)?,
+        Told::Online => write(out, 1)?,
+        Told::Text(text, cut) => {
+            write(out, 2)?;
+            write(out, u32::from(*cut))?;
+            write(out, text.len() as u32)?;
+            out.write_all(text.as_bytes())?;
+        }
+        Told::Image(image, pages) => {
+            let numbers = [3, image.width, image.height, image.whole.0, image.whole.1, pages.unwrap_or(0)];
+            numbers.into_iter().try_for_each(|number| write(out, number))?;
+            out.write_all(&image.pixels)?;
+        }
+    }
+    out.flush()
+}
+
+fn hear(from: &mut impl Read) -> io::Result<Told> {
+    let bytes = |from: &mut dyn Read, count: usize| {
+        let mut bytes = vec![0; count];
+        from.read_exact(&mut bytes).map(|()| bytes)
+    };
+    Ok(match read_upto(from, 3)? {
+        0 => Told::Nothing,
+        1 => Told::Online,
+        2 => {
+            let cut = read(from)? != 0;
+            // One byte of old text may be three here.
+            let count = read_upto(from, 3 * TEXT as u32)?;
+            let text = String::from_utf8(bytes(from, count as usize)?);
+            Told::Text(text.map_err(|_| io::ErrorKind::InvalidData)?, cut)
+        }
+        _ => {
+            let (width, height) = (read_upto(from, LARGEST)?, read_upto(from, LARGEST)?);
+            let (whole, pages) = ((read(from)?, read(from)?), read(from)?);
+            let pixels = bytes(from, width as usize * height as usize * 4)?;
+            Told::Image(Image { width, height, pixels, whole }, (pages > 0).then_some(pages))
+        }
+    })
+}
+
+/// The helper's whole life.
+pub fn help() -> io::Result<()> {
+    let (mut from, mut out) = (io::stdin().lock(), io::BufWriter::new(io::stdout().lock()));
+    let eyes = Eyes::start().map_err(io::Error::other)?;
+    loop {
+        let width = match read_upto(&mut from, LARGEST) {
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            width => width?,
+        };
+        let most = (width, read_upto(&mut from, LARGEST)?);
+        let path = read_path(&mut from)?;
+        say(&mut out, &look(&eyes, &path, most).unwrap_or(Told::Nothing))?;
+    }
+}
+
+/// What the window shows of what the helper has told.
+fn seen(told: Told) -> Seen {
+    match told {
+        Told::Nothing => Seen::Nothing,
+        Told::Online => Seen::Online,
+        Told::Text(text, cut) => {
+            let (lines, more) = lines(&text);
+            Seen::Text { lines: Arc::new(lines), cut: cut || more }
+        }
+        Told::Image(image, _) if image.width == 0 || image.height == 0 => Seen::Nothing,
+        Told::Image(Image { width, height, pixels, whole }, pages) => {
+            let side = width.max(height);
+            let picture = Picture::new(side, squared(pixels, width, height), None);
+            Seen::Picture { picture, size: (width, height), whole, pages }
+        }
+    }
+}
+
+/// A picture in the middle of a square with nothing around it.
+fn squared(pixels: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
+    if width == height {
+        return pixels;
+    }
+    let (row, side) = (width as usize * 4, width.max(height) as usize);
+    let (left, top) = ((side - width as usize) / 2, (side - height as usize) / 2);
+    let mut out = vec![0; side * side * 4];
+    for (y, from) in pixels.chunks_exact(row).enumerate() {
+        let at = ((top + y) * side + left) * 4;
+        out[at..at + row].copy_from_slice(from);
+    }
+    out
+}
+
+/// Looks into what is wanted until the window is gone. Only the last one counts: whoever goes through a folder with the arrow
+/// held down does not wait for what was passed.
+pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(Wanted, Seen)) {
+    let mut helper: Option<Helper<Told>> = None;
+    let mut next: Option<Wanted> = None;
+    loop {
+        let order = match next.take() {
+            Some(order) => Ok(order),
+            None if helper.is_some() => orders.recv_timeout(IDLE),
+            None => orders.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let order = match order {
+            Ok(order) => orders.try_iter().last().unwrap_or(order),
+            Err(RecvTimeoutError::Timeout) => {
+                helper = None;
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let mut question = Vec::new();
+        let most = (order.most.0.clamp(1, LARGEST), order.most.1.clamp(1, LARGEST));
+        let _ = write(&mut question, most.0).and_then(|()| write(&mut question, most.1));
+        let _ = write_path(&mut question, &order.path);
+        if helper.is_none() {
+            helper = Helper::of_role(ROLE, hear).ok();
+        }
+        let Some(asked) = &mut helper else {
+            tell(order, Seen::Nothing);
+            continue;
+        };
+        let start = Instant::now();
+        let mut told = asked.ask(&question).map(|()| None);
+        while matches!(told, Ok(None)) && start.elapsed() < PATIENCE {
+            next = orders.try_iter().last().or(next);
+            if next.is_some() && start.elapsed() > OVERTAKEN {
+                break;
+            }
+            told = asked.wait(LOOK);
+        }
+        match told {
+            Ok(Some(told)) if next.is_none() => tell(order, seen(told)),
+            Ok(Some(_)) => {}
+            // Whatever it does, nobody waits for it any more.
+            _ => {
+                helper = None;
+                if next.is_none() {
+                    tell(order, Seen::Nothing);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_told_from_everything_else_and_read_in_any_letters() {
+        assert_eq!(text("zażółć 🍡\n".as_bytes()).as_deref(), Some("zażółć 🍡\n"));
+        assert_eq!(text(b"\xEF\xBB\xBFa").as_deref(), Some("a"));
+        assert_eq!(text(b"\xFF\xFEa\0|\x01").as_deref(), Some("aż"));
+        assert_eq!(text(b"\xFE\xFF\0a").as_deref(), Some("a"));
+        assert_eq!(text("ż".as_bytes().split_last().unwrap().1).as_deref(), Some(""), "cut in the middle of a letter");
+        assert_eq!(text(b"caf\xE9 x").unwrap().chars().count(), 6, "from before Unicode");
+        assert_eq!(text(b"").as_deref(), Some(""));
+        assert!(text(b"MZ\x90\0\x03\0").is_none());
+        assert!(text(&[7; 100]).is_none());
+        assert!(text(b"\x1B[31mred\x1B[0m").is_some(), "colours for a terminal");
+    }
+
+    #[test]
+    fn long_texts_are_cut_and_say_so() {
+        let (all, cut) = lines("a\tb\r\n\r\nc\x07");
+        assert_eq!((all, cut), (vec!["a    b".to_string(), String::new(), "c ".into()], false));
+        let (all, cut) = lines(&"x\n".repeat(LINES + 1));
+        assert_eq!((all.len(), cut), (LINES, true));
+        assert_eq!(lines(&"ż".repeat(9000)).0[0].chars().count(), LETTERS);
+    }
+
+    #[test]
+    fn a_picture_lies_in_the_middle_of_a_square() {
+        let row = |values: &[u8]| values.iter().flat_map(|v| [*v; 4]).collect::<Vec<u8>>();
+        assert_eq!(squared(row(&[1, 2, 3]), 3, 1), row(&[0, 0, 0, 1, 2, 3, 0, 0, 0]));
+        assert_eq!(squared(row(&[1, 2, 3]), 1, 3), row(&[0, 1, 0, 0, 2, 0, 0, 3, 0]));
+    }
+
+    #[test]
+    fn answers_arrive_as_they_were_given() {
+        let image = Image { width: 2, height: 1, pixels: vec![5; 8], whole: (20, 10) };
+        for told in [
+            Told::Nothing,
+            Told::Online,
+            Told::Text("zażółć\n".into(), true),
+            Told::Image(image.clone(), Some(12)),
+            Told::Image(image, None),
+        ] {
+            let mut bytes = Vec::new();
+            say(&mut bytes, &told).unwrap();
+            assert_eq!(hear(&mut &bytes[..]).unwrap(), told);
+            assert!(hear(&mut &bytes[..bytes.len() - 1]).is_err());
+        }
+        assert!(hear(&mut &b"what is this?"[..]).is_err());
+    }
+}

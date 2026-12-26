@@ -13,7 +13,7 @@ const HIDDEN: u32 = 0x2;
 const SYSTEM: u32 = 0x4;
 const FOLDER: u32 = 0x10;
 /// OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: looking into one would download it.
-const ONLINE_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+pub(crate) const ONLINE_ONLY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 /// Kinds of files that bring an icon.
 const OWN_ICON: [&str; 9] = ["exe", "lnk", "ico", "url", "scr", "msc", "cpl", "appref-ms", "website"];
 /// Entries between two looks at whether anybody still wants them.
