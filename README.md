@@ -24,6 +24,9 @@ The pictures are drawn by the program itself, with sample files.
 Download `MochiFilesSetup.exe` from the [latest release](https://github.com/barttob/mochi-files/releases/latest) and run it. It installs for you alone, without an administrator's rights; Settings, Apps
 removes it again. The program has no certificate, so Windows may warn that it does not know it: "More info", then "Run anyway".
 
+Want Mochi Shell and Mochi Tiles too? The [Mochi Suite installer](https://github.com/barttob/mochi-suite#install) installs whichever of the three you choose, all at once:
+[`MochiSuiteSetup.exe`](https://github.com/barttob/mochi-suite/releases/latest/download/MochiSuiteSetup.exe).
+
 To build it yourself you need Windows 11, [Rust](https://rustup.rs) 1.88 or newer and the MSVC build tools.
 
 ```powershell
