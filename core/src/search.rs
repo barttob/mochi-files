@@ -310,28 +310,42 @@ impl Type {
         match self {
             Self::Folder => entry.folder,
             Self::File => !entry.folder,
-            Self::Group(group) => group.contains(&extension()),
+            Self::Group(group) => {
+                let wanted = extension();
+                let first = wanted.bytes().next();
+                first.is_some() && group.iter().any(|known| known.bytes().next() == first && *known == wanted)
+            }
             Self::Extension(wanted) => !entry.folder && extension() == wanted,
         }
     }
 }
 
 /// Whether `pattern` is all of `name`. Goes back to the last `*` only, so it never takes long.
-fn whole(pattern: &[char], name: &str) -> bool {
-    let name: Vec<char> = name.chars().collect();
-    let (mut p, mut n) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while n < name.len() {
+fn whole(mut pattern: &[char], mut name: &str) -> bool {
+    // What is behind the last `*` has only one place to be. Most names end here.
+    while let Some((&last, before)) = pattern.split_last().filter(|(last, _)| **last != '*') {
+        let mut chars = name.chars();
+        match chars.next_back() {
+            Some(ch) if last == '?' || last == ch => (pattern, name) = (before, chars.as_str()),
+            _ => return false,
+        }
+    }
+    if pattern.len() < 2 {
+        return pattern.len() == 1 || name.is_empty();
+    }
+    let (mut p, mut rest) = (0, name);
+    let mut star: Option<(usize, &str)> = None;
+    while let Some(next) = rest.chars().next() {
         match pattern.get(p) {
             Some('*') => {
-                star = Some((p, n));
+                star = Some((p, rest));
                 p += 1;
             }
-            Some(&ch) if ch == '?' || ch == name[n] => (p, n) = (p + 1, n + 1),
+            Some(&ch) if ch == '?' || ch == next => (p, rest) = (p + 1, &rest[next.len_utf8()..]),
             _ => {
                 let Some((at, from)) = &mut star else { return false };
-                *from += 1;
-                (p, n) = (*at + 1, *from);
+                *from = &from[from.chars().next().map_or(0, char::len_utf8)..];
+                (p, rest) = (*at + 1, from);
             }
         }
     }

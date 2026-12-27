@@ -5,6 +5,7 @@ mod actions;
 mod bar;
 mod binned;
 mod change;
+mod choosing;
 mod clash;
 mod clip;
 mod drag;
@@ -36,6 +37,7 @@ use files_core::entry::{Column, Counted, Entry, Order, sort, starting_with};
 use files_core::history::{History, Step};
 use files_core::names;
 use files_core::rules::Rule;
+use files_core::search::Query;
 use files_core::typed;
 use files_core::views::{Kind, View, Views};
 use files_services::shell::Wish;
@@ -46,6 +48,7 @@ use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 pub(crate) use actions::command_words;
 pub use actions::{Action, At, Menu};
 pub use bar::{Hand, Tool};
+pub use choosing::Choosing;
 pub use clash::Taken;
 pub use drag::{Drag, Wants};
 pub use going::Going;
@@ -336,6 +339,8 @@ pub enum Ask {
     Find(String),
     /// Name the folders in the one typed.
     Folders(String),
+    /// Choose what this lets through: `State::choose_fitting` with the clock where the user is.
+    Choose(Query),
     /// Count what is in these folders in `State::here`.
     Count(Vec<OsString>),
     /// Other folders are shown: read them, one or two, and end what was going on for the last ones.
@@ -455,6 +460,8 @@ pub struct State {
     pub grip: Option<f32>,
     /// The path is being typed.
     pub typing: Option<Typing>,
+    /// Entries are chosen by what is typed.
+    pub choosing: Option<Choosing>,
     /// Files are looked for here and below.
     pub search: Option<Search>,
     /// The folder a search was left from last, and what was looked for.
@@ -555,6 +562,7 @@ impl State {
             glides: false,
             grip: None,
             typing: None,
+            choosing: None,
             search: None,
             searched_before: None,
             picking: None,
@@ -667,6 +675,7 @@ impl State {
         self.begin = false;
         (self.partial, self.archived, self.empties) = (false, false, false);
         self.typing = None;
+        self.choosing = None;
         self.renaming = None;
         self.picking = None;
         self.menu = None;
@@ -1099,6 +1108,16 @@ impl State {
         reads.then(|| self.refresh_all())
     }
 
+    /// Shows hidden files or no longer, until the window closes or files.toml changes.
+    fn turn_hidden(&mut self) -> Option<Ask> {
+        if self.is_bin() {
+            return None;
+        }
+        let mut config = self.config.clone();
+        config.view.hidden = !config.view.hidden;
+        self.set_config(config)
+    }
+
     /// Takes how high the list is, DIPs, after a change of size.
     pub fn fit(&mut self, room: f32) {
         self.each(|state| {
@@ -1290,6 +1309,9 @@ impl State {
         if self.actions().is_some_and(|actions| actions.at == At::Middle) {
             return self.actions_mut().map(|actions| &mut actions.text);
         }
+        if self.choosing.is_some() {
+            return self.choosing.as_mut().map(|choosing| &mut choosing.text);
+        }
         if self.typing.is_some() {
             return self.typing.as_mut().map(|typing| &mut typing.text);
         }
@@ -1323,6 +1345,9 @@ impl State {
                 self.first_action();
             }
             return None;
+        }
+        if self.choosing.is_some() {
+            return self.edit_choosing(edit, clipboard);
         }
         let Some(typing) = &mut self.typing else { return self.edit_search(edit, clipboard) };
         (typing.text.apply(edit, clipboard) == edit::Change::Text).then(|| typing.changed()).flatten()
@@ -1444,6 +1469,9 @@ impl State {
                 self.first_action();
             }
             return None;
+        }
+        if let Some(choosing) = &mut self.choosing {
+            return choosing.text.set(text).then(|| self.choosing_changed()).flatten();
         }
         if self.typing.is_none() {
             return self.search_field()?.set(text).then(|| self.search_changed()).flatten();
@@ -1677,6 +1705,9 @@ impl State {
 
     /// The same where every key means what it usually does.
     fn usual_key(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
+        if self.choosing_key(key, held) {
+            return None;
+        }
         if self.preview_key(key, held) {
             return None;
         }
@@ -1782,8 +1813,13 @@ impl State {
                 self.pick_columns(None);
                 return None;
             }
+            (vk::H, _) if held.ctrl => return self.turn_hidden(),
             (vk::I, _) if held.ctrl && held.shift => return (!self.is_shut()).then(|| Ask::Sizes(self.folder_meant())),
             (vk::I, _) if held.ctrl => return self.count(),
+            (vk::A, _) if held.ctrl && held.shift => {
+                self.begin_choosing();
+                return None;
+            }
             (vk::A, _) if held.ctrl => {
                 self.area = Area::List;
                 self.entries.iter_mut().for_each(|entry| entry.chosen = true);
@@ -1861,6 +1897,9 @@ impl State {
         if let Some(name) = self.name_field() {
             name.type_char(ch);
             return None;
+        }
+        if let Some(choosing) = &mut self.choosing {
+            return choosing.text.type_char(ch).then(|| self.choosing_changed()).flatten();
         }
         if let Some(typing) = &mut self.typing {
             return typing.text.type_char(ch).then(|| typing.changed()).flatten();

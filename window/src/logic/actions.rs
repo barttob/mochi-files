@@ -60,6 +60,10 @@ pub enum Action {
     Undo,
     Redo,
     ChooseAll,
+    /// By what is typed.
+    ChooseBy,
+    /// What is not chosen, in place of what is.
+    ChooseOthers,
     Refresh,
     Find,
     Path,
@@ -73,6 +77,8 @@ pub enum Action {
     Grid,
     InColumns,
     Columns,
+    /// Shows hidden files, or no longer.
+    Hidden,
     Split,
     PreviewBeside,
     PreviewWider,
@@ -98,7 +104,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 61] = [
+const ALL: [Action; 64] = [
     Action::Open,
     Action::PutBack,
     Action::Preview,
@@ -127,6 +133,8 @@ const ALL: [Action; 61] = [
     Action::Undo,
     Action::Redo,
     Action::ChooseAll,
+    Action::ChooseBy,
+    Action::ChooseOthers,
     Action::Refresh,
     Action::Find,
     Action::Path,
@@ -142,6 +150,7 @@ const ALL: [Action; 61] = [
     Action::Grid,
     Action::InColumns,
     Action::Columns,
+    Action::Hidden,
     Action::Split,
     Action::PreviewBeside,
     Action::PreviewWider,
@@ -229,6 +238,8 @@ impl Action {
             Self::Undo => "undo",
             Self::Redo => "redo",
             Self::ChooseAll => "choose_all",
+            Self::ChooseBy => "choose_by",
+            Self::ChooseOthers => "choose_others",
             Self::Refresh => "refresh",
             Self::Find => "find",
             Self::Path => "path",
@@ -244,6 +255,7 @@ impl Action {
             Self::Grid => "grid",
             Self::InColumns => "in_columns",
             Self::Columns => "columns",
+            Self::Hidden => "show_hidden",
             Self::Split => "split",
             Self::PreviewBeside => "preview_beside",
             Self::PreviewWider => "preview_wider",
@@ -307,6 +319,8 @@ impl Action {
             Self::NewFile => "create make document",
             Self::Redo => "redo",
             Self::ChooseAll => "select all",
+            Self::ChooseBy => "select pattern wildcard extension type size date matching",
+            Self::ChooseOthers => "select invert selection reverse",
             Self::Refresh => "refresh reload",
             Self::Find => "search look for filter where",
             Self::Path => "address location open folder",
@@ -319,6 +333,7 @@ impl Action {
             Self::Grid => "view icons tiles large",
             Self::InColumns => "view miller",
             Self::Columns => "headings width",
+            Self::Hidden => "invisible appdata",
             Self::PreviewBeside => "pane panel quick look inside right",
             Self::PreviewWider | Self::PreviewNarrower => "pane panel width resize larger smaller",
             Self::NextPage | Self::PageBefore => "pdf turn previous preview",
@@ -465,6 +480,10 @@ impl State {
             Action::Back => self.can_go(Step::Back),
             Action::Forward => self.can_go(Step::Forward),
             Action::ChooseAll => self.chosen.count < self.entries.len(),
+            Action::ChooseBy => !self.arriving && !self.entries.is_empty(),
+            Action::ChooseOthers => any && self.chosen.count < self.entries.len(),
+            // Everything in the bin is shown.
+            Action::Hidden => !self.is_bin(),
             Action::Rows => self.kind() != Kind::Details,
             Action::Grid => self.kind() != Kind::Grid,
             Action::InColumns => self.kind() != Kind::Columns && self.search.is_none(),
@@ -517,6 +536,8 @@ impl State {
             Action::Undo => "Undo",
             Action::Redo => "Do again what was undone",
             Action::ChooseAll => "Choose everything",
+            Action::ChooseBy => "Choose by name, type, size or date…",
+            Action::ChooseOthers => "Choose the others instead",
             Action::Refresh => "Read the folder again",
             Action::Find => "Find here and below…",
             Action::Path => "Go to a path…",
@@ -531,6 +552,8 @@ impl State {
             Action::Grid => "Show as a grid",
             Action::InColumns => "Show in columns",
             Action::Columns => "Choose the columns of the list…",
+            Action::Hidden if self.config.view.hidden => "Do not show hidden files",
+            Action::Hidden => "Show hidden files",
             Action::Split if self.other().is_some() => "One folder again",
             Action::Split => "Two folders side by side",
             Action::PreviewBeside if self.config.view.preview => "No preview beside the list",
@@ -599,7 +622,8 @@ impl State {
     /// A key with a shortcut, as that of the action it stands for.
     pub(super) fn by_shortcut(&mut self, key: u16, held: Modifiers) -> Option<Ask> {
         // Without Ctrl or Alt it means something else where a name is typed, in a panel or among the places.
-        let typed = self.name_field().is_some() || self.typing.is_some() || self.search_field().is_some();
+        let named = self.name_field().is_some() || self.choosing.is_some();
+        let typed = named || self.typing.is_some() || self.search_field().is_some();
         let busy = typed || self.picking.is_some() || self.menu.is_some() || self.area != Area::List;
         if busy && !held.ctrl && !held.alt {
             return self.usual_key(key, held);
@@ -746,6 +770,10 @@ impl State {
                 None
             }
             (None, Action::Bin) => self.go(bin::PLACE.into()),
+            (None, Action::ChooseOthers) => {
+                self.choose_others();
+                None
+            }
             (None, Action::Preview) => {
                 self.turn_preview();
                 None

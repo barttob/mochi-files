@@ -55,6 +55,7 @@ impl State {
     /// Goes to the other folder. False when there is none.
     pub fn switch(&mut self) -> bool {
         let Some(next) = self.other.take() else { return false };
+        self.end_choosing();
         self.typing = None;
         self.renaming = None;
         self.picking = None;

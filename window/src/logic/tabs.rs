@@ -294,6 +294,7 @@ impl State {
     pub fn turn_to(&mut self, to: usize) -> Option<Ask> {
         let next = self.tabs.list.get_mut(to)?.state.take()?;
         // What is under way ends here.
+        self.end_choosing();
         self.typing = None;
         self.picking = None;
         self.menu = None;
@@ -446,13 +447,15 @@ impl State {
     }
 
     pub fn name_tab(&mut self) {
+        self.end_choosing();
         self.typing = None;
         let title = self.shown_tabs().swap_remove(self.tabs.at).title;
         self.tabs.naming = Some(Editor::selected(&title));
     }
 
-    /// Takes the name that was typed; without one the tab is called like its folder again.
+    /// Takes the name that was typed; without one the tab is called like its folder again. What was chosen by typing stays so.
     pub(super) fn end_naming(&mut self) {
+        self.end_choosing();
         self.end_naming_place();
         let _ = self.end_renaming();
         let Some(name) = self.tabs.naming.take() else { return };

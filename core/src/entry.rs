@@ -47,8 +47,8 @@ pub enum Counted {
 
 /// The same of a name in lower case.
 pub(crate) fn extension(key: &str, folder: bool) -> &str {
-    match key.rsplit_once('.') {
-        Some((stem, extension)) if !folder && !stem.is_empty() => extension,
+    match key.bytes().rposition(|byte| byte == b'.') {
+        Some(dot) if !folder && dot > 0 => &key[dot + 1..],
         _ => "",
     }
 }

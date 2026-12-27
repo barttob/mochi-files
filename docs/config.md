@@ -11,7 +11,7 @@ How things look is not here: colours, corners, fonts, text size and motion are M
 
 | Option | Default | Values |
 | --- | --- | --- |
-| `hidden` | `false` | `true` shows hidden files and folders, paler. Files marked as both hidden and the system's never show |
+| `hidden` | `false` | `true` shows hidden files and folders, paler. Files marked as both hidden and the system's never show. Ctrl+H does it for one window, until it closes or this file changes |
 | `row_height` | `32` | 24 to 64 DIPs |
 | `remember` | `true` | each folder is shown as it was the last time: as rows or a grid, and in its order; and the columns are as you made them. `false` forgets that when the window closes, and deletes what was remembered |
 | `thumbnails` | `true` | in a grid, pictures, films, PDFs and songs with a cover show that instead of an icon |
@@ -133,6 +133,8 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `undo` | `Ctrl+Z` | undo |
 | `redo` | `Ctrl+Y` | do again |
 | `choose_all` | `Ctrl+A` | choose everything |
+| `choose_by` | `Ctrl+Shift+A` | choose what fits the words you type, the same as for [finding files](#finding-files) |
+| `choose_others` | none | choose everything that is not chosen, and nothing else |
 | `refresh` | `F5` | read the folder again |
 | `find` | `Ctrl+F` | find files in the folder and below |
 | `path` | `Ctrl+L` | type a path (Alt+D does too) |
@@ -148,6 +150,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `grid` | `Ctrl+Shift+2` | show as a grid |
 | `in_columns` | `Ctrl+Shift+3` | show in columns |
 | `columns` | `Ctrl+Shift+H` | choose the columns of the list |
+| `show_hidden` | `Ctrl+H` | show hidden files, or no longer |
 | `split` | `Ctrl+Shift+S` | two folders side by side, or one again |
 | `preview_beside` | `Alt+P` | show what is in the file under the cursor beside the list, or no longer |
 | `preview_wider`, `preview_narrower` | none | make it wider or narrower there |
@@ -168,7 +171,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 
 ## Finding files
 
-The words that Ctrl+F knows. All that is written has to fit.
+The words that Ctrl+F knows, and Ctrl+Shift+A for choosing in the list. All that is written has to fit.
 
 | Written | Finds |
 | --- | --- |

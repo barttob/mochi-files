@@ -25,7 +25,7 @@ use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
 use crate::logic::{
-    Action, Area, At, Part, Programs, Question, Search, Shown, Spot, State, Taken, Target, Tool, Wants,
+    Action, Area, Ask, At, Choosing, Part, Programs, Question, Search, Shown, Spot, State, Taken, Target, Tool, Wants,
 };
 
 const SIDEBAR: f32 = 204.0;
@@ -1407,6 +1407,10 @@ impl Draw<'_> {
             self.look.ops.extend(typing.text.draw(inside, caret, &font, p.accent, self.theme, self.measure));
             return field;
         }
+        if let Some(choosing) = &state.choosing {
+            self.choosing(choosing, field);
+            return field;
+        }
         if let Some(search) = &state.search {
             self.search(state, search, field);
             return field;
@@ -1439,6 +1443,27 @@ impl Draw<'_> {
             }
         }
         field
+    }
+
+    /// The field to choose entries by, in place of the path.
+    fn choosing(&mut self, choosing: &Choosing, field: RectF) {
+        let p = self.theme.palette;
+        self.fill(field, 8.0, p.raised.with_alpha(16));
+        if self.frame.active {
+            let ring = field.inset(1.0);
+            self.look.ops.push(DrawOp::Stroke { rect: ring, radius: 8.0, colour: p.focus, width: 2.0 });
+        }
+        self.icon(RectF::new(field.x + INSET, field.y, ICON, field.h), glyph::CHECKLIST, 13.0, p.text_muted);
+        let x = field.x + INSET + ICON + 6.0;
+        let inside = RectF::new(x, field.y, (field.right() - INSET - x).max(0.0), field.h);
+        let font = self.font(TextSize::Body);
+        if choosing.text.is_empty() {
+            let after = RectF { x: inside.x + 3.0, w: (inside.w - 3.0).max(0.0), ..inside };
+            let words = "Choose by *.jpg  type:pdf  size:>10MB  date:week";
+            self.text(after, words, TextSize::Body, p.text_muted);
+        }
+        let caret = font.size * 1.4;
+        self.look.ops.extend(choosing.text.draw(inside, caret, &font, p.accent, self.theme, self.measure));
     }
 
     /// The field to find files with, in place of the path.
@@ -1844,7 +1869,7 @@ impl Draw<'_> {
         let p = self.theme.palette;
         let (text, colour) = match &state.notice {
             Some(notice) => (notice.clone(), if state.is_glad() { p.text } else { p.warning }),
-            None => match state.search.as_ref().and_then(|search| search.problem.clone()) {
+            None => match state.problem_typed().cloned() {
                 Some(problem) => (problem, p.warning),
                 None => {
                     let pointed = self.frame.hover.as_ref().and_then(Tool::of_target);
@@ -1995,6 +2020,7 @@ pub fn summary(state: &State) -> String {
     };
     let chosen = state.chosen;
     let what = match chosen.count {
+        0 if state.fits_nothing() => return format!("{count}   ·   Nothing fits"),
         0 if state.archived => return format!("{count}   ·   In an archive: they can be copied out, not changed"),
         0 if state.is_bin() && !state.entries.is_empty() => {
             return format!("{count}   ·   They are deleted, and can be put back");
@@ -2063,7 +2089,8 @@ fn action_glyph(action: Action) -> char {
         Action::NewFolder => glyph::FOLDER,
         Action::Undo | Action::Tidy | Action::PutBack => glyph::UNDO,
         Action::Redo => glyph::REDO,
-        Action::ChooseAll => glyph::CHECKLIST,
+        Action::ChooseAll | Action::ChooseBy | Action::ChooseOthers => glyph::CHECKLIST,
+        Action::Hidden => glyph::HIDE,
         Action::Refresh => glyph::REFRESH,
         Action::Up => glyph::ARROW_UP,
         Action::Back => glyph::CHEVRON_LEFT,
@@ -2382,6 +2409,13 @@ pub fn samples() -> Vec<(&'static str, State)> {
         below("tram to kyoto.mp4", "Food", 4),
     ]);
     search.searched(Searched { missed: 1, more: false });
+    let mut choosing = list.clone();
+    choosing.key(0x41, Modifiers { ctrl: true, shift: true, alt: false });
+    for ch in "type:photo".chars() {
+        if let Some(Ask::Choose(query)) = choosing.type_char(ch, now) {
+            choosing.choose_fitting(&files_services::search::filter(query));
+        }
+    }
     let mut typing = list.clone();
     typing.press(&Target::Path, 1, Modifiers::default());
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
@@ -2444,6 +2478,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("kept", kept),
         ("typing", typing),
         ("search", search),
+        ("choosing", choosing),
         ("archive", archive),
         ("bin", bin),
         ("empty", empty),

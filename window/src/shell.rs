@@ -446,6 +446,7 @@ impl Files {
             Some(Ask::Folders(text)) => {
                 self.desk.folders(text, self.state.here().to_path_buf(), self.state.config.view.hidden);
             }
+            Some(Ask::Choose(query)) => self.state.choose_fitting(&files_services::search::filter(query)),
             Some(Ask::Count(names)) => self.desk.count(self.state.here().to_path_buf(), names),
             Some(Ask::Window) => {
                 let mut arguments = self.again.clone();

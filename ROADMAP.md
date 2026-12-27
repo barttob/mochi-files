@@ -123,6 +123,9 @@ reports and the privacy page are there.
 ## Phase 4: doing things
 
 - [x] Ctrl+K: every action for what is chosen, found by typing (`reference/surfaces/pop/`)
+- [x] Choosing by typing on Ctrl+Shift+A, choosing the others, hidden files on Ctrl+H ([0043](docs/decisions/0043-choosing-by-typing.md))
+    - [x] Tried by hand
+    - [ ] Listened to with Narrator
 - [x] A short context menu of its own
     - [ ] Both tried with a real mouse and keyboard, and listened to with Narrator
 - [x] "More" in it has Windows' own, run in a helper process

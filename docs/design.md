@@ -53,6 +53,7 @@ as a tag's, use `palette.on_surface(colour)`.
 | Chosen, a tile or preview | `accent` at 40, with a 2 DIP ring in `focus` |
 | What is in a file | a panel over the lists, 14 from its edges, the name and facts in 46 at the top; text in Consolas at 93% of the body size |
 | The same beside the lists | 26% of the window, 240 to 480; the name and facts in 66; the picture right under them |
+| Choosing by typing | a field like that of the path with a check list in it, in place of the path or the search; what fits is chosen in the list meanwhile |
 | Finding files | a field like that of the path with a magnifier in it and a cross at its right; behind a name the folder it was found in, in `text_muted` |
 | The keyboard is here | a 2 DIP ring in `focus`, 1 DIP inside. A list whose chosen row shows it already needs none |
 | Cannot be used | the same place, its text at alpha 90; never removed, so nothing jumps |

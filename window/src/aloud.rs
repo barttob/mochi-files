@@ -35,6 +35,8 @@ enum Subject {
     PlaceName,
     /// The name of a file while it is typed.
     NewName,
+    /// What entries are chosen by.
+    ChooseBy,
     /// The menu of a place or a button, and a line in it.
     Menu,
     Line(usize),
@@ -165,6 +167,14 @@ impl Draft<'_> {
             self.nodes[field].rect = self.pixels(parts.path);
             self.nodes[field].focusable = true;
             self.nodes[field].text = Some(typing.text.to_string());
+            typed = Some(field);
+        } else if let Some(choosing) = &state.choosing {
+            let field = self.add(bar, Role::Field, Subject::ChooseBy, format!("Choose in {} by name", state.title()));
+            self.nodes[field].rect = self.pixels(parts.path);
+            self.nodes[field].focusable = true;
+            self.nodes[field].text = Some(choosing.text.to_string());
+            let help = "Also by type:, size: and date:. Enter keeps the choice, Escape brings back the last";
+            self.nodes[field].help = choosing.problem.clone().unwrap_or(help.into());
             typed = Some(field);
         } else if let Some(search) = &state.search {
             let field = self.add(bar, Role::Field, Subject::Search, format!("Find in {} and below", state.title()));
@@ -754,7 +764,7 @@ impl Aloud {
                 }
                 return None;
             }
-            Subject::PlaceName | Subject::NewName | Subject::FindAction => match act {
+            Subject::PlaceName | Subject::NewName | Subject::FindAction | Subject::ChooseBy => match act {
                 Act::Type(text) => return state.type_over(&text),
                 _ => return None,
             },
@@ -927,6 +937,10 @@ fn remark(state: &State, frame: &Frame) -> Option<String> {
     }
     if let Some(typing) = &state.typing {
         return typing.offers.get(typing.offer?).cloned();
+    }
+    if let Some(choosing) = &state.choosing {
+        let said = state.chosen.count > 0 || state.fits_nothing();
+        return choosing.problem.clone().or_else(|| said.then(|| words(state)));
     }
     if let Some(search) = state.search.as_ref().filter(|search| search.typing) {
         // How many there are, once that is known.
@@ -1196,6 +1210,18 @@ mod tests {
         assert!(node(&scene, "tram to kyoto.mp4").help.ends_with(", in Food"));
         aloud.act(&mut state, node(&scene, "End the search").id, Act::Do);
         assert!(state.search.is_none());
+    }
+
+    #[test]
+    fn choosing_by_typing_is_a_field_that_says_how_many_it_has_chosen() {
+        let mut state = sample("choosing");
+        let mut aloud = Aloud::default();
+        let (scene, said) = tell(&mut aloud, &mut state, true);
+        let field = focused(&scene);
+        assert!(field.starts_with("Choose in ") && said.unwrap().contains("chosen"), "{field}");
+        let wrong = aloud.act(&mut state, node(&scene, field).id, Act::Type("size:big".into()));
+        assert_eq!(wrong, None);
+        assert!(tell(&mut aloud, &mut state, true).1.unwrap().starts_with("A size is like"));
     }
 
     #[test]

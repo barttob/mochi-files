@@ -140,7 +140,7 @@ impl Teller<'_> {
 }
 
 /// `query` by the clock where the user is.
-pub(crate) fn filter(query: Query) -> Filter {
+pub fn filter(query: Query) -> Filter {
     let (year, month, day) = dates::today();
     let today = search::day(year, month, day).unwrap_or(0);
     let begins = |day| dates::begins(search::date(day)).unwrap_or(day * 86_400);

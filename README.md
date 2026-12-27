@@ -45,6 +45,9 @@ cargo run --release -- C:\Users
 | Ctrl+Space, while that is shown | play the film or song, or let it wait; Shift+Left and Shift+Right go 5 seconds |
 | Alt+P | keep that beside the list |
 | Ctrl+A, Escape | choose everything, nothing |
+| Ctrl+Shift+A | choose by typing: `*.jpg`, `type:pdf`, `size:>10MB`, `date:week`. Enter keeps the choice, Escape brings back the last one |
+| Ctrl+K, then "others" | choose everything that is not chosen instead |
+| Ctrl+H | show hidden files, or no longer |
 | Dragging in the list | choose what the frame touches; with Ctrl, as well as what is chosen. Begin beside a name, not on it |
 | Dragging by a name | take what is chosen into a folder, a tab, a place, the other folder or another program. Within a drive it moves, elsewhere it is copied; Shift moves, Ctrl copies, Escape gives up. A folder or tab opens when you rest on it |
 | Dragging a folder between two favourites or below the places, Ctrl+Shift+D | keep it in the sidebar; the keys take the chosen folders, or the one shown |

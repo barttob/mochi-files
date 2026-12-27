@@ -291,6 +291,12 @@ impl State {
         }
     }
 
+    /// What is wrong with what is typed to choose or to find by.
+    pub fn problem_typed(&self) -> Option<&String> {
+        let choosing = self.choosing.as_ref().and_then(|choosing| choosing.problem.as_ref());
+        choosing.or_else(|| self.search.as_ref()?.problem.as_ref())
+    }
+
     /// How many were found, in words; None without a search.
     pub fn found_words(&self) -> Option<String> {
         self.query()?;
