@@ -133,8 +133,13 @@ impl State {
 
     /// The text is another: what it finds is to be shown.
     pub(super) fn search_changed(&mut self) -> Option<Ask> {
+        let archived = self.archived;
         let search = self.search.as_mut()?;
         let query = match Query::parse(&search.text) {
+            Ok(query) if archived && query.looks_inside() => {
+                search.problem = Some("Files in an archive are not read for text:. Unpack it first".into());
+                return None;
+            }
             Ok(query) => Some(query).filter(|query| !query.is_empty()),
             Err(problem) => {
                 search.problem = Some(problem);
@@ -300,7 +305,7 @@ impl State {
     /// How many were found, in words; None without a search.
     pub fn found_words(&self) -> Option<String> {
         self.query()?;
-        let Searched { missed, more } = self.search.as_ref()?.end;
+        let Searched { missed, more, closed } = self.search.as_ref()?.end;
         let mut out = match self.entries.len() {
             0 if self.reading => return Some("Searching…".into()),
             count if self.reading => format!("{count} found so far…"),
@@ -312,6 +317,11 @@ impl State {
             0 => {}
             1 => out.push_str(", 1 folder could not be looked into"),
             missed => out.push_str(&format!(", {missed} folders could not be looked into")),
+        }
+        match closed {
+            0 => {}
+            1 => out.push_str(", 1 file is only online or cannot be read"),
+            closed => out.push_str(&format!(", {closed} files are only online or cannot be read")),
         }
         Some(out)
     }
@@ -374,6 +384,22 @@ mod tests {
     }
 
     #[test]
+    fn words_in_files_are_asked_for_but_not_in_an_archive() {
+        let mut s = state();
+        s.key(vk::F, CTRL);
+        assert_eq!(s.type_over("text:"), None, "nothing is said yet");
+        assert_eq!(write(&mut s, "a"), Some(Ask::Read));
+        s.part(entries(&["b.txt"]));
+        s.searched(Searched { closed: 2, ..Searched::default() });
+        assert_eq!(s.found_words().unwrap(), "1 found, 2 files are only online or cannot be read");
+        s.key(vk::ESCAPE, NONE);
+        s.archived = true;
+        s.key(vk::F, CTRL);
+        assert_eq!(s.type_over("text:a"), None);
+        assert!(s.problem_typed().is_some_and(|words| words.contains("Unpack")) && s.query().is_none());
+    }
+
+    #[test]
     fn it_finds_while_typing_and_escape_leads_back() {
         let mut s = state();
         s.key(vk::DOWN, NONE);
@@ -385,7 +411,7 @@ mod tests {
         s.part(entries(&[r"a\t.txt", "b.txt"]));
         assert_eq!((list(&s).as_str(), s.found_words().as_deref()), (r"b.txt a\t.txt", Some("2 found so far…")));
         s.found_more(entries(&[r"a\deep\at.md"]));
-        s.searched(Searched { missed: 2, more: false });
+        s.searched(Searched { missed: 2, ..Searched::default() });
         assert_eq!(s.found_words().unwrap(), "3 found, 2 folders could not be looked into");
         assert_eq!(s.key(vk::ENTER, NONE), None);
         assert_eq!((list(&s).as_str(), s.field().is_none()), (r"a\deep\at.md+ b.txt a\t.txt", true));

@@ -1488,7 +1488,7 @@ impl Draw<'_> {
         let inside = RectF::new(x, field.y, (close.x - x).max(0.0), field.h);
         let font = self.font(TextSize::Body);
         if search.text.is_empty() {
-            let words = format!("Find in {} and below, also by type:pdf  size:>10MB  date:week", state.title());
+            let words = format!("Find in {} and below, also by text:hello  type:pdf  size:>10MB", state.title());
             let after = RectF { x: inside.x + 3.0, w: (inside.w - 3.0).max(0.0), ..inside };
             self.text(after, words, TextSize::Body, p.text_muted);
         }
@@ -2416,7 +2416,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         below("Kyoto, a map for the first two days.pdf", r"Temples and gardens\Maps and tickets", 3),
         below("tram to kyoto.mp4", "Food", 4),
     ]);
-    search.searched(Searched { missed: 1, more: false });
+    search.searched(Searched { missed: 1, ..Searched::default() });
     let mut choosing = list.clone();
     choosing.key(0x41, Modifiers { ctrl: true, shift: true, alt: false });
     for ch in "type:photo".chars() {

@@ -41,6 +41,11 @@ impl State {
     pub(super) fn choosing_changed(&mut self) -> Option<Ask> {
         let choosing = self.choosing.as_mut()?;
         let query = match Query::parse(&choosing.text) {
+            Ok(query) if query.looks_inside() => {
+                choosing.problem =
+                    Some("Files would have to be read for text:. Find them with Ctrl+F, and choose among those".into());
+                return None;
+            }
             Ok(query) => query,
             Err(problem) => {
                 choosing.problem = Some(problem);
@@ -205,6 +210,15 @@ mod tests {
         write(&mut s, "x");
         assert!(s.problem_typed().is_some());
         assert_eq!(chosen(&s), "a.jpg b.txt c.JPG d.txt");
+    }
+
+    #[test]
+    fn no_file_is_read_to_choose_it() {
+        let mut s = state();
+        s.key(vk::A, BOTH);
+        write(&mut s, "*.txt text:a");
+        assert!(s.problem_typed().is_some_and(|words| words.contains("Ctrl+F")));
+        assert_eq!(chosen(&s), "b.txt d.txt", "as before that word");
     }
 
     #[test]

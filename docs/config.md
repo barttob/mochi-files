@@ -178,6 +178,7 @@ The words that Ctrl+F knows, and Ctrl+Shift+A for choosing in the list. All that
 | `may report` | names with both words in them, in any order. Capitals do not matter |
 | `"may report"` | names with just that in them |
 | `*.pdf`, `img_????.jpg` | whole names: `*` is anything, `?` one character |
+| `text:invoice`, `text:"two words"` | files with that in them, on one line. Capitals do not matter; two `text:` have to be in it both. Only in text and code, not in PDF, Word or archives. Only with Ctrl+F |
 | `type:pdf`, `type:jpg,png` | files with one of these endings |
 | `type:folder`, `file`, `photo`, `video`, `music`, `document`, `archive`, `program`, `code` | what people call them |
 | `size:10MB` | files that large or larger. `size:0` finds empty ones |
@@ -186,4 +187,5 @@ The words that Ctrl+F knows, and Ctrl+Shift+A for choosing in the list. All that
 | `date:2026`, `date:2026-05`, `date:2026-05-17` | changed in that year or month, or on that day |
 | `date:>2026-05-17`, `date:<week`, `date:2024..2025` | after that, before that, between them |
 
-Hidden files are found only when they are shown (`[view] hidden`).
+Hidden files are found only when they are shown (`[view] hidden`). For `text:` files are read, which takes longer the more there are: `*.md text:invoice` reads only the first kind. Files
+that are only online are never read, since that would download them; how many that were is said.

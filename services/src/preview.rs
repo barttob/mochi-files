@@ -33,7 +33,7 @@ const TEXT: u64 = 256 << 10;
 const LINES: usize = 5000;
 const LETTERS: usize = 500;
 /// So much is looked at to tell whether it is text.
-const START: usize = 8 << 10;
+pub(crate) const START: usize = 8 << 10;
 /// The largest file that is taken out of an archive to be looked into.
 pub(crate) const ARCHIVED: u64 = 64 << 20;
 /// Larger pictures are not asked for, pixels each way.
@@ -148,10 +148,7 @@ fn text(bytes: &[u8]) -> Option<String> {
         _ => {}
     }
     let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let start = &bytes[..bytes.len().min(START)];
-    let odd = |byte: &&u8| matches!(byte, 0..=8 | 14..=26 | 28..=31);
-    // Text has no zeros, and hardly any other signs that write nothing.
-    if start.contains(&0) || start.iter().filter(odd).count() * 50 > start.len() {
+    if !is_text(bytes) {
         return None;
     }
     Some(match std::str::from_utf8(bytes) {
@@ -160,6 +157,14 @@ fn text(bytes: &[u8]) -> Option<String> {
         Err(error) if error.error_len().is_none() => String::from_utf8_lossy(&bytes[..error.valid_up_to()]).into(),
         Err(_) => old_text(bytes),
     })
+}
+
+/// Whether a file that begins with `bytes` is text, unless it says that it is UTF-16.
+pub(crate) fn is_text(bytes: &[u8]) -> bool {
+    let start = &bytes[..bytes.len().min(START)];
+    let odd = |byte: &&u8| matches!(byte, 0..=8 | 14..=26 | 28..=31);
+    // Text has no zeros, and hardly any other signs that write nothing.
+    !start.contains(&0) && start.iter().filter(odd).count() * 50 <= start.len()
 }
 
 /// `text` in lines as they are shown. Whether something was left out.

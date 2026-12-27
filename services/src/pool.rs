@@ -58,6 +58,13 @@ impl<T> Pool<T> {
         }
     }
 
+    /// These come before all others.
+    pub fn first(&self, these: impl IntoIterator<Item = T>) {
+        let mut waiting = self.lock();
+        these.into_iter().for_each(|one| waiting.folders.push_front(one));
+        self.news.notify_all();
+    }
+
     /// One was looked through, and had these in it.
     pub fn done(&self, below: Vec<T>) {
         let mut waiting = self.lock();

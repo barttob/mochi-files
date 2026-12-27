@@ -19,6 +19,7 @@ pub mod hand;
 mod helper;
 pub mod icons;
 pub mod index;
+mod inside;
 pub mod keep;
 mod mochi;
 mod pipe;
@@ -406,7 +407,7 @@ impl Desk {
             // One that is wrong is never asked for.
             let query = Query::parse(&text).ok();
             if files_core::bin::is(&folder) {
-                let Some((entries, end)) = query.map(|query| search::in_bin(&query, order)) else { return };
+                let Some((entries, end)) = query.map(|query| search::in_bin(&query, order, &overtaken)) else { return };
                 tell(News::Part { asked, entries, rule: None });
                 tell(News::Searched { asked, end });
                 return;
@@ -417,7 +418,9 @@ impl Desk {
                 tell(News::Searched { asked, end });
                 return;
             }
-            if let Some((mut entries, end)) = index.find(&folder, &text, hidden, &overtaken) {
+            // It knows names only.
+            let reads = query.as_ref().is_some_and(Query::looks_inside);
+            if !reads && let Some((mut entries, end)) = index.find(&folder, &text, hidden, &overtaken) {
                 sort(&mut entries, order);
                 tell(News::Part { asked, entries, rule: None });
                 tell(News::Searched { asked, end });

@@ -4,8 +4,8 @@
 
 - **Ctrl+F opens a field in place of the path, and the list shows what is found while it is typed.** Enter or Down goes to the list, Ctrl+F back to the field, Escape or the cross ends it and leaves
   the cursor on the folder the last file was in. Each tab and each of two folders has its own. Back from a folder that was found leads to the search again.
-- **All words have to be in the name; `*` and `?` stand for the whole of it. `type:`, `size:` and `date:` narrow it down.** Words in the files themselves are not looked for: that would open every
-  one, and download those that are only online.
+- **All words have to be in the name; `*` and `?` stand for the whole of it. `type:`, `size:` and `date:` narrow it down.** Words in the files themselves are looked for only when that is
+  asked for ([0045](0045-words-in-files.md)).
 - **A file that was found is an ordinary entry whose real name is the way to it from here.** So opening, copying, deleting, dragging, icons and the preview are the same code as anywhere. What takes a path apart
   goes through `State::name_of` and `changes_here` (`window/src/logic/search.rs`).
 - **Nothing is written down.** Folders are read anew each time. An index, which would be quicker, is the next step and has a setting of its own.

@@ -1,5 +1,6 @@
 //! Looking through a folder and everything below it for what a search asks. Only names, sizes, dates and marks are looked at,
-//! which Windows gives with the list of a folder: no file is opened, and nothing is written down.
+//! which Windows gives with the list of a folder. A file is opened only when it has all of that and words are to be in it too.
+//! Nothing is written down.
 
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,9 @@ use files_core::entry::{Entry, Order, sort};
 use files_core::search::{self, Clock, Filter, Query};
 use files_windows::change::exact;
 use files_windows::dates;
+use files_windows::spin::spins;
 
+use crate::inside::{self, Look};
 use crate::pool::{Pool, THREADS};
 use crate::{archive, binned, read};
 
@@ -24,6 +27,10 @@ const NONE_YET: Duration = Duration::from_millis(300);
 const NEXT: Duration = Duration::from_millis(100);
 /// So much longer for each one there is already, since the whole list is gone through again.
 const EACH: Duration = Duration::from_micros(2);
+/// How long the user has to have stopped typing before files are read for it.
+const PAUSE: Duration = Duration::from_millis(250);
+/// Files that one thread reads before it looks for other work.
+const SHARE: usize = 16;
 /// RECALL_ON_OPEN on a folder: what is in it is not known on this PC.
 pub(crate) const FOLDER_ONLINE: u32 = 0x4_0000;
 
@@ -44,6 +51,8 @@ pub struct Searched {
     pub missed: usize,
     /// There are more than are shown.
     pub more: bool,
+    /// So many files are only online, or could not be read for the words in them.
+    pub closed: usize,
 }
 
 /// What one folder had.
@@ -51,19 +60,29 @@ pub struct Searched {
 struct Had {
     found: Vec<Entry>,
     missed: bool,
+    closed: usize,
+}
+
+/// What a thread has to do next. Folders are given by their way from the first.
+enum Work {
+    Folder(PathBuf),
+    /// Read these for the words that are to be in them.
+    Files(Vec<Entry>),
 }
 
 struct Search<'a> {
     root: &'a Path,
     filter: Filter,
     hidden: bool,
-    /// By their way from the first.
-    pool: Pool<PathBuf>,
+    pool: Pool<Work>,
 }
 
 impl Search<'_> {
-    fn look(&self, folder: &Path) -> (Had, Vec<PathBuf>) {
+    /// Looks through a folder. What is to be read in it comes before the next folders, or there would soon be a great many.
+    fn look(&self, folder: &Path) -> (Had, Vec<Work>) {
         let (mut had, mut below) = (Had::default(), Vec::new());
+        let reads = !self.filter.texts().is_empty();
+        let mut files = Vec::new();
         // With an empty way it would get a separator at its end.
         let at = if folder.as_os_str().is_empty() { self.root.to_path_buf() } else { self.root.join(folder) };
         let Ok(entries) = std::fs::read_dir(exact(&at)) else {
@@ -84,23 +103,56 @@ impl Search<'_> {
             // A link leads elsewhere, or to a folder that is looked through already.
             if data.is_dir() {
                 if marks & FOLDER_ONLINE == 0 {
-                    below.push(folder.join(entry.file_name()));
+                    below.push(Work::Folder(folder.join(entry.file_name())));
                 } else {
                     had.missed = true;
                 }
             }
-            if self.filter.has(&(&found).into()) {
+            if !self.filter.has(&(&found).into()) {
+                continue;
+            }
+            if !reads {
                 had.found.push(found.below(folder));
+            } else if data.is_file() {
+                if marks & read::ONLINE_ONLY == 0 {
+                    files.push(found.below(folder));
+                } else {
+                    had.closed += 1;
+                }
             }
         }
+        let mut shares = Vec::new();
+        while !files.is_empty() {
+            shares.push(Work::Files(files.split_off(files.len().saturating_sub(SHARE))));
+        }
+        self.pool.first(shares);
         (had, below)
     }
 
+    /// Those of `files` with the words in them.
+    fn read(&self, files: Vec<Entry>) -> Had {
+        let mut had = Had::default();
+        for file in files {
+            if self.pool.is_ended() {
+                break;
+            }
+            match inside::look(&self.root.join(file.file_name()), self.filter.texts(), &|| self.pool.is_ended()) {
+                Look::Has => had.found.push(file),
+                Look::Not => {}
+                Look::Closed => had.closed += 1,
+            }
+        }
+        had
+    }
+
     fn work(&self, tell: &Sender<Had>) {
-        while let Some(folder) = self.pool.next() {
-            let (had, below) = self.look(&folder);
+        while let Some(work) = self.pool.next() {
+            let (had, below) = match work {
+                Work::Folder(folder) => self.look(&folder),
+                Work::Files(files) => (self.read(files), Vec::new()),
+            };
             self.pool.done(below);
-            if (had.missed || !had.found.is_empty()) && tell.send(had).is_err() {
+            if (had.missed || had.closed > 0 || !had.found.is_empty()) && tell.send(had).is_err() {
                 return;
             }
         }
@@ -150,23 +202,37 @@ pub fn filter(query: Query) -> Filter {
 /// The same in an archive, in order; None when `root` is not in one.
 pub(crate) fn in_archive(root: &Path, query: &Query, hidden: bool, order: Order) -> Option<(Vec<Entry>, Searched)> {
     let Ok(all) = archive::everything(root, hidden)? else {
-        return Some((Vec::new(), Searched { missed: 1, more: false }));
+        return Some((Vec::new(), Searched { missed: 1, ..Searched::default() }));
     };
+    if query.looks_inside() {
+        // The window says that this cannot be done.
+        return Some((Vec::new(), Searched::default()));
+    }
     let filter = filter(query.clone());
     let found = all.into_iter().filter(|(_, entry)| filter.has(&entry.into()));
     let mut found: Vec<Entry> = found.map(|(folder, entry)| entry.below(&folder)).collect();
     sort(&mut found, order);
     let more = found.len() > MOST;
     found.truncate(MOST);
-    Some((found, Searched { missed: 0, more }))
+    Some((found, Searched { more, ..Searched::default() }))
 }
 
 /// The same in the Recycle Bin, not in the folders that are in it.
-pub(crate) fn in_bin(query: &Query, order: Order) -> (Vec<Entry>, Searched) {
+pub(crate) fn in_bin(query: &Query, order: Order, overtaken: &dyn Fn() -> bool) -> (Vec<Entry>, Searched) {
     let filter = filter(query.clone());
+    let mut end = Searched::default();
     let mut found: Vec<Entry> = binned::all().into_iter().filter(|entry| filter.has(&entry.into())).collect();
+    if query.looks_inside() {
+        found.retain(|entry| {
+            // There its whole path is its name.
+            let look = || inside::look(Path::new(entry.file_name()), filter.texts(), overtaken);
+            let look = if entry.folder || overtaken() { Look::Not } else { look() };
+            end.closed += usize::from(look == Look::Closed);
+            look == Look::Has
+        });
+    }
     sort(&mut found, order);
-    (found, Searched::default())
+    (found, end)
 }
 
 /// Finds what `query` asks for in `root` and below, until it is `overtaken`. Hidden files count only when they are shown.
@@ -179,12 +245,22 @@ pub(crate) fn run(
     tell: &dyn Fn(Told),
 ) {
     let filter = filter(query);
-    let search = &Search { root, filter, hidden, pool: Pool::new(PathBuf::new()) };
+    let reads = !filter.texts().is_empty();
+    if reads {
+        // Every letter begins another search.
+        std::thread::sleep(PAUSE);
+        if overtaken() {
+            return;
+        }
+    }
+    // A disk that spins is slower with several files at once.
+    let threads = if reads && spins(root) == Some(true) { 1 } else { THREADS };
+    let search = &Search { root, filter, hidden, pool: Pool::new(Work::Folder(PathBuf::new())) };
     let mut teller = Teller { tell, order, start: Instant::now(), last: None, count: 0, new: Vec::new() };
     let mut end = Searched::default();
     std::thread::scope(|scope| {
         let (tx, had) = channel();
-        for _ in 0..THREADS {
+        for _ in 0..threads {
             let tx = tx.clone();
             let thread = std::thread::Builder::new().name("files-search".into());
             // With fewer threads it only takes longer.
@@ -195,6 +271,7 @@ pub(crate) fn run(
             match had.recv_timeout(FIRST / 4) {
                 Ok(had) => {
                     end.missed += usize::from(had.missed);
+                    end.closed += had.closed;
                     teller.new.extend(had.found);
                 }
                 Err(RecvTimeoutError::Timeout) => {}
@@ -264,13 +341,43 @@ mod tests {
         assert_eq!(search(&at, "notes size:1kb date:today", false).0, [r"a\notes\deep\My Notes.md"]);
         assert_eq!(search(&at, "nothing", false), (vec![], Searched::default()));
         let gone = search(&at.join("nope"), "x", false);
-        assert_eq!(gone, (vec![], Searched { missed: 1, more: false }));
+        assert_eq!(gone, (vec![], Searched { missed: 1, ..Searched::default() }));
         let told = RefCell::new(0);
         run(&at, Query::default(), true, Order::default(), &|| true, &|_| *told.borrow_mut() += 1);
         assert_eq!(told.take(), 0, "nobody waits for it any more");
 
         std::fs::remove_dir(at.join(r"a\up notes")).unwrap();
         std::fs::remove_dir_all(exact(&at)).unwrap();
+    }
+
+    #[test]
+    fn words_in_files_are_found_and_what_cannot_be_read_is_counted() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let at = std::env::temp_dir().join(format!("mochi-files-search-inside-{}", std::process::id()));
+        std::fs::create_dir_all(at.join(r"a\needle in a name")).unwrap();
+        let files =
+            [("one.txt", "a Needle"), ("two.md", "a needle"), ("three.txt", "needles and pins"), ("no.txt", "x")];
+        files.iter().for_each(|(name, what)| std::fs::write(at.join("a").join(name), what).unwrap());
+        // More than one thread takes at a time.
+        for i in 0..50 {
+            std::fs::write(at.join(format!("many {i:02}.log")), if i % 2 == 0 { "needle" } else { "pin" }).unwrap();
+        }
+        let held = at.join("held.txt");
+        std::fs::write(&held, "needle").unwrap();
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+        // As the programs for cloud drives mark theirs. It has the word, and must not be opened to find that out.
+        let online = at.join("online.txt");
+        std::fs::write(&online, "needle").unwrap();
+        assert!(Command::new("attrib").arg("+o").arg(&online).status().unwrap().success());
+
+        let (found, end) = search(&at, "text:needle", false);
+        assert_eq!((found.len(), end), (28, Searched { closed: 2, ..Searched::default() }), "{found:?}");
+        assert!(found.contains(&r"a\one.txt".into()) && !found.contains(&r"a\needle in a name".into()));
+        assert_eq!(search(&at, "*.txt text:needle text:pins", false).0, [r"a\three.txt"]);
+        assert_eq!(search(&at, "text:\"a needle\"", false).0, [r"a\one.txt", r"a\two.md"]);
+        drop(open);
+        assert_eq!(search(&at, "held text:needle", false), (vec!["held.txt".into()], Searched::default()));
+        std::fs::remove_dir_all(&at).unwrap();
     }
 
     /// Run with `--release --ignored --nocapture`, a folder in `MOCHI_MEASURE` and what to look for in `MOCHI_QUERY`.

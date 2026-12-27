@@ -181,7 +181,7 @@ impl Draft<'_> {
             self.nodes[field].rect = self.hit(&Target::Search);
             self.nodes[field].focusable = true;
             self.nodes[field].text = Some(search.text.to_string());
-            self.nodes[field].help = search.problem.clone().unwrap_or("Also by type:, size: and date:".into());
+            self.nodes[field].help = search.problem.clone().unwrap_or("Also by text:, type:, size: and date:".into());
             typed = search.typing.then_some(field);
         } else {
             let crumbs = state.crumbs();

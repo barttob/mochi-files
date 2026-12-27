@@ -174,6 +174,10 @@ reports and the privacy page are there.
 
 - [x] Ctrl+F finds in this folder and below as you type; with `type:`, `size:` and `date:`
   - [ ] Tried: a server, a hard disk, a cloud drive, Narrator
+  - [x] Words in text files with `text:` ([0045](docs/decisions/0045-words-in-files.md))
+    - [x] Tried by hand
+    - [ ] Tried on a hard disk and a server, and with a real cloud drive
+    - [ ] In Word files and PDFs, and the line that was found in the preview
   - [x] Other names for several files that were found in different folders
 - [x] An index of names for the drives, kept up to date, at low priority; off means no process and no file
   - [ ] Tried: a hard disk, ejecting a drive, ReFS

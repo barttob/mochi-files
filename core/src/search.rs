@@ -76,6 +76,8 @@ pub struct Query {
     size: Option<(u64, u64)>,
     /// From the first of these days to the last, as far as there are any.
     days: Option<(Option<Day>, Option<Day>)>,
+    /// All of these are in the file, in small letters.
+    texts: Vec<String>,
 }
 
 /// The same with moments for the days, so that every file can be held against it.
@@ -100,6 +102,11 @@ impl<'a> From<&'a Entry> for Known<'a> {
     fn from(entry: &'a Entry) -> Self {
         Self { key: entry.key(), folder: entry.folder, size: entry.size, modified: entry.modified }
     }
+}
+
+/// `text` in small letters, one by one: in a file it may be cut off anywhere.
+pub fn small(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).collect()
 }
 
 /// The clock where the user is.
@@ -241,6 +248,13 @@ impl Query {
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut query = Self::default();
         for (part, quoted) in parts(text) {
+            // In quotes too: a text may have spaces in it, and no name has a colon.
+            if let Some((what, inside)) = part.split_once(':')
+                && what.eq_ignore_ascii_case("text")
+            {
+                query.texts.extend(Some(small(inside)).filter(|inside| !inside.is_empty()));
+                continue;
+            }
             let part = part.to_lowercase();
             // No name has a colon in it, so nothing is lost by this; in quotes it was still meant as it is.
             let told = if quoted && part.contains(' ') { None } else { part.split_once(':') };
@@ -264,12 +278,17 @@ impl Query {
                     };
                     query.days = Some(range(what, days, step(1), step(-1)).ok_or_else(wrong)?);
                 }
-                Some((what, _)) => return Err(format!("There is type:, size: and date:, but no {what}:")),
+                Some((what, _)) => return Err(format!("There is text:, type:, size: and date:, but no {what}:")),
                 None if part.contains(['*', '?']) => query.words.push(Word::Whole(part.chars().collect())),
                 None => query.words.push(Word::Part(part)),
             }
         }
         Ok(query)
+    }
+
+    /// Whether it asks for what is in files, which have to be read for that. `Filter::has` knows nothing of it.
+    pub fn looks_inside(&self) -> bool {
+        !self.texts.is_empty()
     }
 
     /// Whether it asks for nothing, which everything is.
@@ -353,6 +372,12 @@ fn whole(mut pattern: &[char], mut name: &str) -> bool {
 }
 
 impl Filter {
+    /// What has to be in the file too, in small letters.
+    pub fn texts(&self) -> &[String] {
+        &self.query.texts
+    }
+
+    /// Whether the name and all else but the contents are as asked for.
     pub fn has(&self, entry: &Known) -> bool {
         let query = &self.query;
         let named = |word: &Word| match word {
@@ -436,6 +461,17 @@ mod tests {
     }
 
     #[test]
+    fn what_is_to_be_in_a_file_is_taken_as_it_is_written() {
+        let texts = |text: &str| Query::parse(text).unwrap().texts;
+        assert_eq!(texts("Text:Hello *.md text:\"Two WORDS\""), ["hello", "two words"]);
+        assert_eq!(texts("text:http://a.b/*?"), ["http://a.b/*?"], "with all its signs");
+        assert_eq!(texts("text:\"half typed"), ["half typed"]);
+        let nothing = Query::parse("text:").unwrap();
+        assert!(nothing.is_empty() && !nothing.looks_inside(), "not said yet");
+        assert_eq!(found("text:hello *.md", "a.md b.txt"), "a.md", "the rest is for the name");
+    }
+
+    #[test]
     fn dates_go_by_the_users_own_days() {
         let names = "now.a/0/2026-05-17 y.a/0/2026-05-16 w.a/0/2026-05-11 v.a/0/2026-05-10 old.a/0/2024-02-29";
         let just = |text: &str| {
@@ -460,7 +496,7 @@ mod tests {
             ("date:2026-13", "A date is like"),
             ("date:2026-02-29", "A date is like"),
             ("date:17.05.2026", "A date is like"),
-            ("colour:red", "There is type:, size: and date:, but no colour:"),
+            ("colour:red", "There is text:, type:, size: and date:, but no colour:"),
         ] {
             assert!(Query::parse(text).unwrap_err().starts_with(words), "{text}");
         }

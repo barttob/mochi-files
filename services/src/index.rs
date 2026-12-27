@@ -332,7 +332,7 @@ fn hear(from: &mut impl Read) -> io::Result<Answer> {
     if read_upto(from, 1)? == 0 {
         return Ok(None);
     }
-    let end = Searched { missed: read(from)? as usize, more: read_upto(from, 1)? == 1 };
+    let end = Searched { missed: read(from)? as usize, more: read_upto(from, 1)? == 1, closed: 0 };
     let mut entries = Vec::new();
     for _ in 0..read_upto(from, MOST as u32)? {
         let (folder, name) = (read_path(from)?, read_path(from)?);
@@ -469,7 +469,7 @@ mod tests {
         let mut entry = Entry::new("żółw.exe".into(), false, 5 << 40, -3, true).below(Path::new(r"a\b"));
         entry.own_icon = true;
         let plain = Entry::new("x".into(), true, 0, 7, false);
-        let answer = Some((vec![entry, plain], Searched { missed: 3, more: true }));
+        let answer = Some((vec![entry, plain], Searched { missed: 3, more: true, closed: 0 }));
         let bytes = say(&answer).unwrap();
         assert_eq!(hear(&mut &bytes[..]).unwrap(), answer);
         assert_eq!(hear(&mut &say(&None).unwrap()[..]).unwrap(), None);
