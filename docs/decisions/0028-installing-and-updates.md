@@ -13,7 +13,7 @@ addresses are taken over with their tests. This is where a file explorer differs
   come back. Looking once a day is a setting, off at first.
 - **Only what is signed is run.** The release has a small file with version, address, size and checksum, and its signature by a key of this program's own. The address must be
   one of this repository's releases. Without a public key in `fresh/update-key.txt` nothing is looked for.
-- **The signing key stays on the PC of whoever makes releases.** `scripts/release.ps1 -Publish` builds and signs there, pushes the files on a branch of their own and the tag, and
+- **The signing key stays on the PC of whoever makes releases.** (No longer: see [0046](0046-releases.md).) `scripts/release.ps1 -Publish` builds and signs there, pushes the files on a branch of their own and the tag, and
   `.github/workflows/release.yml` looks whether they belong together and the checks have passed, publishes them and deletes the branch. So GitHub never has the key, as it has the shell's.
   The price: whoever makes a release needs that PC, and what is published was not built where everyone can look.
 - **Removing asks what to do with settings, and keeps them unless told.** The keyboard is on "Cancel".

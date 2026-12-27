@@ -45,8 +45,9 @@ pub enum Role {
     Setup(Kind),
     /// Whether folders are to be opened with this program.
     Instead(bool),
-    /// For whoever makes releases: make the key, and sign this file. Not in `USAGE`.
+    /// For whoever makes releases: make the key, copy it for GitHub, and sign this file. Not in `USAGE`.
     Keygen,
+    CopyKey,
     Sign(PathBuf),
     /// Started by the window for itself (`files_services::icons`); not in `USAGE`.
     Icons,
@@ -106,6 +107,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> R
                 ("instead-of-explorer", [Some("on")]) => Role::Instead(true),
                 ("instead-of-explorer", [Some("off")]) => Role::Instead(false),
                 ("release", [Some("keygen")]) => Role::Keygen,
+                ("release", [Some("copy-key")]) => Role::CopyKey,
                 ("release", [Some("sign"), _]) => Role::Sign((&words[1]).into()),
                 _ => return Err(format!("{word} does not know that")),
             };

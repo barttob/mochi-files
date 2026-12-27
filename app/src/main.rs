@@ -136,6 +136,9 @@ fn main() -> ExitCode {
         Role::Sizes(folder, config) => files_window::sizes::run(std::path::absolute(&folder).unwrap_or(folder), config),
         Role::Instead(on) => instead::turn(on),
         Role::Keygen => release::keygen().map(|key| println!("{key}")),
+        Role::CopyKey => release::copy_key().map(|()| {
+            println!("The private key is on the clipboard. Paste it into the secret, then copy something else.");
+        }),
         Role::Sign(manifest) => release::sign(&manifest).map(|signature| println!("{}", signature.display())),
         Role::Help => {
             println!("{}", args::USAGE);

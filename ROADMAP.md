@@ -31,7 +31,7 @@ reports and the privacy page are there.
 - [x] `render` for looking at changes without a desktop
 - [ ] Tried at 150 and 200% on a real screen, and dragged between screens with different scales
 - [ ] Icon, name and window title seen in the taskbar, in Mochi's Tasks and in Flip
-- [ ] CI has run on GitHub
+- [x] CI has run on GitHub
 
 ## Phase 1: the list
 
@@ -69,6 +69,8 @@ reports and the privacy page are there.
     - [ ] The keys tried in the window by hand (so far in tests, and Ctrl+T, Ctrl+W, Ctrl+Tab by a script)
 - [x] Tabs in the sidebar instead, for those who have many
 - [x] Two folders side by side; the one in use is clear; F6 or Tab goes to the other
+    - [x] Shift+F5 and Shift+F6 copy and move to the other one
+        - [ ] Tried by hand
 - [x] One window for folders opened from elsewhere, through a pipe of its own; a new window when asked
     - [ ] It comes to the front when started by hand, and with a window that runs as administrator
 - [x] Tabs come back after a restart. This is the first thing stored: `docs/privacy.md` in the same change
@@ -118,6 +120,7 @@ reports and the privacy page are there.
 - [x] Every operation with every name in `docs/files.md`, undone and done again (`services/src/change/names.rs`), also between two real drives
 - [x] Cancelled at every moment that it can be, 1,000 times: each file is whole at one end or the other
 - [x] The process killed at a moment all through it, 100 times: the same
+    - [x] Also while folders are merged
     - [x] Both between two real drives, two SSDs with NTFS (`MOCHI_OTHER`)
 - [ ] The target full, unplugged, FAT32 with a 5 GB file (needs a stick, or an administrator for a disk in a file)
 - [x] Copies equal their originals in contents, dates, attributes and streams, folders' own streams too
@@ -149,6 +152,8 @@ reports and the privacy page are there.
 - [x] Installer and uninstaller for one user, signed updates after a click, local crash reports (from `reference/tools/fresh/`,
       with this program's own names and **its own signing key**)
     - [x] The key made by whoever makes releases (`scripts/release.ps1`), and the repository on GitHub
+    - [x] Every merge to `main` is a release, and every push to `dev` a preview ([0046](docs/decisions/0046-releases.md))
+        - [ ] The first one made so
     - [ ] One update seen from end to end, from GitHub
     - [ ] The setup program tried on a PC that has never seen it, where Windows warns of programs without a certificate
 - [x] `docs/privacy.md` is true

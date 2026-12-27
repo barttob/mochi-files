@@ -99,9 +99,14 @@ cargo test -p files-core -p files-fresh -p files-services -p files-window -p fil
 scripts/measure.ps1 [-Record]                        # memory, processor, size and start against the budgets
 target\release\mochi-files benchmark | Out-Host      # speed and memory against the budgets, see docs/benchmarks.md
 scripts/screenshots.ps1                              # the pictures in README.md
-scripts/release.ps1 -Notes "..."                     # a signed release in dist\
+scripts/release.ps1 -Notes "..."                     # a signed release in dist\, published by nobody
+scripts/version.ps1                                  # the version that the next release gets
 scripts/sync-mochi.ps1 -From <checkout of Mochi>     # the shared code
 ```
+
+**Branches and releases ([0046](docs/decisions/0046-releases.md)).** Work on `dev`, never on `main`. Every push to `main` that passes CI is published as the next
+version, so merge `dev` into `main` only when the user asks for a release. The version counts itself from `Cargo.toml` and the tags; a new series starts by
+changing `Cargo.toml`, for example to `0.2.0`. A push to `dev` publishes a preview installer.
 
 ## Budgets
 

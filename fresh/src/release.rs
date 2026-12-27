@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use mochi_windows::clipboard::ClipboardWatcher;
 use mochi_windows::{clipboard, crypto};
 
 use crate::{hex, update};
@@ -34,6 +35,15 @@ pub fn keygen() -> Result<String, String> {
 /// The key as hex digits, for a PC without the key file (GitHub's release job).
 const KEY_VARIABLE: &str = "MOCHI_FILES_UPDATE_KEY";
 
+/// Puts the key on the clipboard as the hex digits `MOCHI_FILES_UPDATE_KEY` takes, kept out of clipboard histories.
+pub fn copy_key() -> Result<(), String> {
+    let private = load_key(&key_path()?)?;
+    check_key(&private, &trusted()?)?;
+    ClipboardWatcher::start(|_| {})
+        .and_then(|clipboard| clipboard.set_text(&hex::encode(&private), true))
+        .map_err(|e| format!("cannot copy the key: {e}"))
+}
+
 /// Signs `manifest` with that key, or the one in `MOCHI_FILES_UPDATE_KEY`, writing `<manifest>.sig` next to it.
 pub fn sign(manifest: &Path) -> Result<PathBuf, String> {
     let bytes = fs::read(manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
@@ -42,7 +52,7 @@ pub fn sign(manifest: &Path) -> Result<PathBuf, String> {
         Ok(text) => parse_key(&text)?,
         Err(_) => load_key(&key_path()?)?,
     };
-    check_key(&private, &update::public_key().ok_or("fresh/update-key.txt is empty: put the public key there")?)?;
+    check_key(&private, &trusted()?)?;
     let signature = crypto::sign(&private, &bytes).map_err(|e| format!("cannot sign: {e}"))?;
     if !crypto::verify(&public_of(&private)?, &bytes, &signature) {
         return Err("the new signature does not verify; the key file may be damaged".into());
@@ -52,6 +62,10 @@ pub fn sign(manifest: &Path) -> Result<PathBuf, String> {
     let path = PathBuf::from(path);
     fs::write(&path, hex::encode(&signature)).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
+}
+
+fn trusted() -> Result<[u8; 64], String> {
+    update::public_key().ok_or("fresh/update-key.txt is empty: put the public key there".into())
 }
 
 fn key_path() -> Result<PathBuf, String> {
