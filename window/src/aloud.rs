@@ -911,8 +911,8 @@ fn both(taken: &Taken, frame: &Frame) -> String {
     let (here, comes) = (&taken.clash.here, &taken.clash.comes);
     let [date, size] = view::sides(here, comes, frame.date);
     let [new_date, new_size] = view::sides(comes, here, frame.date);
-    let (title, more) = (Taken::TITLE, taken.more());
-    format!("{title}: {}. Here now: {date}, {size}. To come: {new_date}, {new_size}. {more}", here.name)
+    let (title, more) = (Taken::TITLE, taken.more().join(". "));
+    format!("{title}: {}. Here now: {date}, {size}. To come: {new_date}, {new_size}. {more}", taken.name())
 }
 
 /// What is to be said as soon as it is so: something that went wrong, the folder a typed path would go on with, how much
@@ -1104,6 +1104,9 @@ mod tests {
         assert_eq!(aloud.act(&mut state, replace, Act::Do), None, "not without going there");
         aloud.act(&mut state, replace, Act::Focus);
         assert!(matches!(aloud.act(&mut state, replace, Act::Do), Some(Ask::Reply(1, Some(_)))));
+        let (scene, said) = tell(&mut Aloud::default(), &mut sample("taken-folder"), true);
+        assert!(said.is_some_and(|said| said.contains("Merge adds") && said.contains("Bin")));
+        node(&scene, "Merge");
         let mut copying = sample("copying");
         let (scene, _) = tell(&mut aloud, &mut copying, true);
         let pause = node(&scene, "Pause").id;

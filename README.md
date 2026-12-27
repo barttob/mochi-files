@@ -57,7 +57,7 @@ cargo run --release -- C:\Users
 | F2 | another name for the file under the cursor. Enter takes it, Escape does not |
 | F2 with several chosen | other names for all of them: find and replace, or a new name such as `Kyoto {01}`, with `{date}` and `{name}` for the date and the old name. Every new name is shown before; one Ctrl+Z takes all back. Works on what Ctrl+F has found too, in as many folders as it is |
 | Ctrl+Shift+N, Ctrl+Shift+F | a new folder, a new text file |
-| Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin |
+| Ctrl+C, Ctrl+X, Ctrl+V | copy, cut and paste files, also from and to Explorer. Where a name is taken it asks; what you replace goes to the Recycle Bin, and folders can be merged |
 | Ctrl+P, Ctrl+. | while files are copied: pause or go on, stop |
 | Drag a place in the sidebar, or a button beside the path | puts it elsewhere; a button dragged away is off the bar |
 | Ctrl+K, then drag a line onto the bar, or Ctrl+B | gives that a button of its own |

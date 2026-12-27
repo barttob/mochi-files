@@ -651,7 +651,7 @@ impl Desk {
                 answered.recv_timeout(PATIENCE).unwrap_or(false)
             };
             let cut = match job.inner() {
-                Job::Move { paths, cut, .. } => cut.map(|cut| (cut, paths.len())),
+                Job::Move { paths, cut, .. } => cut.map(|cut| (cut, paths.clone())),
                 _ => None,
             };
             let (told, again) = match job {
@@ -667,8 +667,11 @@ impl Desk {
                     (told, all.again())
                 }
             };
-            if let (Some((sequence, count)), Told::Brought { files, .. }) = (cut, &told)
-                && files.iter().filter(|file| file.from.is_some()).count() == count
+            if let (Some((sequence, paths)), Told::Brought { .. }) = (cut, &told)
+                && paths.iter().all(|path| {
+                    let there = std::fs::symlink_metadata(files_windows::change::exact(path));
+                    there.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                })
             {
                 // Another program may hold it; then it only offers files that are gone.
                 let _ = clip::forget(sequence);

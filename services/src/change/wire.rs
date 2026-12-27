@@ -10,6 +10,7 @@ use files_windows::change::Id;
 
 use super::bring::{Answer, Clash, Pair, Replace, Reply};
 use super::many::Named;
+use super::merge::Emptied;
 use super::pack::Packed;
 use super::{Brought, Done, Job, Kept, Step, Told, Turn};
 use crate::pipe;
@@ -159,14 +160,17 @@ impl Wire for Entry {
     }
 
     fn take(from: &mut dyn Read) -> io::Result<Self> {
-        let name = PathBuf::take(from)?.into_os_string();
+        // The way to it, for one in a folder below.
+        let way = PathBuf::take(from)?;
+        let name = way.file_name().unwrap_or(way.as_os_str()).to_os_string();
         let (folder, size) = Wire::take(from)?;
         let (modified, hidden): (u64, bool) = Wire::take(from)?;
         let (own_icon, pictured) = Wire::take(from)?;
         let mut entry = Self::new(name, folder, size, modified as i64, hidden);
         entry.own_icon = own_icon;
         entry.pictured = pictured;
-        Ok(entry)
+        let below = way.parent().filter(|below| !below.as_os_str().is_empty());
+        Ok(if let Some(below) = below { entry.below(below) } else { entry })
     }
 }
 
@@ -218,18 +222,19 @@ pub(super) use kinds;
 
 parts! {
     Step { hundredths, speed }
-    Clash { here, comes, moves, others, replace }
+    Clash { here, comes, moves, others, replace, merge }
     Reply { answer, all }
     Brought { from, to, entry }
     Kept { path, kept, id }
     Named { from, to, id }
     Pair { from, to, id, replaced }
+    Emptied { kept, folders, aside }
     Packed { paths, to, id }
 }
 
 kinds! {
     Replace { 0 ToBin, 1 ForGood, 2 Never }
-    Answer { 0 KeepBoth, 1 Replace, 2 Skip }
+    Answer { 0 KeepBoth, 1 Replace, 2 Skip, 3 Merge }
     Turn { 0 Now, 1 Later, 2 Stopped }
     Job {
         0 NewFolder(folder),
@@ -261,7 +266,7 @@ kinds! {
         1 Renamed { from, to, id },
         2 Binned(all),
         3 Copied(all),
-        4 Moved(all),
+        4 Moved { all, emptied },
         5 RenamedAll(all),
         6 Packed(done),
         7 PutBack(all)
@@ -286,7 +291,9 @@ mod tests {
         let told = Told::Refused { job: Job::AsAdmin(Box::new(job)), problem: "zażółć 🍡".into() };
         let brought = Brought { from: None, to: half.clone(), entry };
         let more = Told::Brought { files: vec![brought], problem: None };
-        let done = Done::Moved(vec![Pair { from: half.clone(), to: "d".into(), id, replaced: Some(kept) }]);
+        let all = vec![Pair { from: half.clone(), to: "d".into(), id, replaced: Some(kept.clone()) }];
+        let emptied = vec![Emptied { kept: Some(kept), folders: vec!["e".into()], aside: vec![half.clone()] }];
+        let done = Done::Moved { all, emptied };
         let mut out = Vec::new();
         ((told.clone(), more.clone()), done).put(&mut out).unwrap();
         let back: ((Told, Told), Done) = Wire::take(&mut &out[..]).unwrap();
@@ -297,6 +304,9 @@ mod tests {
         for end in 0..out.len() {
             assert!(<((Told, Told), Done)>::take(&mut &out[..end]).is_err(), "{end}");
         }
+        let (mut out, below) = (Vec::new(), Entry::new(half.into(), false, 1, 2, false).below(r"x\y".as_ref()));
+        below.put(&mut out).unwrap();
+        assert_eq!(Entry::take(&mut &out[..]).unwrap(), below, "in a folder below");
         assert!(Job::take(&mut &[99, 0, 0, 0][..]).is_err());
         assert!(Vec::<Id>::take(&mut &[255, 255, 255, 255][..]).is_err(), "far too many");
     }

@@ -25,6 +25,9 @@ impl Taken {
     /// The first loses nothing, and is where the keyboard is at first.
     pub fn answers(&self) -> Vec<(Answer, &'static str)> {
         let mut out = vec![(Answer::KeepBoth, "Keep both")];
+        if self.clash.merge {
+            out.push((Answer::Merge, "Merge"));
+        }
         match self.clash.replace {
             Replace::ToBin => out.push((Answer::Replace, "Replace")),
             Replace::ForGood => out.push((Answer::Replace, "Replace for good")),
@@ -40,21 +43,34 @@ impl Taken {
             // How many more have no bin is only known once they are tried.
             (Replace::ForGood, _) => Some("The same for all others without a bin".into()),
             (_, 0) => None,
+            // Files are asked about for themselves.
+            (_, 1) if self.clash.merge => Some("The same for the other folder".into()),
+            (_, others) if self.clash.merge => Some(format!("The same for the {others} other folders")),
             (_, 1) => Some("The same for the other one".into()),
             (_, others) => Some(format!("The same for the {others} others")),
         }
     }
 
-    /// What replacing means here.
-    pub fn more(&self) -> &'static str {
-        match self.clash.replace {
+    /// What the name is, and in which folder below the one that everything goes to.
+    pub fn name(&self) -> String {
+        let here = &self.clash.here;
+        here.folder_below()
+            .map_or_else(|| here.name.clone(), |folder| format!("{}, in {}", here.name, folder.display()))
+    }
+
+    /// What merging means, where that can be done, and what replacing means here.
+    pub fn more(&self) -> Vec<&'static str> {
+        let merging =
+            self.clash.merge.then_some("Merge adds to the folder that is here, and asks about files that both have");
+        let replacing = match self.clash.replace {
             Replace::ToBin if self.clash.here.folder => {
                 "Replace puts the whole folder that is here into the Recycle Bin"
             }
             Replace::ToBin => "Replace puts the one that is here into the Recycle Bin",
             Replace::ForGood => "Windows has no Recycle Bin for the one that is here",
             Replace::Never => "The one that is here cannot be replaced",
-        }
+        };
+        merging.into_iter().chain([replacing]).collect()
     }
 
     fn lines(&self) -> usize {
@@ -142,7 +158,7 @@ mod tests {
 
     fn clash(others: usize, replace: Replace) -> Clash {
         let entry = |size| Entry::new("a.txt".into(), false, size, 0, false);
-        Clash { here: entry(1), comes: entry(2), moves: false, others, replace }
+        Clash { here: entry(1), comes: entry(2), moves: false, others, replace, merge: false }
     }
 
     fn state() -> State {
@@ -198,6 +214,23 @@ mod tests {
         s.clash(1, clash(4, Replace::ToBin));
         s.press(&Target::Settle(3), 1, NONE);
         assert_eq!(s.press(&Target::Settle(2), 1, NONE), reply(Answer::Skip, true));
+    }
+
+    #[test]
+    fn folders_can_be_merged_and_a_file_in_them_says_where_it_is() {
+        let mut s = state();
+        let folder = || Entry::new("x".into(), true, 0, 0, false);
+        s.clash(1, Clash { here: folder(), comes: folder(), merge: true, ..clash(2, Replace::ToBin) });
+        let taken = s.tabs.taken.as_ref().unwrap();
+        assert_eq!((taken.name().as_str(), taken.more().len()), ("x", 2));
+        assert_eq!(taken.others().unwrap(), "The same for the 2 other folders");
+        s.key(vk::RIGHT, NONE);
+        assert_eq!(s.key(vk::ENTER, NONE), reply(Answer::Merge, false), "not where the keyboard is at first");
+        let file = clash(0, Replace::ToBin);
+        s.clash(1, Clash { here: file.here.clone().below(r"x\sub".as_ref()), ..file });
+        assert_eq!(s.tabs.taken.as_ref().unwrap().name(), r"a.txt, in x\sub");
+        s.key(vk::RIGHT, NONE);
+        assert_eq!(s.key(vk::ENTER, NONE), reply(Answer::Replace, false));
     }
 
     #[test]

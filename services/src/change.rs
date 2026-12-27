@@ -6,6 +6,7 @@ mod admin;
 mod board;
 mod bring;
 mod many;
+mod merge;
 #[cfg(test)]
 mod names;
 mod pack;
@@ -34,6 +35,7 @@ pub(crate) use board::{Board, Turn};
 use bring::Pair;
 pub use bring::{Answer, Clash, Replace, Reply};
 use many::Named;
+use merge::Emptied;
 use pack::Packed;
 
 use crate::copy::{Step, erase, numbered};
@@ -202,13 +204,25 @@ pub struct Brought {
 /// A job that was done, with what is needed to undo it.
 #[derive(Clone, Debug)]
 enum Done {
-    Made { path: PathBuf, folder: bool, id: Id },
-    Renamed { from: PathBuf, to: PathBuf, id: Id },
+    Made {
+        path: PathBuf,
+        folder: bool,
+        id: Id,
+    },
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+        id: Id,
+    },
     RenamedAll(Vec<Named>),
     Binned(Vec<Kept>),
     PutBack(Vec<Kept>),
     Copied(Vec<Pair>),
-    Moved(Vec<Pair>),
+    Moved {
+        all: Vec<Pair>,
+        /// The folders they were in that are gone with them.
+        emptied: Vec<Emptied>,
+    },
     Packed(Packed),
 }
 
@@ -227,7 +241,11 @@ impl Done {
             Self::Made { id, .. } | Self::Renamed { id, .. } => vec![id],
             Self::RenamedAll(all) => all.iter_mut().map(|named| &mut named.id).collect(),
             Self::Binned(all) | Self::PutBack(all) => all.iter_mut().map(|kept| &mut kept.id).collect(),
-            Self::Copied(all) | Self::Moved(all) => all.iter_mut().flat_map(Pair::ids).collect(),
+            Self::Copied(all) => all.iter_mut().flat_map(Pair::ids).collect(),
+            Self::Moved { all, emptied } => {
+                let folders = emptied.iter_mut().filter_map(|one| one.kept.as_mut()).map(|kept| &mut kept.id);
+                all.iter_mut().flat_map(Pair::ids).chain(folders).collect()
+            }
             Self::Packed(done) => vec![&mut done.id],
         }
     }
@@ -239,8 +257,10 @@ impl Done {
             Self::Renamed { from, to, .. } => vec![from, to],
             Self::RenamedAll(all) => all.iter().flat_map(|named| [named.from.as_path(), &named.to]).collect(),
             Self::Binned(all) | Self::PutBack(all) => all.iter().map(|kept| kept.path.as_path()).collect(),
-            Self::Copied(all) | Self::Moved(all) => {
-                all.iter().flat_map(|pair| [pair.from.as_path(), &pair.to]).collect()
+            Self::Copied(all) => all.iter().flat_map(|pair| [pair.from.as_path(), &pair.to]).collect(),
+            Self::Moved { all, emptied } => {
+                let folders = emptied.iter().flat_map(|one| &one.folders).map(PathBuf::as_path);
+                all.iter().flat_map(|pair| [pair.from.as_path(), &pair.to]).chain(folders).collect()
             }
             Self::Packed(done) => done.paths.iter().chain([&done.to]).map(PathBuf::as_path).collect(),
         }
@@ -727,7 +747,7 @@ impl<'a> Changer<'a> {
             Done::PutBack(all) => return Ok(self.recycle_again(all.clone(), at, let_go)),
             Done::RenamedAll(all) => return Ok(self.rename_again(all.clone(), true, let_go)),
             Done::Copied(all) => return Ok(self.uncopy(all.clone(), let_go)),
-            Done::Moved(all) => return Ok(self.move_again(all.clone(), true, let_go)),
+            Done::Moved { all, emptied } => return Ok(self.move_again(all.clone(), emptied, true, let_go)),
             Done::Packed(done) => return Ok(self.unpack_again(done.clone(), let_go)),
             Done::Made { path, folder, id } => {
                 let undone = change::remove_empty(path, *id, *folder)
@@ -784,7 +804,7 @@ impl<'a> Changer<'a> {
             }
             Done::RenamedAll(all) => return Ok(self.rename_again(all.clone(), false, let_go)),
             Done::Copied(all) => return Ok(self.copy_again(all.clone(), let_go)),
-            Done::Moved(all) => return Ok(self.move_again(all.clone(), false, let_go)),
+            Done::Moved { all, emptied } => return Ok(self.move_again(all.clone(), emptied, false, let_go)),
             Done::Packed(done) => return self.pack_again(done.clone()),
             Done::Made { path, folder, id } => {
                 let again = make(path, *folder)

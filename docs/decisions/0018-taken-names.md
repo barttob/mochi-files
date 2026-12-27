@@ -19,10 +19,10 @@ Whether Windows has one is only known when it is tried (0016). Then the window a
 that can come in the middle. After a yes the old one steps aside under another name, the new one takes its place, and only then does the old one
 go. Such a step cannot bring it back when it is undone.
 
-## Folders are not merged
+## Folders
 
-Replacing a folder puts all of the old one into the bin, and the question says so. Merging, as Explorer does, mixes two folders in a way that is
-hard to undo and easy to choose by mistake. It comes, if it is missed, as an answer of its own with its own words.
+Replacing a folder puts all of the old one into the bin, and the question says so. Merging is an answer of its own: [0044](0044-merging-folders.md). It
+also changed two things here: "the same for all others" is said of folders or of files, not of both at once, and files are replaced up to 100 at a time.
 
 A folder cannot be replaced by something that is in it: that would take it along.
 

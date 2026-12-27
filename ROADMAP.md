@@ -104,7 +104,9 @@ reports and the privacy page are there.
 - [x] Several jobs at once, large ones on the same drive one after another
     - [ ] Tried with a spinning disk, and with a server that hangs
 - [x] Clashes: keep both, replace, skip, for this one or all, with sizes and dates side by side
-    - [ ] Merging folders, if it is missed
+    - [x] Merging folders ([0044](docs/decisions/0044-merging-folders.md))
+        - [x] Tried by hand
+        - [ ] Tried on a server, a stick and OneDrive, and listened to with Narrator
 - [x] Undo and redo of all of these
 - [x] "In use by" and "not enough rights" say who, and what is left can be tried again
     - [ ] Tried with Office and on a server

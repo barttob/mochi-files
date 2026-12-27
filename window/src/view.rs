@@ -1210,10 +1210,12 @@ impl Draw<'_> {
         let h = self.frame.height;
         let others = taken.others();
         let least = TAKEN.1 + TAKEN.2 + 4.0 + if others.is_some() { OTHERS } else { 0.0 } + 4.0 + PLACE + 12.0;
+        let more = taken.more();
+        let lines = more.len() as f32 * MORE_LINE;
         // In the lowest windows only what can be pressed.
-        let explains = least + MORE_LINE <= h - CAPTION_HEIGHT;
-        let high = if explains { least + MORE_LINE } else { least };
-        let panel = self.asked((TAKEN.0, high), Taken::TITLE, &clash.here.name);
+        let explains = least + lines <= h - CAPTION_HEIGHT;
+        let high = if explains { least + lines } else { least };
+        let panel = self.asked((TAKEN.0, high), Taken::TITLE, &taken.name());
         let (x, w) = (panel.x + QUESTION_EDGE, panel.w - 2.0 * QUESTION_EDGE);
         let half = (w - 12.0) / 2.0;
         let coming = if clash.moves { "To be moved" } else { "To be copied" };
@@ -1233,8 +1235,10 @@ impl Draw<'_> {
         let for_good = clash.replace == Replace::ForGood;
         if explains {
             let colour = if for_good { p.warning } else { p.text_muted };
-            self.text(RectF::new(x, y, w, MORE_LINE), taken.more(), TextSize::Caption, colour);
-            y += MORE_LINE;
+            for words in more {
+                self.text(RectF::new(x, y, w, MORE_LINE), words, TextSize::Caption, colour);
+                y += MORE_LINE;
+            }
         }
         if let Some(words) = others {
             let target = Target::Settle(answers.len());
@@ -2250,8 +2254,12 @@ pub fn samples() -> Vec<(&'static str, State)> {
         moves: false,
         others: 4,
         replace: Replace::ToBin,
+        merge: false,
     };
-    taken.clash(1, clash);
+    taken.clash(1, clash.clone());
+    let mut both = list.clone();
+    let folder = |modified| Entry::new("Kyoto".into(), true, 0, modified, false);
+    both.clash(1, Clash { here: folder(1_797_900_000), comes: folder(1_798_200_000), others: 1, merge: true, ..clash });
     let mut copying = list.clone();
     copying.pasted(r"C:\".into(), Some(Files { paths: vec![r"D:\x".into()], cut: false, sequence: 0 }));
     copying.numbered(1);
@@ -2464,6 +2472,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("actions-folder", around),
         ("programs", programs),
         ("taken", taken),
+        ("taken-folder", both),
         ("copying", copying),
         ("held", held),
         ("jobs", jobs),

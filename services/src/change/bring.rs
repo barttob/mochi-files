@@ -3,6 +3,7 @@
 //! All questions that can be asked before come before anything is changed. What is replaced goes into the bin, and only once
 //! what replaces it is whole and beside it (docs/decisions/0018-taken-names.md).
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,12 +13,17 @@ use files_windows::access;
 use files_windows::bin::{self, Fate};
 use files_windows::change::{self, Id, Refused, exact};
 
+use super::merge::{self, Emptied};
 use super::{
     Brought, Changer, Done, ERROR_ACCESS_DENIED, ERROR_FILE_TOO_LARGE, ERROR_NOT_SAME_DEVICE, ERROR_PRIVILEGE_NOT_HELD,
     ERROR_REQUEST_ABORTED, Job, Kept, Problem, Told, Turn, entry, from_bin_problem, problem, several, shown, whose,
 };
 use crate::archive;
 use crate::copy::{self, Meter, Plan, Trouble, erase};
+
+/// So many files are replaced together. The bin takes 100 ms to begin, whether for one or for many; and until all of them
+/// have gone there, those that replace them wait beside their places.
+const TOGETHER: usize = 100;
 
 /// There is one with the name of a file that is to be copied or moved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +34,8 @@ pub struct Clash {
     /// How many more names are taken, as far as that is known.
     pub others: usize,
     pub replace: Replace,
+    /// Both are folders, and what is in one can go into the other.
+    pub merge: bool,
 }
 
 /// What replacing does with the one that is there.
@@ -45,6 +53,8 @@ pub enum Answer {
     KeepBoth,
     Replace,
     Skip,
+    /// Only where `Clash::merge` says so.
+    Merge,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +77,7 @@ pub(super) struct Pair {
 
 /// What to do when the name is taken.
 #[derive(Clone, Copy, Debug)]
-enum Name {
+pub(super) enum Name {
     /// Leave the file where it is, and say so.
     Only,
     /// Take the next free one.
@@ -76,12 +86,29 @@ enum Name {
     Replace(Id),
 }
 
-struct Wanted {
-    from: PathBuf,
-    to: PathBuf,
+pub(super) struct Wanted {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// The folder that it goes to, seen from the one that everything goes to.
+    pub below: PathBuf,
     /// Which file it has to be.
-    expected: Option<Id>,
-    name: Name,
+    pub expected: Option<Id>,
+    pub name: Name,
+}
+
+/// One that is whole and beside the place of another, which is to go.
+struct Waits {
+    /// Which of those wanted it is.
+    i: usize,
+    one: Wanted,
+    /// Which file the original was.
+    id: Option<Id>,
+    /// Where it is, and which file, unless it is a copy by `plan`.
+    waiting: PathBuf,
+    moved: Option<Id>,
+    plan: Option<Plan>,
+    /// The one that it replaces, and no other.
+    old: Id,
 }
 
 /// What came of it. The numbers say which of those wanted it is about.
@@ -108,6 +135,9 @@ enum Not {
     Far,
 }
 
+/// Where a file is now, which one, and what was there before.
+type Placed = (PathBuf, Id, Option<Kept>);
+
 /// Where what was at a place is while another one takes that.
 enum Room {
     Binned(Kept),
@@ -117,7 +147,7 @@ enum Room {
     Aside(PathBuf, Id),
 }
 
-type LetGo<'a> = &'a dyn Fn(&Path) -> bool;
+pub(super) type LetGo<'a> = &'a dyn Fn(&Path) -> bool;
 
 impl Changer<'_> {
     pub(super) fn bring_all(&mut self, paths: &[PathBuf], into: &Path, moves: bool, let_go: LetGo) -> Told {
@@ -125,17 +155,21 @@ impl Changer<'_> {
             let problem = Some(format!("The folder {} is gone, or cannot be reached", shown(into)));
             return Told::Brought { files: Vec::new(), problem };
         }
-        let Some(wanted) = self.ask_first(paths, into, moves) else {
+        let Some(mut asked) = self.ask_first(paths, into, moves) else {
             return Told::Brought { files: Vec::new(), problem: None };
         };
-        let froms: Vec<PathBuf> = wanted.iter().map(|one| one.from.clone()).collect();
-        let mut passed = self.bring(wanted, moves, let_go);
-        let problem = passed.problem(self, paths.len(), if moves { "moved" } else { "copied" });
+        let ways: Vec<(PathBuf, PathBuf)> = asked.wanted.iter().map(|one| (one.from.clone(), one.to.clone())).collect();
+        let mut passed = self.bring(std::mem::take(&mut asked.wanted), moves, let_go);
         if passed.may_go() {
-            let (paths, into) = (passed.left(&froms), into.to_path_buf());
-            self.again = Some(if moves { Job::Move { paths, into, cut: None } } else { Job::Copy { paths, into } });
+            self.again = Some(merge::again(passed.left(&ways), paths, into, moves));
         }
-        self.brought(passed, problem)
+        let (emptied, folders, remark) = asked.tidy(self, moves, let_go);
+        passed.files.extend(folders);
+        passed.remark = passed.remark.or(remark);
+        // They come after all others.
+        passed.problems.extend(asked.problems.drain(..).map(|problem| (ways.len(), problem)));
+        let problem = passed.problem(self, asked.count, if moves { "moved" } else { "copied" });
+        self.brought(passed, emptied, problem)
     }
 
     /// Unpacks archives, each beside itself.
@@ -144,7 +178,8 @@ impl Changer<'_> {
         for path in paths {
             match archive::to_unpack(path) {
                 Ok((from, name)) => {
-                    wanted.push(Wanted { from, to: path.with_file_name(name), expected: None, name: Name::Free });
+                    let (to, below) = (path.with_file_name(name), PathBuf::new());
+                    wanted.push(Wanted { from, to, below, expected: None, name: Name::Free });
                     froms.push(path.clone());
                 }
                 // They come after all others.
@@ -161,68 +196,20 @@ impl Changer<'_> {
         }
         passed.problems.extend(problems);
         let problem = passed.problem(self, paths.len(), "unpacked");
-        self.brought(passed, problem)
+        self.brought(passed, Vec::new(), problem)
     }
 
     /// Keeps what was done, to be undone, and tells of it.
-    fn brought(&mut self, passed: Passed, problem: Option<String>) -> Told {
+    fn brought(&mut self, passed: Passed, emptied: Vec<Emptied>, problem: Option<String>) -> Told {
+        let pairs = |list: Vec<(usize, Pair)>| list.into_iter().map(|(_, pair)| pair).collect();
         // Something can only be copied of what was to be moved when the original would not go.
-        for (list, done) in [(passed.copied, Done::Copied as fn(_) -> _), (passed.moved, Done::Moved)] {
-            if !list.is_empty() {
-                self.did(done(list.into_iter().map(|(_, pair)| pair).collect()));
-            }
+        if !passed.copied.is_empty() {
+            self.did(Done::Copied(pairs(passed.copied)));
+        }
+        if !passed.moved.is_empty() || !emptied.is_empty() {
+            self.did(Done::Moved { all: pairs(passed.moved), emptied });
         }
         Told::Brought { files: passed.files, problem }
-    }
-
-    /// Asks about all names that are taken, before anything is changed. None when the user wants none of it after all.
-    fn ask_first(&mut self, paths: &[PathBuf], into: &Path, moves: bool) -> Option<Vec<Wanted>> {
-        let _open = paths.first().and_then(|path| archive::source(path));
-        let mut wanted = Vec::new();
-        let mut clashes = Vec::new();
-        for from in paths {
-            let to = into.join(from.file_name().unwrap_or_default());
-            // A copy beside its original gets another name, without a word.
-            let beside = real(from.parent()).is_some_and(|folder| real(to.parent()) == Some(folder));
-            if !beside
-                && nowhere(from, &to, moves).is_none()
-                && let (Ok(comes), Ok(here)) = (archive::entry(from).unwrap_or_else(|| entry(from)), entry(&to))
-            {
-                clashes.push((wanted.len(), comes, here));
-            }
-            let name = if moves { Name::Only } else { Name::Free };
-            wanted.push(Wanted { from: from.clone(), to, expected: None, name });
-        }
-        let mut skipped = Vec::new();
-        let mut all: Option<Answer> = None;
-        let count = clashes.len();
-        for (n, (i, comes, here)) in clashes.into_iter().enumerate() {
-            let Wanted { from, to, name, .. } = &mut wanted[i];
-            let inside = real(Some(from)).zip(real(Some(to))).is_some_and(|(from, to)| from.starts_with(to));
-            let id = change::id(to).ok().filter(|_| !inside);
-            let replace = if id.is_some() { Replace::ToBin } else { Replace::Never };
-            let known = all.filter(|answer| *answer != Answer::Replace || id.is_some());
-            let answer = match known {
-                Some(answer) => answer,
-                None => {
-                    let reply = (self.ask)(Clash { here, comes, moves, others: count - n - 1, replace })?;
-                    all = all.or(reply.all.then_some(reply.answer));
-                    reply.answer
-                }
-            };
-            match (answer, id) {
-                (Answer::KeepBoth, _) => *name = Name::Free,
-                (Answer::Replace, Some(id)) => *name = Name::Replace(id),
-                (Answer::Replace, None) => *name = Name::Only,
-                (Answer::Skip, _) => skipped.push(i),
-            }
-        }
-        let mut i = 0;
-        wanted.retain(|_| {
-            i += 1;
-            !skipped.contains(&(i - 1))
-        });
-        Some(wanted)
     }
 
     /// Copies or moves files. On the same drive they only get another path; to another one they are copied, and the original
@@ -232,6 +219,7 @@ impl Changer<'_> {
         let _open = wanted.first().and_then(|one| archive::source(&one.from));
         let mut out = Passed::default();
         let mut plans = Vec::new();
+        let mut waits: Vec<Waits> = Vec::new();
         for (i, one) in wanted.into_iter().enumerate() {
             if out.off {
                 out.problems.push((i, stopped(&one.from)));
@@ -247,18 +235,19 @@ impl Changer<'_> {
                 continue;
             }
             if moves {
-                match self.near(&one, &mut out, let_go) {
-                    Ok((to, new, replaced)) => {
-                        if let Some(old) = id {
-                            self.became(old, new);
-                        }
-                        // It keeps its own permissions, and has those of its new folder beside them.
-                        let alike = one.from.parent().zip(to.parent()).is_some_and(|(a, b)| access::same(a, b));
-                        if !alike && access::inherit(&to).is_err() {
-                            let words = format!("{} still has the permissions of its old folder", shown(&to));
-                            out.remark = Some(words);
-                        }
-                        out.passed(i, Pair { from: one.from, to, id: new, replaced }, true);
+                let done = match one.name {
+                    // Beside its place first: only what is there for sure may cost another its place.
+                    Name::Replace(old) => self.step_beside(&one, let_go).map(|(at, new)| (at, new, Some(old))),
+                    _ => self.near(&one, let_go).map(|(to, new)| (to, new, None)),
+                };
+                match done {
+                    Ok((waiting, new, Some(old))) => {
+                        let one = Waits { i, one, id, waiting, moved: Some(new), plan: None, old };
+                        self.queue(&mut waits, one, moves, &mut out, let_go);
+                        continue;
+                    }
+                    Ok((to, new, None)) => {
+                        self.moved_near(i, one.from, id, (to, new, None), &mut out);
                         continue;
                     }
                     Err(Not::Far) => {}
@@ -274,6 +263,7 @@ impl Changer<'_> {
                 Err(trouble) => out.problems.push((i, copy_problem(&one.from, &one.to, trouble))),
             }
         }
+        self.replace_all(std::mem::take(&mut waits), moves, &mut out, let_go);
         self.wait_for_turn(&mut plans, &mut out);
         let mut meter = Meter::new(plans.iter().map(|(.., plan)| plan.cost()).sum(), self.step, self.stopped);
         for (i, one, id, plan) in plans {
@@ -281,37 +271,72 @@ impl Changer<'_> {
                 out.problems.push((i, stopped(&one.from)));
                 continue;
             }
-            let (to, new, replaced) = match self.far(&one, &plan, moves, &mut meter, &mut out, let_go) {
-                Ok(done) => done,
-                Err(Not::Problem(problem)) => {
-                    out.problems.push((i, problem));
-                    continue;
+            let not = |trouble| copy_problem(&one.from, &one.to, trouble);
+            if let Name::Replace(old) = one.name {
+                match plan.make(&one.to, moves, &mut meter) {
+                    Ok(waiting) => {
+                        let one = Waits { i, one, id, waiting, moved: None, plan: Some(plan), old };
+                        self.queue(&mut waits, one, moves, &mut out, let_go);
+                    }
+                    Err(trouble) => out.problems.push((i, not(trouble))),
                 }
-                Err(_) => continue,
-            };
-            let from = one.from;
-            let gone = if !moves {
-                false
-            // Too late to stop: the copy is there, and with the original gone there is again one of it.
-            } else if !plan.still(&|| false) {
-                let words = format!("{} was changed meanwhile: there is a copy, and the original stays", shown(&from));
-                out.problems.push((i, Problem::new(words, false)));
-                false
-            } else if let Err(error) = erase(&from) {
-                let before = format!("{} is copied whole, but the original could not be deleted. ", shown(&from));
-                let why = problem(&from, None, error.into()).after(&before);
-                // Trying again would make another copy.
-                out.problems.push((i, Problem { passing: false, ..why }));
-                false
-            } else {
-                true
-            };
-            if let Some(old) = id.filter(|_| gone) {
-                self.became(old, new);
+                continue;
             }
-            out.passed(i, Pair { from, to, id: new, replaced }, gone);
+            match plan.run(&one.to, matches!(one.name, Name::Free), moves, &mut meter) {
+                Ok((to, new)) => self.copied(i, one.from, id, &plan, (to, new, None), moves, &mut out),
+                Err(trouble) => out.problems.push((i, not(trouble))),
+            }
         }
+        // Also when it was stopped: these are whole, and the others can still go.
+        self.replace_all(waits, moves, &mut out, let_go);
         out
+    }
+
+    /// A file has another path on its drive.
+    fn moved_near(&mut self, i: usize, from: PathBuf, id: Option<Id>, (to, new, replaced): Placed, out: &mut Passed) {
+        if let Some(old) = id {
+            self.became(old, new);
+        }
+        // It keeps its own permissions, and has those of its new folder beside them.
+        let alike = from.parent().zip(to.parent()).is_some_and(|(a, b)| access::same(a, b));
+        if !alike && access::inherit(&to).is_err() {
+            out.remark = Some(format!("{} still has the permissions of its old folder", shown(&to)));
+        }
+        out.passed(i, Pair { from, to, id: new, replaced }, true);
+    }
+
+    /// A file has its copy, and goes itself when it is to be moved.
+    #[expect(clippy::too_many_arguments, reason = "all of it is about one file")]
+    fn copied(
+        &mut self,
+        i: usize,
+        from: PathBuf,
+        id: Option<Id>,
+        plan: &Plan,
+        (to, new, replaced): Placed,
+        moves: bool,
+        out: &mut Passed,
+    ) {
+        let gone = if !moves {
+            false
+        // Too late to stop: the copy is there, and with the original gone there is again one of it.
+        } else if !plan.still(&|| false) {
+            let words = format!("{} was changed meanwhile: there is a copy, and the original stays", shown(&from));
+            out.problems.push((i, Problem::new(words, false)));
+            false
+        } else if let Err(error) = erase(&from) {
+            let before = format!("{} is copied whole, but the original could not be deleted. ", shown(&from));
+            let why = problem(&from, None, error.into()).after(&before);
+            // Trying again would make another copy.
+            out.problems.push((i, Problem { passing: false, ..why }));
+            false
+        } else {
+            true
+        };
+        if let Some(old) = id.filter(|_| gone) {
+            self.became(old, new);
+        }
+        out.passed(i, Pair { from, to, id: new, replaced }, gone);
     }
 
     /// Lets others go first when there is much to copy and they are at it. What they left is looked at again then.
@@ -338,18 +363,10 @@ impl Changer<'_> {
         }
     }
 
-    /// Moves a file on its drive.
-    fn near(&mut self, one: &Wanted, out: &mut Passed, let_go: LetGo) -> Result<(PathBuf, Id, Option<Kept>), Not> {
-        let not = |to: &Path, refused| match refused {
-            Refused::Windows(error) if error.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) => Not::Far,
-            refused => Not::Problem(problem(&one.from, Some(to), refused)),
-        };
+    /// Moves a file on its drive to a name that is free.
+    fn near(&self, one: &Wanted, let_go: LetGo) -> Result<(PathBuf, Id), Not> {
+        let not = |to: &Path, refused| not_moved(&one.from, to, refused);
         match one.name {
-            Name::Only => {
-                let new =
-                    self.shift(&one.from, &one.to, one.expected, let_go).map_err(|refused| not(&one.to, refused))?;
-                Ok((one.to.clone(), new, None))
-            }
             Name::Free => {
                 let folder = entry(&one.from).is_ok_and(|entry| entry.folder);
                 for i in 1..copy::TRIES {
@@ -357,63 +374,92 @@ impl Changer<'_> {
                     match self.shift(&one.from, &to, one.expected, let_go) {
                         Err(Refused::Windows(error)) if error.kind() == io::ErrorKind::AlreadyExists => {}
                         Err(refused) => return Err(not(&to, refused)),
-                        Ok(new) => return Ok((to, new, None)),
+                        Ok(new) => return Ok((to, new)),
                     }
                 }
                 Err(not(&one.to, io::Error::from(io::ErrorKind::AlreadyExists).into()))
             }
-            Name::Replace(old) => {
-                // Beside its place first: only what is there for sure may cost another its place.
-                let waiting = copy::waiting(&one.to)
-                    .map_err(|trouble| Not::Problem(copy_problem(&one.from, &one.to, trouble)))?;
+            _ => {
                 let new =
-                    self.shift(&one.from, &waiting, one.expected, let_go).map_err(|refused| not(&one.to, refused))?;
-                self.replace(&waiting, &one.to, old, out, let_go).map_err(|why| {
-                    if change::rename(&waiting, &one.from, Some(new)).is_ok() {
-                        return why;
-                    }
-                    let words =
-                        format!("{} could not go back, and is called {} now", shown(&one.from), shown(&waiting));
-                    Not::Problem(Problem::new(words, false))
-                })
+                    self.shift(&one.from, &one.to, one.expected, let_go).map_err(|refused| not(&one.to, refused))?;
+                Ok((one.to.clone(), new))
             }
         }
     }
 
-    /// Copies a file by `plan`.
-    fn far(
-        &mut self,
-        one: &Wanted,
-        plan: &Plan,
-        moves: bool,
-        meter: &mut Meter,
-        out: &mut Passed,
-        let_go: LetGo,
-    ) -> Result<(PathBuf, Id, Option<Kept>), Not> {
-        let not = |trouble| Not::Problem(copy_problem(&one.from, &one.to, trouble));
-        let Name::Replace(old) = one.name else {
-            let free = matches!(one.name, Name::Free);
-            return plan.run(&one.to, free, moves, meter).map(|(to, id)| (to, id, None)).map_err(not);
-        };
-        let waiting = plan.make(&one.to, moves, meter).map_err(not)?;
-        self.replace(&waiting, &one.to, old, out, let_go).inspect_err(|_| {
-            // The copy that was made just now.
-            let _ = erase(&waiting);
-        })
+    /// Moves a file on its drive beside the place it is to have. Gives where that is.
+    fn step_beside(&self, one: &Wanted, let_go: LetGo) -> Result<(PathBuf, Id), Not> {
+        let waiting =
+            copy::waiting(&one.to).map_err(|trouble| Not::Problem(copy_problem(&one.from, &one.to, trouble)))?;
+        let new = self.shift(&one.from, &waiting, one.expected, let_go);
+        new.map(|new| (waiting, new)).map_err(|refused| not_moved(&one.from, &one.to, refused))
     }
 
-    /// Gives the one at `waiting` the place of the one at `to`, when that is still `old`.
-    fn replace(
-        &mut self,
-        waiting: &Path,
-        to: &Path,
-        old: Id,
-        out: &mut Passed,
-        let_go: LetGo,
-    ) -> Result<(PathBuf, Id, Option<Kept>), Not> {
+    /// Has `one` replace another together with those that wait already, once they are enough.
+    fn queue(&mut self, waits: &mut Vec<Waits>, one: Waits, moves: bool, out: &mut Passed, let_go: LetGo) {
+        // Of two for one place the first has to be there before the second is looked at.
+        let twice = waits.iter().any(|other| other.old == one.old);
+        if twice || waits.len() >= TOGETHER {
+            self.replace_all(std::mem::take(waits), moves, out, let_go);
+        }
+        waits.push(one);
+    }
+
+    /// Gives each of these the place of the one that it replaces, which goes into the bin.
+    fn replace_all(&mut self, waits: Vec<Waits>, moves: bool, out: &mut Passed, let_go: LetGo) {
+        let mut ready = Vec::new();
+        for one in waits {
+            let refused = match change::id(&one.one.to) {
+                Ok(id) if id == one.old => {
+                    ready.push(one);
+                    continue;
+                }
+                Ok(_) => Refused::Another,
+                Err(error) => error.into(),
+            };
+            let why = Not::Problem(problem(&one.one.to, None, refused));
+            self.give_up(one, why, out);
+        }
+        if ready.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = ready.iter().map(|one| one.one.to.clone()).collect();
+        // One that nothing is said of is still there, which is found out when it is to go.
+        let fates = self.bin_all(&paths, let_go).into_iter().chain(std::iter::repeat_with(|| Fate::NoBin));
+        for (one, fate) in ready.into_iter().zip(fates) {
+            match self.replace(&one, fate, out, let_go) {
+                Err(why) => self.give_up(one, why, out),
+                Ok(placed) => match &one.plan {
+                    Some(plan) => self.copied(one.i, one.one.from, one.id, plan, placed, moves, out),
+                    None => self.moved_near(one.i, one.one.from, one.id, placed, out),
+                },
+            }
+        }
+    }
+
+    /// One that waited does not get its place: it goes back, or the copy goes that was made just now.
+    fn give_up(&self, one: Waits, why: Not, out: &mut Passed) {
+        let (from, waiting) = (&one.one.from, &one.waiting);
+        let why = if one.moved.is_none() {
+            let _ = erase(waiting);
+            why
+        } else if change::rename(waiting, from, one.moved).is_ok() {
+            why
+        } else {
+            let words = format!("{} could not go back, and is called {} now", shown(from), shown(waiting));
+            Not::Problem(Problem::new(words, false))
+        };
+        if let Not::Problem(problem) = why {
+            out.problems.push((one.i, problem));
+        }
+    }
+
+    /// Gives `one` its place, now that this became of the one that was there.
+    fn replace(&mut self, one: &Waits, fate: Fate, out: &mut Passed, let_go: LetGo) -> Result<Placed, Not> {
+        let (waiting, to) = (&one.waiting, &one.one.to);
         let folder = entry(waiting).is_ok_and(|entry| entry.folder);
         let not = |trouble| Not::Problem(copy_problem(to, to, trouble));
-        let Some(room) = self.make_room(waiting, to, old, out, let_go)? else {
+        let Some(room) = self.make_room(one, fate, out, let_go)? else {
             return copy::settle(waiting, to, true, folder).map(|(to, id)| (to, id, None)).map_err(not);
         };
         match copy::settle(waiting, to, false, folder) {
@@ -453,36 +499,28 @@ impl Changer<'_> {
         }
     }
 
-    /// Takes the one at `to` out of the way, when it is still `old`. None when it stays, and the other one is to get a free
-    /// name.
-    fn make_room(
-        &mut self,
-        waiting: &Path,
-        to: &Path,
-        old: Id,
-        out: &mut Passed,
-        let_go: LetGo,
-    ) -> Result<Option<Room>, Not> {
+    /// Where the one is by now that `one` replaces. None when it stays, and the other one is to get a free name.
+    fn make_room(&mut self, one: &Waits, fate: Fate, out: &mut Passed, let_go: LetGo) -> Result<Option<Room>, Not> {
+        let (waiting, to, old) = (&one.waiting, &one.one.to, one.old);
         let not = |refused| Not::Problem(problem(to, None, refused));
-        if change::id(to).map_err(|error| not(error.into()))? != old {
-            return Err(not(Refused::Another));
-        }
-        match self.bin_all(&[to.to_path_buf()], let_go).pop() {
-            Some(Fate::Binned(kept)) => {
+        match fate {
+            Fate::Binned(kept) => {
                 let Ok(id) = change::id(&kept) else { return Ok(Some(Room::Gone)) };
                 self.became(old, id);
                 return Ok(Some(Room::Binned(Kept { path: to.into(), kept, id })));
             }
-            Some(Fate::Failed(code)) => return Err(not(io::Error::from_raw_os_error(code).into())),
-            Some(Fate::NoBin) | None => {}
+            Fate::Failed(code) => return Err(not(io::Error::from_raw_os_error(code).into())),
+            Fate::NoBin => {}
         }
         let answer = match out.for_good {
+            _ if out.off => return Err(Not::Problem(stopped(to))),
             Some(answer) => answer,
             None => {
                 let entries = entry(to).and_then(|here| Ok((here, entry(waiting)?)));
                 let (here, mut comes) = entries.map_err(|error| not(error.into()))?;
                 comes.name.clone_from(&here.name);
-                let clash = Clash { here, comes, moves: false, others: 0, replace: Replace::ForGood };
+                let here = here.below(&one.one.below);
+                let clash = Clash { here, comes, moves: false, others: 0, replace: Replace::ForGood, merge: false };
                 let Some(reply) = (self.ask)(clash) else {
                     out.off = true;
                     return Err(Not::Problem(stopped(to)));
@@ -493,7 +531,7 @@ impl Changer<'_> {
         };
         match answer {
             Answer::KeepBoth => Ok(None),
-            Answer::Skip => Err(Not::Skipped),
+            Answer::Skip | Answer::Merge => Err(Not::Skipped),
             Answer::Replace => {
                 let aside = copy::waiting(to).map_err(|trouble| Not::Problem(copy_problem(to, to, trouble)))?;
                 let id = self.shift(to, &aside, Some(old), let_go).map_err(not)?;
@@ -520,18 +558,26 @@ impl Changer<'_> {
     }
 
     /// Moves files back to where they were (`back`), or there again.
-    pub(super) fn move_again(&mut self, all: Vec<Pair>, back: bool, let_go: LetGo) -> Told {
+    pub(super) fn move_again(&mut self, all: Vec<Pair>, emptied: &[Emptied], back: bool, let_go: LetGo) -> Told {
+        // The folders they were in first.
+        let mut returned = if back { self.fill_in(emptied) } else { Vec::new() };
         let wanted = all.iter().map(|pair| {
             let (from, to) = (pair.from.clone(), pair.to.clone());
             let (from, to) = if back { (to, from) } else { (from, to) };
-            Wanted { from, to, expected: Some(pair.id), name: if back { Name::Only } else { pair.name() } }
+            let name = if back { Name::Only } else { pair.name() };
+            Wanted { from, to, below: PathBuf::new(), expected: Some(pair.id), name }
         });
         let mut passed = self.bring(wanted.collect(), true, let_go);
+        let folders: Vec<PathBuf> = emptied.iter().flat_map(|one| one.folders.iter().cloned()).collect();
+        let aside: HashSet<PathBuf> = emptied.iter().flat_map(|one| one.aside.iter().cloned()).collect();
+        let (cleared, remark) = if back { (Vec::new(), None) } else { self.clear(&folders, &aside, let_go) };
+        passed.remark = passed.remark.or(remark);
+        let filled = Emptied::filled(emptied);
         let mut problem = passed.problem(self, all.len(), "moved");
         // What can never be moved must not stand in the way of what was done before it.
         let left = passed.left(&all);
         self.again = passed.may_go().then_some(if back { Job::Undo } else { Job::Redo });
-        let (mut returned, mut words) = (Vec::new(), Vec::new());
+        let mut words = Vec::new();
         let mut moved = Vec::new();
         for (i, pair) in passed.moved {
             moved.push(if back {
@@ -546,11 +592,12 @@ impl Changer<'_> {
         files.extend(returned.into_iter().map(|(to, entry)| Brought { from: None, to, entry }));
         problem = problem.or(words.into_iter().next());
         if !left.is_empty() {
-            let left = Done::Moved(left);
+            let left = Done::Moved { all: left, emptied: filled.clone() };
             if back { self.put_undo(self.of, left) } else { self.put_redo(self.of, left) }
         }
-        if !moved.is_empty() {
-            let moved = Done::Moved(moved);
+        let emptied = if back { filled } else { cleared };
+        if !moved.is_empty() || !emptied.is_empty() {
+            let moved = Done::Moved { all: moved, emptied };
             if back { self.put_redo(self.at, moved) } else { self.put_undo(self.at, moved) }
         }
         if !passed.copied.is_empty() {
@@ -587,7 +634,7 @@ impl Changer<'_> {
     pub(super) fn copy_again(&mut self, all: Vec<Pair>, let_go: LetGo) -> Told {
         let wanted = all.iter().map(|pair| {
             let name = pair.name();
-            Wanted { from: pair.from.clone(), to: pair.to.clone(), expected: None, name }
+            Wanted { from: pair.from.clone(), to: pair.to.clone(), below: PathBuf::new(), expected: None, name }
         });
         let mut passed = self.bring(wanted.collect(), false, let_go);
         let problem = passed.problem(self, all.len(), "copied");
@@ -647,12 +694,12 @@ impl Passed {
 }
 
 /// Where `path` really is, all links in it followed.
-fn real(path: Option<&Path>) -> Option<PathBuf> {
+pub(super) fn real(path: Option<&Path>) -> Option<PathBuf> {
     fs::canonicalize(exact(path?)).ok()
 }
 
 /// Why it makes no sense to copy or move `from` to `to`.
-fn nowhere(from: &Path, to: &Path, moves: bool) -> Option<String> {
+pub(super) fn nowhere(from: &Path, to: &Path, moves: bool) -> Option<String> {
     let into = real(to.parent())?;
     // One that is gone is told so later.
     let data = fs::symlink_metadata(exact(from)).ok()?;
@@ -661,6 +708,14 @@ fn nowhere(from: &Path, to: &Path, moves: bool) -> Option<String> {
     }
     let inside = data.is_dir() && !data.is_symlink() && into.starts_with(real(Some(from))?);
     inside.then(|| format!("{} cannot go into itself", shown(from)))
+}
+
+/// Why the file at `from` did not get the path `to` on its drive.
+fn not_moved(from: &Path, to: &Path, refused: Refused) -> Not {
+    match refused {
+        Refused::Windows(error) if error.raw_os_error() == Some(ERROR_NOT_SAME_DEVICE) => Not::Far,
+        refused => Not::Problem(problem(from, Some(to), refused)),
+    }
 }
 
 pub(super) fn stopped(from: &Path) -> Problem {
@@ -770,7 +825,8 @@ mod tests {
                 let mut all_of = Changer { ask: &ask, board: Default::default(), again: None, ..base };
                 let (files, problem) = brought(all_of.run(job(&folder, moves), &never));
                 assert_eq!((files.len(), problem), (3, None), "{kind} {moves}");
-                assert_eq!(asked.borrow()[..], [("a".into(), 2, Replace::ToBin)], "once for all");
+                let once = [("dir".into(), 0, Replace::ToBin), ("a".into(), 1, Replace::ToBin)];
+                assert_eq!(asked.borrow()[..], once, "once for all folders, and once for all files");
                 let left = if moves { "" } else { NEW };
                 assert_eq!((all(&folder, "to").as_str(), all(&folder, "from").as_str()), (NEW, left), "{kind} {moves}");
                 for _ in 0..2 {
@@ -781,7 +837,7 @@ mod tests {
                     assert_eq!((all(&folder, "to").as_str(), all(&folder, "from").as_str()), (NEW, left), "{kind}");
                 }
                 all_of.run(Job::Undo, &never);
-                assert_eq!(asked.borrow().len(), 1, "nothing is asked twice");
+                assert_eq!(asked.borrow().len(), 2, "nothing is asked twice");
                 assert_eq!(all(&folder, "to"), OLD);
             }
         }

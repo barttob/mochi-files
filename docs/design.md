@@ -103,7 +103,7 @@ Everything is laid out in DIPs and multiplied by `Monitor::scale()` or `dpi / 96
 | Field for a name in a list | over the name, 3 inside the row, with a ring of 2 in `focus`, corners 6; all but the extension selected |
 | Panel over a list | lines of 32, 4 inside its edge, 4 below what opened it; solid, with a line of 1 in `border` |
 | Question | 340 × 148, 16 inside its edge, a little above the middle; title, what it is about, what follows from it, then the answers at the right. The one that changes nothing comes first and has the keyboard; the other is in `warning` |
-| Question with two files | the same, 420 wide; the files side by side in fields of `raised` at 14, corners 8, 12 apart; under them what follows, then a choice for all others. In windows too low for it, without what follows |
+| Question with two files | the same, 420 wide; the files side by side in fields of `raised` at 14, corners 8, 12 apart; under them what follows, in two lines when folders can be merged, then a choice for all others. In windows too low for it, without what follows |
 | Something that can be tried again | what went wrong in `warning` at the left of the footer, "Try again" or "Do it as administrator" in `accent` with its key at the right |
 | List of jobs | a panel 420 wide over the right end of the footer; each 52 high: what it does, how far it is in `text_muted`, a line of 2 under both, its buttons of 30 at the right. Paused ones have the line in `text_muted` |
 | List of actions | a panel 440 wide in the middle, near the top: what it is about in `text_muted`, a field with a magnifier and no ring, then at most 10 lines of 32 with icon, words and key. The first has the keyboard while typing |
