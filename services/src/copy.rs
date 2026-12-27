@@ -7,24 +7,30 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use files_windows::change::{self, Id, Refused, exact};
 use files_windows::copy;
+use files_windows::spin::spins;
 
 use crate::archive::{self, Archive, Node};
 
 /// How often a free name is looked for.
 pub(crate) const TRIES: u32 = 10_000;
 /// The longest name, in units of UTF-16.
-const LONGEST: usize = 255;
+pub(crate) const LONGEST: usize = 255;
 /// How long the speed is measured before it is said.
 const SPEED: Duration = Duration::from_millis(500);
 /// At the end of a name while it is copied.
 const WAITING: &str = ".copying";
 /// What a file costs beside its bytes, for saying how much is done.
 pub(crate) const EACH: u64 = 32 * 1024;
+/// Files below this size take longer to begin and end than to copy. So many of them are copied by several threads.
+const SMALL: u64 = 1 << 20;
+const MANY: usize = 16;
+const THREADS: usize = 8;
 /// How long a copy is tried to be renamed that somebody looks into, as those who search for viruses do.
 const HELD: Duration = Duration::from_secs(2);
 
@@ -173,7 +179,11 @@ impl Plan {
     }
 
     fn fill(&self, to: &Path, moved: bool, meter: &mut Meter, made: &mut bool) -> Result<(), Trouble> {
+        let small = self.together(to);
         for (i, item) in self.items.iter().enumerate() {
+            if small.binary_search(&i).is_ok() {
+                continue;
+            }
             let (from, to) = (item.of(&self.from), item.of(to));
             meter.stop().map_err(at(&from))?;
             match (item.kind, &self.packed) {
@@ -182,18 +192,27 @@ impl Plan {
                     *made |= i == 0;
                     archive.unpack(&nodes[i], &to, &mut |bytes| meter.go_on(bytes.min(item.size)))
                 }
-                (Kind::Folder, _) => fs::create_dir(exact(&to)),
+                (Kind::Folder, Some(_)) => fs::create_dir(exact(&to)),
+                (Kind::Folder, None) => {
+                    let done = fs::create_dir(exact(&to));
+                    *made |= done.is_ok();
+                    done.and_then(|()| copy::folder_streams(&from, &to))
+                }
                 (Kind::Link, _) => copy::link(&from, &to),
-                (Kind::File, None) => copy::file(&from, &to, &mut |bytes| meter.go_on(bytes.min(item.size))),
+                (Kind::File, None) => {
+                    copy::file(&from, &to, &mut |bytes| meter.go_on(bytes.min(item.size))).and_then(|()| {
+                        // Whole, and to be taken away again if it cannot be settled.
+                        *made = true;
+                        if moved { settle_file(&from, &to) } else { Ok(()) }
+                    })
+                }
             }
             .map_err(at(&from))?;
             // From here on it is ours; what fails above leaves nothing.
             *made = true;
-            if moved && item.kind == Kind::File {
-                settle_file(&from, &to).map_err(at(&from))?;
-            }
             meter.finished(item.size);
         }
+        self.fill_together(&small, to, moved, meter)?;
         // Whatever is put into a folder changes its date.
         for (i, item) in self.items.iter().enumerate().rev().filter(|(_, item)| item.kind == Kind::Folder) {
             let (from, to) = (item.of(&self.from), item.of(to));
@@ -204,6 +223,72 @@ impl Plan {
             .map_err(at(&from))?;
         }
         if self.is_whole(to, moved) { Ok(()) } else { Err(at(&self.from)(io::ErrorKind::UnexpectedEof.into())) }
+    }
+
+    /// The files that are quicker to copy several at a time: many small ones in a folder, between drives that do not spin.
+    fn together(&self, to: &Path) -> Vec<usize> {
+        let is_small = |item: &Item| item.kind == Kind::File && item.size < SMALL;
+        if self.packed.is_some() || !self.is_folder() || self.items.iter().filter(|item| is_small(item)).count() < MANY
+        {
+            return Vec::new();
+        }
+        let gains = |path: Option<&Path>| path.and_then(spins) == Some(false);
+        // What is copied is not there yet, but the folder that it goes into is.
+        if !gains(Some(&self.from)) || !gains(to.parent()) {
+            return Vec::new();
+        }
+        (0..self.items.len()).filter(|i| is_small(&self.items[*i])).collect()
+    }
+
+    /// Copies these files, whose folders are there, several at a time. They are handed out one by one, so that a pause or a stop
+    /// leaves no more than a few that go on to their end; and when this returns, nobody writes any more.
+    fn fill_together(&self, files: &[usize], to: &Path, moved: bool, meter: &mut Meter) -> Result<(), Trouble> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let (work, works) = channel::<usize>();
+        let (tell, told) = channel();
+        let works = Mutex::new(works);
+        let copy = |tell: Sender<(usize, io::Result<()>)>| loop {
+            let next = works.lock().unwrap_or_else(PoisonError::into_inner).recv();
+            let Ok(i) = next else { return };
+            let item = &self.items[i];
+            let (from, to) = (item.of(&self.from), item.of(to));
+            let done = copy::file(&from, &to, &mut |_| true);
+            let done = done.and_then(|()| if moved { settle_file(&from, &to) } else { Ok(()) });
+            if tell.send((i, done)).is_err() {
+                return;
+            }
+        };
+        std::thread::scope(|scope| {
+            // Dropping it ends the threads, however this ends.
+            let work = work;
+            let mut threads = 0;
+            for _ in 0..THREADS {
+                let (copy, tell) = (&copy, tell.clone());
+                let thread = std::thread::Builder::new().name("files-copy".into());
+                threads += usize::from(thread.spawn_scoped(scope, move || copy(tell)).is_ok());
+            }
+            drop(tell);
+            let trouble = |i: usize| at(&self.from)(io::Error::other(format!("no threads for file {i}")));
+            let (mut left, mut under_way) = (files.iter(), 0);
+            loop {
+                while under_way < threads
+                    && let Some(i) = left.next()
+                {
+                    meter.stop().map_err(at(&self.items[*i].of(&self.from)))?;
+                    work.send(*i).map_err(|_| trouble(*i))?;
+                    under_way += 1;
+                }
+                if under_way == 0 {
+                    return left.next().map_or(Ok(()), |i| Err(trouble(*i)));
+                }
+                let (i, done) = told.recv().map_err(|_| trouble(files[0]))?;
+                done.map_err(at(&self.items[i].of(&self.from)))?;
+                under_way -= 1;
+                meter.finished(self.items[i].size);
+            }
+        })
     }
 
     /// Whether everything is at `to`, with as many bytes when `sized`: a file that a program writes to may have grown.
@@ -279,7 +364,7 @@ pub(crate) fn erase(path: &Path) -> io::Result<()> {
 }
 
 /// The first `most` units of `name`, and never half a sign more.
-fn shortened(name: &OsStr, most: usize) -> OsString {
+pub(crate) fn shortened(name: &OsStr, most: usize) -> OsString {
     let mut units: Vec<u16> = name.encode_wide().collect();
     if units.len() > most {
         units.truncate(most);
@@ -416,8 +501,9 @@ mod tests {
         plan.run(to, free, moved, &mut Meter::new(plan.cost(), &|_| {}, stopped)).map(|(path, _)| path)
     }
 
-    /// Everything below `path` with what is in it, and its dates and marks.
+    /// Everything below `path` with what is in it and in its streams, and its dates and marks.
     fn all(path: &Path) -> Vec<(PathBuf, Vec<u8>, u32, u64)> {
+        let mut streams = Vec::new();
         let items = Plan::new(path, &|| false).unwrap().items;
         let mut out = Vec::new();
         for item in items {
@@ -431,15 +517,27 @@ mod tests {
             // Of a link only where it leads: Windows marks and dates it anew.
             let link = item.kind == Kind::Link;
             let (marks, modified) = if link { (0, 0) } else { (data.file_attributes(), data.last_write_time()) };
+            if !link {
+                for name in copy::streams(&at).unwrap() {
+                    let whole =
+                        |path: &Path| PathBuf::from([path.as_os_str(), &name].into_iter().collect::<OsString>());
+                    streams.push((whole(&item.below), fs::read(whole(&at)).unwrap(), 0, 0));
+                }
+            }
             out.push((item.below, content, marks, modified));
         }
+        out.extend(streams);
         out
     }
 
     fn same(a: &Path, b: &Path) {
         let (a, b) = (all(a), all(b));
-        a.iter().zip(&b).for_each(|(a, b)| assert_eq!(a, b));
-        assert_eq!(a.len(), b.len());
+        let ways = |all: &[(PathBuf, Vec<u8>, u32, u64)]| all.iter().map(|(way, ..)| way.clone()).collect::<Vec<_>>();
+        assert_eq!(ways(&a), ways(&b));
+        for (a, b) in a.iter().zip(&b) {
+            assert!(a.1 == b.1, "{:?}: something else is in it", a.0);
+            assert_eq!((a.2, a.3), (b.2, b.3), "{:?}: its marks and date", a.0);
+        }
     }
 
     fn junction(at: &Path, to: &Path) {
@@ -463,6 +561,13 @@ mod tests {
         fs::create_dir(tree.join("empty")).unwrap();
         fs::write(tree.join("web"), "x").unwrap();
         fs::write(tree.join("web:Zone.Identifier"), "[ZoneTransfer]").unwrap();
+        fs::write(tree.join("web:zażółć 🍡"), vec![5; 2 << 20]).unwrap();
+        // Folders can have some too, and so can one that is empty or read-only, or a name that ends in a dot.
+        for (name, stream) in [("empty", "note"), ("", "of the whole"), ("dot dir.", "x")] {
+            let at = exact(&if name.is_empty() { tree.clone() } else { tree.join(name) });
+            fs::create_dir_all(&at).unwrap();
+            fs::write([at.as_os_str(), format!(":{stream}").as_ref()].into_iter().collect::<OsString>(), name).unwrap();
+        }
         for name in ["read only", "hidden"] {
             fs::write(tree.join(name), name).unwrap();
         }
@@ -537,7 +642,7 @@ mod tests {
             };
             match go(&tree, &to, false, after % 2 == 0, &stop) {
                 Ok(_) => {
-                    assert_eq!(all(&to), before);
+                    assert!(all(&to) == before);
                     whole += 1;
                     break;
                 }
@@ -549,7 +654,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(all(&tree), before);
+        assert!(all(&tree) == before);
         assert!(stopped > 40 && whole == 1, "{stopped}");
     }
 
@@ -566,6 +671,32 @@ mod tests {
         drop(open);
         assert_eq!((trouble.path, trouble.error.raw_os_error()), (held, Some(32)));
         assert_eq!(folder.names(""), ["dir"]);
+    }
+
+    #[test]
+    fn many_small_files_come_whole_or_not_at_all_as_well() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = Folder::new("many");
+        fs::create_dir_all(folder.at("dir").join("in")).unwrap();
+        for i in 0..100usize {
+            fs::write(folder.at("dir").join(if i % 2 == 0 { "" } else { "in" }).join(format!("{i}")), vec![7; i * 50])
+                .unwrap();
+        }
+        fs::write(folder.at("dir").join("large"), vec![1; SMALL as usize]).unwrap();
+        let held = folder.at("dir").join("in").join("77");
+        let open = fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
+        let Err(trouble) = go(&folder.at("dir"), &folder.at("copy"), true, true, &|| false) else { panic!() };
+        drop(open);
+        assert_eq!((trouble.path, trouble.error.raw_os_error()), (held, Some(32)));
+        assert_eq!(folder.names(""), ["dir"]);
+
+        let said = std::cell::RefCell::new(Vec::new());
+        let step = |step: Step| said.borrow_mut().push(step.hundredths);
+        let plan = Plan::new(&folder.at("dir"), &|| false).unwrap();
+        plan.run(&folder.at("copy"), false, true, &mut Meter::new(plan.cost(), &step, &|| false)).unwrap();
+        same(&folder.at("copy"), &folder.at("dir"));
+        let said = said.into_inner();
+        assert!(said.is_sorted() && said.last() == Some(&100), "{said:?}");
     }
 
     #[test]
@@ -617,5 +748,25 @@ mod tests {
         meter.go_on(10 << 20);
         // 10 MB in half a second, or a little more on a busy machine; with the pause it would be 5 MB a second.
         assert!(said.get().speed > 10 << 20, "{:?}", said.get());
+    }
+
+    /// Run with `--release --ignored --nocapture`, a folder in `MOCHI_MEASURE`, and one to copy it into in `MOCHI_INTO`.
+    #[test]
+    #[ignore = "measures"]
+    fn measure_a_copy() {
+        let var = |name| PathBuf::from(std::env::var_os(name).unwrap());
+        let (from, to) = (var("MOCHI_MEASURE"), var("MOCHI_INTO").join("measured"));
+        for moved in [false, true, false, true] {
+            let start = Instant::now();
+            let plan = Plan::new(&from, &|| false).unwrap();
+            let looked = start.elapsed();
+            let mut meter = Meter::new(plan.cost(), &|_| {}, &|| false);
+            plan.run(&to, false, moved, &mut meter).unwrap();
+            let done = start.elapsed();
+            assert!(plan.is_whole(&to, true));
+            let whole = start.elapsed() - done;
+            println!("moved {moved}: {done:?}, of that {looked:?} to look at it and about {whole:?} at the copy");
+            erase(&to).unwrap();
+        }
     }
 }

@@ -6,6 +6,8 @@ mod admin;
 mod board;
 mod bring;
 mod many;
+#[cfg(test)]
+mod names;
 mod pack;
 #[cfg(test)]
 mod torn;
@@ -829,6 +831,31 @@ pub(crate) mod tests {
         pub(super) fn names(&self) -> String {
             names(&self.0)
         }
+    }
+
+    /// The folder that files go to in tests: in `MOCHI_OTHER`, on another drive, or on this one as if it were one.
+    pub(super) struct Other(Folder);
+
+    impl Other {
+        pub(super) fn new(name: &str) -> Self {
+            let Some(other) = std::env::var_os("MOCHI_OTHER").map(PathBuf::from) else {
+                return Self(Folder::new(&format!("{name}-other")));
+            };
+            let drive = |path: &Path| path.ancestors().last().map(Path::to_path_buf);
+            assert_ne!(drive(&other), drive(&std::env::temp_dir()), "it is on the same drive");
+            let path = other.join(format!("mochi-files-job-{name}-{}", std::process::id()));
+            fs::create_dir_all(&path).unwrap();
+            Self(Folder(path))
+        }
+
+        pub(super) fn at(&self, name: &str) -> PathBuf {
+            self.0.at(name)
+        }
+    }
+
+    /// One for moving to `Other`.
+    pub(super) fn across() -> Changer<'static> {
+        if std::env::var_os("MOCHI_OTHER").is_some() { changer() } else { far() }
     }
 
     fn names(folder: &Path) -> String {

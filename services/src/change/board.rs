@@ -127,7 +127,7 @@ impl Touch {
                 files(paths.iter().chain(&beside).map(PathBuf::as_path))
             }
             Job::Pack { paths, into } => {
-                let to = into.join(archive::pack::name(paths, into) + ".zip");
+                let to = into.join(archive::pack::name(paths, into));
                 files(paths.iter().chain([&to]).map(PathBuf::as_path))
             }
             Job::Delete { paths, .. } => files(paths.iter().map(PathBuf::as_path)),

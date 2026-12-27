@@ -94,7 +94,8 @@ reports and the privacy page are there.
 - [x] Copy, cut, paste, both ways with Explorer
     - [ ] Tried with a window of Explorer, by hand
 - [x] Copying and moving with an engine of its own, on a thread of its own
-    - [ ] Moving tried to another drive (copying was), both on a stick, a server and OneDrive
+    - [x] Moving tried to another drive
+    - [ ] Both on a stick, a server and OneDrive
 - [x] Jobs: progress, speed, pause, stop
 - [x] Several jobs at once, large ones on the same drive one after another
     - [ ] Tried with a spinning disk, and with a server that hangs
@@ -105,15 +106,15 @@ reports and the privacy page are there.
     - [ ] Tried with Office and on a server
 - [x] What is left for lack of rights done as administrator, in a process started for just that
     - [ ] A no to Windows' question, and an account that needs another one's password, tried by hand
-- [ ] Many small files at the same time, on drives that gain by it
+- [x] Many small files at the same time, on drives that gain by it ([0017](docs/decisions/0017-copying.md))
 
 ### Tests that must pass, automatically
-- [ ] Every operation with every name in `docs/files.md`
+- [x] Every operation with every name in `docs/files.md`, undone and done again (`services/src/change/names.rs`), also between two real drives
 - [x] Cancelled at every moment that it can be, 1,000 times: each file is whole at one end or the other
 - [x] The process killed at a moment all through it, 100 times: the same
-    - [ ] Both between two real drives (so far on one, as if it were two)
-- [ ] The target full, unplugged, read-only, FAT32 with a 5 GB file
-- [ ] Copies equal their originals in contents, dates, attributes and streams
+    - [x] Both between two real drives, two SSDs with NTFS (`MOCHI_OTHER`)
+- [ ] The target full, unplugged, FAT32 with a 5 GB file (needs a stick, or an administrator for a disk in a file)
+- [x] Copies equal their originals in contents, dates, attributes and streams, folders' own streams too
 
 ## Phase 4: doing things
 

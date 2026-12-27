@@ -3,21 +3,25 @@
 //! Whole folders are `files_services`' work: the shell's own copying leaves out what is deeper than 260 characters, takes
 //! another file for one whose name ends in a dot, and says that all went well.
 
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{
+    ERROR_HANDLE_EOF, ERROR_INVALID_NAME, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, HANDLE,
+};
 use windows::Win32::Storage::FileSystem::{
     COPY_FILE_FAIL_IF_EXISTS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW, FILE_ATTRIBUTE_ARCHIVE,
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_WRITE_ATTRIBUTES, FileBasicInfo, GetFileInformationByHandleEx, LPPROGRESS_ROUTINE_CALLBACK_REASON,
-    PROGRESS_CANCEL, PROGRESS_CONTINUE, SetFileInformationByHandle,
+    FILE_WRITE_ATTRIBUTES, FileBasicInfo, FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+    GetFileInformationByHandleEx, LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    SetFileInformationByHandle, WIN32_FIND_STREAM_DATA,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
@@ -57,6 +61,59 @@ pub fn file(from: &Path, to: &Path, mut step: Step) -> io::Result<()> {
     let data = (&raw mut step).cast_const().cast();
     // SAFETY: `heard` gets the `Step` above, and only during the call.
     unsafe { CopyFileExW(&from, &to, Some(heard), Some(data), None, COPY_FILE_FAIL_IF_EXISTS) }.map_err(error)
+}
+
+/// The names of what a file or folder has besides what is in it, such as `:Zone.Identifier:$DATA`, to be put after its path. None
+/// where the drive knows no such things.
+pub fn streams(path: &Path) -> io::Result<Vec<OsString>> {
+    /// Its contents, which are a stream too.
+    const CONTENTS: &str = "::$DATA";
+    let mut found = WIN32_FIND_STREAM_DATA::default();
+    let room = (&raw mut found).cast();
+    let mut out = Vec::new();
+    // SAFETY: `found` is what this level of information is, here and below.
+    let search =
+        match unsafe { FindFirstStreamW(&HSTRING::from(exact(path).as_path()), FindStreamInfoStandard, room, None) } {
+            Ok(search) => search,
+            Err(why)
+                if [ERROR_HANDLE_EOF, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED]
+                    .map(Into::into)
+                    .contains(&why.code()) =>
+            {
+                return Ok(out);
+            }
+            Err(why) => return Err(error(why)),
+        };
+    loop {
+        let long = found.cStreamName.iter().position(|unit| *unit == 0).unwrap_or(found.cStreamName.len());
+        let name = OsString::from_wide(&found.cStreamName[..long]);
+        if name != CONTENTS {
+            out.push(name);
+        }
+        if let Err(why) = unsafe { FindNextStreamW(search, room) } {
+            let _ = unsafe { FindClose(search) };
+            return if why.code() == ERROR_HANDLE_EOF.into() { Ok(out) } else { Err(error(why)) };
+        }
+    }
+}
+
+/// Copies the streams of a folder; `file` does so for files. Left out where the drive cannot keep them, as Windows does with those
+/// of files.
+pub fn folder_streams(from: &Path, to: &Path) -> io::Result<()> {
+    for name in streams(from)? {
+        let of = |path: &Path| {
+            let mut path = path.as_os_str().to_os_string();
+            path.push(&name);
+            PathBuf::from(path)
+        };
+        // They are short, and what cannot be read must not be taken for what the drive cannot keep.
+        let what = std::fs::read(of(&exact(from)))?;
+        match std::fs::write(of(&exact(to)), what) {
+            Err(why) if why.raw_os_error() == Some(ERROR_INVALID_NAME.0 as i32) => return Ok(()),
+            done => done?,
+        }
+    }
+    Ok(())
 }
 
 fn open(path: &Path, access: u32) -> io::Result<File> {

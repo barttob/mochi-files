@@ -2,7 +2,7 @@
 //! in their order by one thread, packed in parts by several, and written in that order again.
 
 use std::collections::{HashSet, VecDeque};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::windows::fs::{FileExt, MetadataExt};
@@ -294,13 +294,16 @@ fn whole(file: &File, mut bytes: &[u8], mut at: u64) -> io::Result<()> {
     Ok(())
 }
 
-/// What an archive of these is called, without `.zip`: as the only one of them, or as the folder that they are in.
-pub(crate) fn name(paths: &[PathBuf], into: &Path) -> String {
+/// What an archive of these is called: as the only one of them, or as the folder that they are in.
+pub(crate) fn name(paths: &[PathBuf], into: &Path) -> OsString {
     let name = match paths {
         [only] if fs::metadata(exact(only)).is_ok_and(|about| about.is_file()) => only.file_stem(),
         [only] => only.file_name(),
         // A drive has none.
         _ => into.file_name(),
     };
-    name.map_or("Files".into(), |name| name.to_string_lossy().into_owned())
+    const END: &str = ".zip";
+    let mut name = copy::shortened(name.unwrap_or(OsStr::new("Files")), copy::LONGEST - END.len());
+    name.push(END);
+    name
 }

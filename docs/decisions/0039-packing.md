@@ -36,7 +36,7 @@ Not tried: a file above 4 GB (only its numbers, in a test), an archive on a serv
 
 ## Known
 
-- Links are left out of a ZIP file, and it is said how many.
+- Links are left out of a ZIP file, and it is said how many. So are streams, for which a ZIP file has no place.
 - Files that are only online are fetched to be packed.
 - No passwords, and no choice of how small.
 - `.tar.xz`, `.tar.zst`, `.tar.bz2`, 7z and RAR do not open. Each needs a decision of its own: a dependency, or `tar.exe` as a helper.

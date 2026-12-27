@@ -9,6 +9,9 @@ write down what you find.
 - **Try every feature with these names**: one with 255 characters; a path longer than 260; `zażółć 🍡.txt`; names that differ only in
   case; a name ending in a dot or space (made through `\\?\`); `con.txt`; one with half a surrogate pair, which is not valid
   Unicode; a name in Hebrew or Arabic.
+  `services/src/change/names.rs` does so with every operation: add new ones there. `MOCHI_OTHER`, a folder on another drive, has it and
+  `torn.rs` go between two drives.
+- A name that gets something at its end, as `.zip` or ` (2)`, may be too long with it: `copy::shortened` makes room.
 - `Entry::name` is for showing and has stand-ins where a name is not valid Unicode; two files may look the same. For paths and for
   telling files apart, use `Entry::file_name`.
 - A link in a folder may point to a folder above it. Never follow links and junctions when walking down; delete the link,
@@ -56,6 +59,8 @@ write down what you find.
 - `services/src/copy.rs` copies: `CopyFileExW` for each file, which brings its streams (`Zone.Identifier` above all, which warns about
   downloads), marks and date of change. When it fails or is stopped it leaves nothing. Sizes in a listing may be behind; ask each file
   when it matters.
+- **Folders can have streams too,** and nothing copies them by itself: `CopyFileExW` is for files, and making a folder anew loses them.
+  `files_windows::copy::folder_streams` does it. A drive that cannot keep streams (FAT) loses those of files and folders without a word.
 - A folder's date changes with everything put into it: set it last. A copied file that is read-only cannot be opened to be written
   through to the drive.
 - Between folders with the same permissions a moved file keeps its own, so nothing has to be gone through (`access::same`).
@@ -67,7 +72,8 @@ write down what you find.
   - A file loses the permissions it had from its folder, and gets the bin's. After bringing it back they have to be taken from the
     folder again, for all that is in it too. Those of its own stay.
   - It takes about 3 ms for each file in one operation, and 100 ms to begin.
-- One file at a time on a spinning disk, several on an SSD. Ask the drive (`IOCTL_STORAGE_QUERY_PROPERTY`, seek penalty).
+- One file at a time on a spinning disk, several on an SSD. `files_windows::spin` asks the drive (`IOCTL_STORAGE_QUERY_PROPERTY`, seek
+  penalty), which needs no rights. A folder can be another drive, so it asks for the volume and not the letter.
 - Write to a name beside the target, then rename. A half-written file never has the real name.
 - Check the free space before starting. FAT32 has no files over 4 GB; exFAT and FAT have coarser dates.
 - **Undo** keeps what was done, item by item, and checks that a file is still the one it left before undoing.

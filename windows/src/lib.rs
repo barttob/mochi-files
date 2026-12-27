@@ -24,6 +24,7 @@ pub mod place;
 pub mod preview;
 pub mod reader;
 pub mod registry;
+pub mod spin;
 pub mod stand_in;
 pub mod strip;
 pub mod watch;

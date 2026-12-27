@@ -1,6 +1,7 @@
 //! Tests that a move is stopped, or its process killed, at any moment, and nobody loses a file.
 //!
-//! The usual run goes through each moment once. `MOCHI_TRIES` asks for more: 1000 for the first, 100 for the second.
+//! The usual run goes through each moment once. `MOCHI_TRIES` asks for more: 1000 for the first, 100 for the second. With a folder
+//! on another drive in `MOCHI_OTHER` they move to that one.
 
 use std::cell::Cell;
 use std::fs;
@@ -8,24 +9,28 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::tests::{Folder, far, in_bin, never};
+use super::tests::{Folder, Other, across, in_bin, never};
 use super::{Answer, Changer, Job, Reply, Told};
 
 /// Tells the child process which folder is its own.
 const CHILD: &str = "MOCHI_TORN";
+const CHILD_TO: &str = "MOCHI_TORN_TO";
 
 type Files = Vec<(PathBuf, Vec<u8>)>;
 
 fn new() -> Files {
     // Large enough for Windows to stop in the middle. What it has not written yet is 0.
     let large = |with: u8| vec![with; 5 << 20];
-    vec![
+    let mut files: Files = vec![
         ("a".into(), large(1)),
         ("b".into(), b"new b".into()),
         (r"dir\large".into(), large(2)),
         (r"dir\in\small".into(), b"new small".into()),
         (r"dir\small".into(), b"new".into()),
-    ]
+    ];
+    // So many go to several threads.
+    files.extend((0..24u8).map(|i| (format!(r"dir\many\{i}").into(), vec![i + 1; 1000 * usize::from(i) + 1])));
+    files
 }
 
 /// What has the same names at the place they go to, and is replaced.
@@ -45,16 +50,16 @@ fn is_whole(at: &Path, (name, what): &(PathBuf, Vec<u8>)) -> bool {
     fs::read(at.join(name)).is_ok_and(|found| found == *what)
 }
 
-fn job(folder: &Path) -> Job {
+fn job(folder: &Path, to: &Path) -> Job {
     let paths = ["a", "b", "dir"].map(|name| folder.join("from").join(name)).into();
-    Job::Move { paths, into: folder.join("to"), cut: None }
+    Job::Move { paths, into: to.into(), cut: None }
 }
 
 /// Nothing is lost, and nothing that is not whole has the name of the whole.
-fn check(folder: &Path, when: &str) {
-    let (from, to) = (folder.join("from"), folder.join("to"));
+fn check(folder: &Path, to: &Path, when: &str) {
+    let from = folder.join("from");
     for file in &new() {
-        assert!(is_whole(&from, file) || is_whole(&to, file), "{:?} is lost: {when}", file.0);
+        assert!(is_whole(&from, file) || is_whole(to, file), "{:?} is lost: {when}", file.0);
     }
     for file in &old() {
         let mut parts = file.0.components();
@@ -65,7 +70,7 @@ fn check(folder: &Path, when: &str) {
                 let path = if below.as_os_str().is_empty() { kept.to_path_buf() } else { kept.join(below) };
                 fs::read(path).is_ok_and(|found| found == file.1)
             };
-            is_whole(&to, file) || in_bin(folder).iter().any(|(kept, _)| is_kept(kept))
+            is_whole(to, file) || in_bin(to).iter().any(|(kept, _)| is_kept(kept))
         };
         if there() {
             continue;
@@ -81,8 +86,8 @@ fn check(folder: &Path, when: &str) {
     }
     let of_new = |name: &str| new().into_iter().filter(|file| file.0.starts_with(name)).collect::<Vec<_>>();
     for name in ["a", "b", "dir"].into_iter().filter(|name| to.join(name).exists()) {
-        let is_old = old().iter().any(|file| file.0.starts_with(name) && is_whole(&to, file));
-        assert!(is_old || of_new(name).iter().all(|file| is_whole(&to, file)), "half of {name} is there: {when}");
+        let is_old = old().iter().any(|file| file.0.starts_with(name) && is_whole(to, file));
+        assert!(is_old || of_new(name).iter().all(|file| is_whole(to, file)), "half of {name} is there: {when}");
     }
 }
 
@@ -116,19 +121,21 @@ fn a_move_that_is_stopped_at_any_moment_loses_nothing_and_can_be_undone() {
         for after in 0.. {
             let folder = Folder::new("stopped");
             put(&new(), &folder.at("from"));
-            put(&old(), &folder.at("to"));
+            let other = Other::new("stopped");
+            let to = other.at("to");
+            put(&old(), &to);
             let left = Cell::new(after);
             let stopped = || {
                 left.set(left.get() - 1);
                 left.get() < 0
             };
             let mut all =
-                Changer { stopped: &stopped, ask: &|_| Some(Reply { answer: Answer::Replace, all: true }), ..far() };
-            let told = all.run(job(&folder.0), &never);
+                Changer { stopped: &stopped, ask: &|_| Some(Reply { answer: Answer::Replace, all: true }), ..across() };
+            let told = all.run(job(&folder.0, &to), &never);
             let Told::Brought { files, problem } = told else { panic!("{told:?}") };
             let when = format!("stopped after {after}");
-            check(&folder.0, &when);
-            let names = fs::read_dir(folder.at("to")).unwrap().map(|found| found.unwrap().file_name());
+            check(&folder.0, &to, &when);
+            let names = fs::read_dir(&to).unwrap().map(|found| found.unwrap().file_name());
             assert!(names.into_iter().all(|name| ["a", "b", "dir"].iter().any(|own| name == *own)), "{when}");
             left.set(i32::MAX);
             let mut undone = None;
@@ -137,7 +144,7 @@ fn a_move_that_is_stopped_at_any_moment_loses_nothing_and_can_be_undone() {
             }
             let when = format!("{when}: {problem:?}, {undone:?}");
             assert!(new().iter().all(|file| is_whole(&folder.at("from"), file)), "not undone: {when}");
-            assert!(old().iter().all(|file| is_whole(&folder.at("to"), file)), "not undone: {when}");
+            assert!(old().iter().all(|file| is_whole(&to, file)), "not undone: {when}");
             count += 1;
             if problem.is_none() {
                 assert_eq!(files.len(), 3);
@@ -156,33 +163,35 @@ fn a_move_that_is_stopped_at_any_moment_loses_nothing_and_can_be_undone() {
 fn child() {
     let Some(folder) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
     let ask = |_| Some(Reply { answer: Answer::Replace, all: true });
-    let mut all = Changer { ask: &ask, ..far() };
+    let to = PathBuf::from(std::env::var_os(CHILD_TO).unwrap());
+    let mut all = Changer { ask: &ask, ..across() };
     fs::write(folder.join("begun"), "").unwrap();
-    all.run(job(&folder), &never);
+    all.run(job(&folder, &to), &never);
     fs::write(folder.join("done"), "").unwrap();
 }
 
 #[test]
 fn a_move_whose_process_is_killed_at_any_moment_loses_nothing() {
-    let start = |folder: &Folder| {
+    let start = |folder: &Folder, to: &Path| {
         put(&new(), &folder.at("from"));
-        put(&old(), &folder.at("to"));
+        put(&old(), to);
         let mut child = Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", "change::torn::child"]).env(CHILD, &folder.0);
+        child.args(["--exact", "change::torn::child"]).env(CHILD, &folder.0).env(CHILD_TO, to);
         let child = child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         wait_for(&folder.at("begun"));
         (child, Instant::now())
     };
     let since = SystemTime::now();
     let whole = |_| {
-        let folder = Folder::new("whole");
-        let (mut child, begun) = start(&folder);
+        let (folder, other) = (Folder::new("whole"), Other::new("whole"));
+        let to = other.at("to");
+        let (mut child, begun) = start(&folder, &to);
         // The process itself takes long to end after that.
         wait_for(&folder.at("done"));
         let all = begun.elapsed();
         let _ = child.kill();
         child.wait().unwrap();
-        assert!(new().iter().all(|file| is_whole(&folder.at("to"), file)));
+        assert!(new().iter().all(|file| is_whole(&to, file)));
         all
     };
     // One of them may have been held up.
@@ -190,8 +199,9 @@ fn a_move_whose_process_is_killed_at_any_moment_loses_nothing() {
     let count = tries().max(12) as u32;
     let mut amid = 0;
     for i in 0..count {
-        let folder = Folder::new("killed");
-        let (mut child, begun) = start(&folder);
+        let (folder, other) = (Folder::new("killed"), Other::new("killed"));
+        let to = other.at("to");
+        let (mut child, begun) = start(&folder, &to);
         let when = all * i / count;
         while begun.elapsed() < when {
             std::hint::spin_loop();
@@ -200,10 +210,11 @@ fn a_move_whose_process_is_killed_at_any_moment_loses_nothing() {
         child.wait().unwrap();
         // Windows may still be ending what the process had asked for.
         std::thread::sleep(Duration::from_millis(20));
-        check(&folder.0, &format!("killed after {when:?} of {all:?}"));
+        check(&folder.0, &to, &format!("killed after {when:?} of {all:?}"));
         amid += u32::from(!folder.at("done").exists());
     }
     sweep(&std::env::temp_dir(), since);
+    sweep(Other::new("sweep").at("").as_path(), since);
     println!("{amid} of {count} were killed amid it");
     assert!(amid > count / 2, "{amid} of {count}: the others had ended");
 }

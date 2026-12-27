@@ -19,7 +19,7 @@ pub(super) struct Packed {
 
 impl Changer<'_> {
     pub(super) fn pack_all(&mut self, paths: &[PathBuf], into: &Path) -> Result<Told, Problem> {
-        let to = into.join(pack::name(paths, into) + ".zip");
+        let to = into.join(pack::name(paths, into));
         let packed = self.pack(paths, &to);
         if packed.as_ref().is_err_and(|problem| problem.passing && !problem.stopped) {
             self.again = Some(Job::Pack { paths: paths.into(), into: into.into() });

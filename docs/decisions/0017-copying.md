@@ -28,6 +28,20 @@ And it may run other programs' code, so it would need the helper. A move to anot
 - **Moving to another drive** is a copy, written through to the drive, compared byte count by byte count; then a look whether the original is
   still as it was; and only then does that go. Whatever is in doubt stays, and the window says so.
 
+## Many small files
+
+Files below 1 MB, from 16 in one folder on, are copied by 8 threads, when both drives say that they do not spin (`files_windows::spin`). Those that say nothing,
+as servers and many sticks, get one after another. Folders, links and larger files come first, one by one. One thread hands the files out, so a pause or a stop lets
+at most 8 of them go on to their end, and everything above holds as it did.
+
+| 5,000 files of 200 to 9,000 bytes | One by one | 8 threads |
+| --- | --- | --- |
+| copied to another drive | 1.05 s | 0.71 s |
+| moved to another drive, each written through to it | 4.5 s | 2.3 s |
+| copied on the same drive | 1.8 s | 1.6 s |
+
+Tried with 1,000 stops and 100 killed processes, on one drive and again between two: every file whole at one end or the other.
+
 ## Names that are taken
 
 The user is asked: [0018](0018-taken-names.md). A free name is the next with a number, `notes (2).txt`.
