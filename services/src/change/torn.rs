@@ -1,6 +1,6 @@
-//! Tests that a move is stopped, or its process killed, at any moment, and nobody loses a file.
+//! Tests that a move is stopped, or its process or that of a merge killed, at any moment, and nobody loses a file.
 //!
-//! The usual run goes through each moment once. `MOCHI_TRIES` asks for more: 1000 for the first, 100 for the second. With a folder
+//! The usual run goes through each moment once. `MOCHI_TRIES` asks for more: 1000 for the first, 100 for the others. With a folder
 //! on another drive in `MOCHI_OTHER` they move to that one.
 
 use std::cell::Cell;
@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::tests::{Folder, Other, across, in_bin, never, turn};
-use super::{Answer, Changer, Job, Reply, Told};
+use super::tests::{Folder, Other, across, changer, in_bin, never, turn};
+use super::{Answer, Changer, Clash, Job, Reply, Told};
 
 /// Tells the child process which folder is its own.
 const CHILD: &str = "MOCHI_TORN";
 const CHILD_TO: &str = "MOCHI_TORN_TO";
+const CHILD_HOW: &str = "MOCHI_TORN_HOW";
 
 type Files = Vec<(PathBuf, Vec<u8>)>;
 
@@ -159,50 +160,157 @@ fn a_move_that_is_stopped_at_any_moment_loses_nothing_and_can_be_undone() {
     assert!(count > 20, "{count}");
 }
 
-/// Not a test but the process that the next one kills.
+/// What is merged: `x` with one of the same name, in which some of the files are too.
+fn merging() -> Files {
+    let mut files: Files = vec![
+        (r"x\a".into(), vec![1; 5 << 20]),
+        (r"x\only new".into(), b"only new".into()),
+        (r"x\sub\b".into(), b"new b".into()),
+        (r"x\fresh\in\c".into(), b"new c".into()),
+    ];
+    // These are replaced together, and wait beside their places for that.
+    files.extend((0..24u8).map(|i| (format!(r"x\many\{i}").into(), vec![i + 1; 1000 + usize::from(i)])));
+    files
+}
+
+/// Each differs from all others, so that it is known in the bin, where it has another name.
+fn merged() -> Files {
+    let mut files: Files = vec![
+        (r"x\a".into(), b"old a".into()),
+        (r"x\only old".into(), b"only old".into()),
+        (r"x\sub\b".into(), b"old b".into()),
+        (r"x\sub\only old".into(), b"only old in sub".into()),
+    ];
+    files.extend((0..24u8).map(|i| (format!(r"x\many\{i}").into(), format!("old {i}").into())));
+    files
+}
+
+/// Every file below `at`, by its path from there.
+fn below(at: &Path) -> Files {
+    fn walk(folder: &Path, at: &Path, out: &mut Files) {
+        for found in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = found.path();
+            if path.is_dir() {
+                walk(&path, at, out);
+            } else if let Ok(what) = fs::read(&path) {
+                out.push((path.strip_prefix(at).unwrap().into(), what));
+            }
+        }
+    }
+    let mut out = Files::new();
+    walk(at, at, &mut out);
+    out
+}
+
+/// Whether `path` is that of a file that waits beside its place `name`.
+fn waits_for(path: &Path, name: &Path) -> bool {
+    let start = format!("{}.copying", name.display());
+    path.to_str().is_some_and(|path| path.starts_with(&start))
+}
+
+/// Every file of both folders is whole somewhere, and none that is not whole has the name of one.
+fn check_merge(folder: &Path, to: &Path, when: &str) {
+    let lost = || {
+        let (from, here) = (below(&folder.join("from")), below(to));
+        let is_new = |file: &&(PathBuf, Vec<u8>)| {
+            let waits = || here.iter().any(|(path, what)| waits_for(path, &file.0) && *what == file.1);
+            from.contains(file) || here.contains(file) || waits()
+        };
+        let mut lost: Vec<PathBuf> = merging().iter().filter(|file| !is_new(file)).map(|file| file.0.clone()).collect();
+        let gone: Files = merged().into_iter().filter(|file| !here.contains(file)).collect();
+        if !gone.is_empty() {
+            let kept: Vec<Vec<u8>> = in_bin(to).iter().filter_map(|(kept, _)| fs::read(kept).ok()).collect();
+            // What nothing replaces has no reason to go.
+            let stays = |file: &(PathBuf, Vec<u8>)| !merging().iter().any(|(name, _)| *name == file.0);
+            lost.extend(gone.into_iter().filter(|file| stays(file) || !kept.contains(&file.1)).map(|file| file.0));
+        }
+        lost
+    };
+    // One that cannot be read for a moment is not lost.
+    let start = Instant::now();
+    while !lost().is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?} are lost: {when}", lost());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (new, old) = (merging(), merged());
+    for file in below(to) {
+        // Also a folder that is copied has such a name until it is whole.
+        let waits = file.0.iter().any(|part| part.to_string_lossy().contains(".copying"));
+        assert!(waits || new.contains(&file) || old.contains(&file), "{:?} is not whole: {when}", file.0);
+    }
+}
+
+/// What the process that is killed does.
+struct Torn {
+    name: &'static str,
+    new: fn() -> Files,
+    old: fn() -> Files,
+    check: fn(&Path, &Path, &str),
+}
+
+const MOVE: Torn = Torn { name: "move", new, old, check };
+const MERGE: Torn = Torn { name: "merge", new: merging, old: merged, check: check_merge };
+/// The same on one drive, where files only get other paths.
+const MERGE_NEAR: Torn = Torn { name: "merge-near", ..MERGE };
+
+/// Not a test but the process that the next ones kill.
 #[test]
 fn child() {
     let Some(folder) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
-    let ask = |_| Some(Reply { answer: Answer::Replace, all: true });
+    let how = std::env::var(CHILD_HOW).unwrap();
+    let ask =
+        |clash: Clash| Some(Reply { answer: if clash.merge { Answer::Merge } else { Answer::Replace }, all: true });
+    let replace = |_| Some(Reply { answer: Answer::Replace, all: true });
     let to = PathBuf::from(std::env::var_os(CHILD_TO).unwrap());
-    let mut all = Changer { ask: &ask, ..across() };
+    let base = if how == MERGE_NEAR.name { changer() } else { across() };
+    let (mut all, job) = if how == MOVE.name {
+        (Changer { ask: &replace, ..base }, job(&folder, &to))
+    } else {
+        let paths = vec![folder.join("from").join("x")];
+        (Changer { ask: &ask, ..base }, Job::Move { paths, into: to, cut: None })
+    };
     fs::write(folder.join("begun"), "").unwrap();
-    all.run(job(&folder, &to), &never);
+    all.run(job, &never);
     fs::write(folder.join("done"), "").unwrap();
 }
 
-#[test]
-fn a_move_whose_process_is_killed_at_any_moment_loses_nothing() {
+/// Kills the process that does it again and again, each time a little later.
+fn kill_amid(torn: &Torn) {
     let _turn = turn();
+    let name = torn.name;
+    // The second folder is there as long as what is in it is needed.
+    let places = |kind: &str| {
+        let (folder, other) = (Folder::new(&format!("{kind}-{name}")), Other::new(&format!("{kind}-{name}")));
+        let to = if name == MERGE_NEAR.name { folder.at("to") } else { other.at("to") };
+        (folder, other, to)
+    };
     let start = |folder: &Folder, to: &Path| {
-        put(&new(), &folder.at("from"));
-        put(&old(), to);
+        put(&(torn.new)(), &folder.at("from"));
+        put(&(torn.old)(), to);
         let mut child = Command::new(std::env::current_exe().unwrap());
-        child.args(["--exact", "change::torn::child"]).env(CHILD, &folder.0).env(CHILD_TO, to);
+        child.args(["--exact", "change::torn::child"]).env(CHILD, &folder.0).env(CHILD_TO, to).env(CHILD_HOW, name);
         let child = child.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         wait_for(&folder.at("begun"));
         (child, Instant::now())
     };
     let since = SystemTime::now();
     let whole = |_| {
-        let (folder, other) = (Folder::new("whole"), Other::new("whole"));
-        let to = other.at("to");
+        let (folder, _other, to) = places("whole");
         let (mut child, begun) = start(&folder, &to);
         // The process itself takes long to end after that.
         wait_for(&folder.at("done"));
         let all = begun.elapsed();
         let _ = child.kill();
         child.wait().unwrap();
-        assert!(new().iter().all(|file| is_whole(&to, file)));
+        assert!((torn.new)().iter().all(|file| is_whole(&to, file)));
         all
     };
     // One of them may have been held up.
     let all = (0..3).map(whole).min().unwrap();
     let count = tries().max(12) as u32;
-    let mut amid = 0;
+    let (mut amid, mut waited) = (0, 0);
     for i in 0..count {
-        let (folder, other) = (Folder::new("killed"), Other::new("killed"));
-        let to = other.at("to");
+        let (folder, _other, to) = places("killed");
         let (mut child, begun) = start(&folder, &to);
         let when = all * i / count;
         while begun.elapsed() < when {
@@ -212,13 +320,25 @@ fn a_move_whose_process_is_killed_at_any_moment_loses_nothing() {
         child.wait().unwrap();
         // Windows may still be ending what the process had asked for.
         std::thread::sleep(Duration::from_millis(20));
-        check(&folder.0, &to, &format!("killed after {when:?} of {all:?}"));
+        (torn.check)(&folder.0, &to, &format!("{name} killed after {when:?} of {all:?}"));
         amid += u32::from(!folder.at("done").exists());
+        waited += u32::from(below(&to).iter().any(|(path, _)| path.to_string_lossy().contains(".copying")));
     }
     sweep(&std::env::temp_dir(), since);
     sweep(Other::new("sweep").at("").as_path(), since);
-    println!("{amid} of {count} were killed amid it");
+    println!("{name}: {amid} of {count} were killed amid it, {waited} with files beside their places");
     assert!(amid > count / 2, "{amid} of {count}: the others had ended");
+}
+
+#[test]
+fn a_move_whose_process_is_killed_at_any_moment_loses_nothing() {
+    kill_amid(&MOVE);
+}
+
+#[test]
+fn a_merge_whose_process_is_killed_at_any_moment_loses_nothing() {
+    kill_amid(&MERGE);
+    kill_amid(&MERGE_NEAR);
 }
 
 fn wait_for(file: &Path) {

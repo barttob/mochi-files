@@ -39,4 +39,7 @@ Measured without the helper process that puts files into the bin in the window; 
 Automatically, in folders under `%TEMP%`, on one drive and as if on two: copied and moved, undone and done again twice; skipped, kept both, given up at each question; stopped at each moment there is to stop; without a bin; a file that
 comes in the meantime; a file open elsewhere, and tried again; a file where the other has a folder; a junction; a folder that goes into the one it is in; out of an archive; files that Windows hides.
 
-Not tried: a server, a stick, OneDrive, Narrator, a process killed in the middle of it.
+The process killed at 100 moments all through a merge, on one drive and as if on two, and at 50 between two real ones (`services/src/change/torn.rs`): every file was whole at one end, in the bin, or beside its place. After four of five there were files called
+`.copying`, since all that are replaced wait for the bin together.
+
+Not tried: a server, a stick, OneDrive, Narrator.
