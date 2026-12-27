@@ -2,19 +2,22 @@
 //! other programs' code. A file that is only online is never looked into: that would download it.
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
+use std::ops::Range;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use files_core::search::find_small;
 use files_windows::bin::tidied;
 use files_windows::change::exact;
 use files_windows::preview::{Eyes, Image, old_text};
 use mochi_core::events::Picture;
 
 use crate::archive;
+use crate::around::{self, Part};
 use crate::helper::Helper;
 use crate::pipe::{read, read_path, read_upto, write, write_path};
 use crate::read::ONLINE_ONLY;
@@ -32,6 +35,14 @@ const IDLE: Duration = Duration::from_secs(20);
 const TEXT: u64 = 256 << 10;
 const LINES: usize = 5000;
 const LETTERS: usize = 500;
+/// A line whose first word that was looked for has more letters before it is shown from so many before that.
+const FAR: usize = 60;
+const NEAR: usize = 30;
+/// More places are not marked.
+const PLACES: usize = 5000;
+/// So many words are looked for, no longer than so many bytes.
+const WORDS: usize = 16;
+const WORD: usize = 4096;
 /// So much is looked at to tell whether it is text.
 pub(crate) const START: usize = 8 << 10;
 /// The largest file that is taken out of an archive to be looked into.
@@ -59,8 +70,12 @@ pub enum Seen {
     },
     Text {
         lines: Arc<Vec<String>>,
-        /// There is more of it.
+        /// How many lines of the file are above these.
+        above: usize,
+        /// There is more of it below.
         cut: bool,
+        /// Where the words are that were looked for: in which of these lines, and which bytes of that.
+        found: Arc<Vec<(usize, Range<usize>)>>,
     },
     /// Its contents are not on this PC.
     Online,
@@ -75,6 +90,8 @@ pub(crate) struct Wanted {
     pub modified: i64,
     pub page: u32,
     pub most: (u32, u32),
+    /// Words that were looked for, in small letters: of a text, the part with them is shown.
+    pub words: Vec<String>,
 }
 
 /// What the helper says of a file.
@@ -82,11 +99,12 @@ pub(crate) struct Wanted {
 enum Told {
     Nothing,
     Online,
-    Text(String, bool),
+    /// How many lines are above it, and whether there is more.
+    Text(String, u32, bool),
     Image(Image, Option<(u32, u32)>),
 }
 
-fn look(eyes: &Eyes, path: &Path, page: u32, most: (u32, u32)) -> io::Result<Told> {
+fn look(eyes: &Eyes, path: &Path, page: u32, most: (u32, u32), words: &[String]) -> io::Result<Told> {
     let there = exact(path);
     // Of the link and not of what it leads to, which costs nothing online.
     let about = fs::symlink_metadata(&there)?;
@@ -109,11 +127,18 @@ fn look(eyes: &Eyes, path: &Path, page: u32, most: (u32, u32)) -> io::Result<Tol
     {
         return Ok(Told::Image(image, Some(pages)));
     }
+    let mut file = File::open(&there)?;
+    if !words.is_empty() {
+        if let Some(Part { text, above }) = around::part(&file, words, TEXT, LINES)? {
+            return Ok(Told::Text(text, above, true));
+        }
+        file.rewind()?;
+    }
     let mut bytes = Vec::new();
-    File::open(&there)?.take(TEXT).read_to_end(&mut bytes)?;
+    file.take(TEXT).read_to_end(&mut bytes)?;
     let cut = about.len() > bytes.len() as u64;
     if let Some(text) = text(&bytes) {
-        return Ok(Told::Text(text, cut));
+        return Ok(Told::Text(text, 0, cut));
     }
     let side = most.0.max(most.1);
     Ok(eyes.thumbnail(path, side).map_or(Told::Nothing, |image| Told::Image(image, None)))
@@ -137,7 +162,7 @@ pub(crate) fn small(eyes: &Eyes, path: &Path, side: u32) -> Option<Vec<u8>> {
 }
 
 /// `bytes`, perhaps cut off, as text; None when they are something else.
-fn text(bytes: &[u8]) -> Option<String> {
+pub(crate) fn text(bytes: &[u8]) -> Option<String> {
     let wide = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|pair| unit(*pair)).collect();
         Some(String::from_utf16_lossy(&units))
@@ -167,30 +192,70 @@ pub(crate) fn is_text(bytes: &[u8]) -> bool {
     !start.contains(&0) && start.iter().filter(odd).count() * 50 <= start.len()
 }
 
+/// A line as it is shown, from a little before the first of `words` when that is far to the right.
+fn shown(line: &str, words: &[String]) -> String {
+    let first = words.iter().filter_map(|word| find_small(line, word, 0)).map(|at| at.start).min();
+    let before = first.map_or(0, |at| line[..at].chars().count());
+    let skip = if before > FAR { before - NEAR } else { 0 };
+    let mut out = String::from(if skip > 0 { "… " } else { "" });
+    for letter in line.chars().skip(skip).take(LETTERS) {
+        match letter {
+            '\t' => out.push_str("    "),
+            letter if letter.is_control() => out.push(' '),
+            letter => out.push(letter),
+        }
+    }
+    out
+}
+
 /// `text` in lines as they are shown. Whether something was left out.
-fn lines(text: &str) -> (Vec<String>, bool) {
-    let shown = |line: &str| {
-        let mut out = String::new();
-        for letter in line.chars().take(LETTERS) {
-            match letter {
-                '\t' => out.push_str("    "),
-                letter if letter.is_control() => out.push(' '),
-                letter => out.push(letter),
+fn lines(text: &str, words: &[String]) -> (Vec<String>, bool) {
+    let mut all = text.lines();
+    let lines = all.by_ref().take(LINES).map(|line| shown(line, words)).collect();
+    (lines, all.next().is_some())
+}
+
+/// Where `words` are in `lines`, in order and with nothing twice.
+fn places(lines: &[String], words: &[String]) -> Vec<(usize, Range<usize>)> {
+    let mut out: Vec<(usize, Range<usize>)> = Vec::new();
+    for (i, line) in lines.iter().enumerate().take_while(|(i, _)| *i < LINES) {
+        let begins = out.len();
+        for word in words {
+            let mut from = 0;
+            while let Some(at) = find_small(line, word, from) {
+                from = at.end;
+                out.push((i, at));
             }
         }
-        out
-    };
-    let mut all = text.lines();
-    let lines = all.by_ref().take(LINES).map(shown).collect();
-    (lines, all.next().is_some())
+        out[begins..].sort_unstable_by_key(|(_, at)| at.start);
+        // Of two that lie in one another there is one.
+        let mut end = 0;
+        let mut last = begins;
+        for one in begins..out.len() {
+            if out[one].1.start < end {
+                end = end.max(out[one].1.end);
+                out[last - 1].1.end = end;
+            } else {
+                end = out[one].1.end;
+                out.swap(last, one);
+                last += 1;
+            }
+        }
+        out.truncate(last);
+        if out.len() >= PLACES {
+            break;
+        }
+    }
+    out
 }
 
 fn say(out: &mut impl Write, told: &Told) -> io::Result<()> {
     match told {
         Told::Nothing => write(out, 0)?,
         Told::Online => write(out, 1)?,
-        Told::Text(text, cut) => {
+        Told::Text(text, above, cut) => {
             write(out, 2)?;
+            write(out, *above)?;
             write(out, u32::from(*cut))?;
             write(out, text.len() as u32)?;
             out.write_all(text.as_bytes())?;
@@ -214,11 +279,11 @@ fn hear(from: &mut impl Read) -> io::Result<Told> {
         0 => Told::Nothing,
         1 => Told::Online,
         2 => {
-            let cut = read(from)? != 0;
+            let (above, cut) = (read(from)?, read(from)? != 0);
             // One byte of old text may be three here.
             let count = read_upto(from, 3 * TEXT as u32)?;
             let text = String::from_utf8(bytes(from, count as usize)?);
-            Told::Text(text.map_err(|_| io::ErrorKind::InvalidData)?, cut)
+            Told::Text(text.map_err(|_| io::ErrorKind::InvalidData)?, above, cut)
         }
         _ => {
             let (width, height) = (read_upto(from, LARGEST)?, read_upto(from, LARGEST)?);
@@ -240,19 +305,26 @@ pub fn help() -> io::Result<()> {
         };
         let most = (width, read_upto(&mut from, LARGEST)?);
         let page = read(&mut from)?;
+        let mut words = Vec::new();
+        for _ in 0..read_upto(&mut from, WORDS as u32)? {
+            let mut word = vec![0; read_upto(&mut from, WORD as u32)? as usize];
+            from.read_exact(&mut word)?;
+            words.push(String::from_utf8(word).map_err(|_| io::ErrorKind::InvalidData)?);
+        }
         let path = read_path(&mut from)?;
-        say(&mut out, &look(&eyes, &path, page, most).unwrap_or(Told::Nothing))?;
+        say(&mut out, &look(&eyes, &path, page, most, &words).unwrap_or(Told::Nothing))?;
     }
 }
 
 /// What the window shows of what the helper has told.
-fn seen(told: Told) -> Seen {
+fn seen(told: Told, words: &[String]) -> Seen {
     match told {
         Told::Nothing => Seen::Nothing,
         Told::Online => Seen::Online,
-        Told::Text(text, cut) => {
-            let (lines, more) = lines(&text);
-            Seen::Text { lines: Arc::new(lines), cut: cut || more }
+        Told::Text(text, above, cut) => {
+            let (lines, more) = lines(&text, words);
+            let found = Arc::new(places(&lines, words));
+            Seen::Text { lines: Arc::new(lines), above: above as usize, cut: cut || more, found }
         }
         Told::Image(image, _) if image.width == 0 || image.height == 0 => Seen::Nothing,
         Told::Image(Image { width, height, pixels, whole }, pages) => {
@@ -301,6 +373,12 @@ pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(Wanted, Seen)) {
         let most = (order.most.0.clamp(1, LARGEST), order.most.1.clamp(1, LARGEST));
         let _ = write(&mut question, most.0).and_then(|()| write(&mut question, most.1));
         let _ = write(&mut question, order.page);
+        let words: Vec<&String> = order.words.iter().filter(|word| word.len() <= WORD).take(WORDS).collect();
+        let _ = write(&mut question, words.len() as u32);
+        for word in words {
+            let _ = write(&mut question, word.len() as u32);
+            question.extend(word.as_bytes());
+        }
         let file = match archive::has(&order.path) {
             true => archive::take_out(&order.path, ARCHIVED).ok(),
             false => Some(order.path.clone()),
@@ -327,7 +405,10 @@ pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(Wanted, Seen)) {
             told = asked.wait(LOOK);
         }
         match told {
-            Ok(Some(told)) if next.is_none() => tell(order, seen(told)),
+            Ok(Some(told)) if next.is_none() => {
+                let seen = seen(told, &order.words);
+                tell(order, seen);
+            }
             Ok(Some(_)) => {}
             // Whatever it does, nobody waits for it any more.
             _ => {
@@ -360,11 +441,23 @@ mod tests {
 
     #[test]
     fn long_texts_are_cut_and_say_so() {
-        let (all, cut) = lines("a\tb\r\n\r\nc\x07");
+        let (all, cut) = lines("a\tb\r\n\r\nc\x07", &[]);
         assert_eq!((all, cut), (vec!["a    b".to_string(), String::new(), "c ".into()], false));
-        let (all, cut) = lines(&"x\n".repeat(LINES + 1));
+        let (all, cut) = lines(&"x\n".repeat(LINES + 1), &[]);
         assert_eq!((all.len(), cut), (LINES, true));
-        assert_eq!(lines(&"ż".repeat(9000)).0[0].chars().count(), LETTERS);
+        assert_eq!(lines(&"ż".repeat(9000), &[]).0[0].chars().count(), LETTERS);
+    }
+
+    #[test]
+    fn words_that_were_looked_for_are_marked_and_in_sight() {
+        let words = ["żółw", "ab", "b c"].map(String::from);
+        let far = format!("{}ŻÓŁW", "x".repeat(400));
+        let (all, _) = lines(&format!("nothing\nAB Ab c\tżółw\n{far}"), &words);
+        let marked: Vec<(usize, &str)> = places(&all, &words).into_iter().map(|(i, at)| (i, &all[i][at])).collect();
+        // What lies in one another is one.
+        assert_eq!(marked, [(1, "AB"), (1, "Ab c"), (1, "żółw"), (2, "ŻÓŁW")]);
+        assert_eq!(all[2], format!("… {}ŻÓŁW", "x".repeat(NEAR)));
+        assert!(places(&all, &[]).is_empty());
     }
 
     #[test]
@@ -380,7 +473,7 @@ mod tests {
         for told in [
             Told::Nothing,
             Told::Online,
-            Told::Text("zażółć\n".into(), true),
+            Told::Text("zażółć\n".into(), 700, true),
             Told::Image(image.clone(), Some((3, 12))),
             Told::Image(image, None),
         ] {

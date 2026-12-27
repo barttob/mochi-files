@@ -10,6 +10,8 @@ Follows [0031](0031-finding.md), which looked at names only.
 - **Only text:** UTF-8, UTF-16 with its mark, and the letters from before Unicode that this Windows has. What has a zero in its first 8 KB is none, and nothing more is read of it.
 - **Not in archives, and not for choosing with Ctrl+Shift+A.** Both say so. The first would have to unpack everything, and the second is done on the thread of the window.
 - **Nothing is written down,** and the index stays one of names.
+- **The preview shows the first line with one of the words,** with them marked, and says its number. It may be anywhere in the file: `services/src/around.rs` reads as far as it has to, for 3 s at most, and the preview
+  gets 256 KB from 200 lines before it. In a line that is very long it begins a little before the word. In a log of 334 MB the last line but fifty took 0.7 s, 2.3 s with a letter like ż.
 
 ## How
 
@@ -25,6 +27,5 @@ This project with all that was built of it, 28 GB in 16,000 files: 0.6 s, 9.5 s 
 
 - PDF and Word files are not looked into.
 - A text that goes over the end of a line is not found.
-- Which line it was is not shown.
 
 Not tried: a hard disk, a server, a real cloud drive (a file marked like one is in the tests), Narrator.

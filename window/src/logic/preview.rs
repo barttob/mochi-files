@@ -13,6 +13,9 @@ use super::{Area, State, Target, vk};
 pub const ASIDE_LEAST: f32 = 240.0;
 const ASIDE_STEP: f32 = 40.0;
 
+/// Lines that are above the first one with what was looked for.
+const CONTEXT: usize = 3;
+
 /// The file whose contents are shown.
 #[derive(Clone, Debug)]
 pub struct Front {
@@ -38,6 +41,9 @@ pub struct Preview {
     /// The page that is to be shown, and what the wheel has turned towards the next.
     page: u32,
     rolled: f64,
+    /// What was looked for in files, in small letters. The first place with it is to be brought into sight, once it is there.
+    words: Vec<String>,
+    bring: bool,
     /// Whether the film or song shown is played.
     pub(super) play: Option<super::play::Play>,
 }
@@ -77,6 +83,11 @@ impl Preview {
     /// Whether what is shown is what is to be shown.
     pub(super) fn is_there(&self) -> bool {
         self.on.is_some() && self.on == self.of
+    }
+
+    /// The words that are to be marked in a text.
+    pub fn words(&self) -> Vec<String> {
+        self.words.clone()
     }
 
     /// The page that is to be shown.
@@ -119,7 +130,13 @@ impl Preview {
         // One that is written to while it is read stays where it was.
         let path = |of: &Option<(PathBuf, i64)>| of.as_ref().map(|(path, _)| path.clone());
         if path(&self.of) != path(&of) {
-            self.above = 0.0;
+            (self.above, self.bring) = (0.0, true);
+        }
+        if let Some(Seen::Text { found, .. }) = &seen
+            && let Some((line, _)) = found.first()
+            && std::mem::take(&mut self.bring)
+        {
+            self.above = line.saturating_sub(CONTEXT) as f64;
         }
         (self.of, self.front) = (of, Some(Front { entry, seen }));
         self.scroll(0.0);
@@ -259,6 +276,11 @@ impl State {
         let beside = self.looks_beside();
         let new = beside.then(Preview::default);
         let mut preview = self.preview.take().or(new).filter(|preview| preview.over || beside)?;
+        let words = self.query().map_or(&[][..], |query| query.texts());
+        if preview.words != words {
+            preview.words = words.to_vec();
+            (preview.again, preview.bring) = (true, true);
+        }
         let mut ask = None;
         if self.may_preview() {
             let entry = &self.entries[self.cursor?];
@@ -329,7 +351,7 @@ impl State {
     /// What is shown, in words; None while nothing is.
     pub fn preview_words(&self) -> Option<String> {
         let front = self.preview.as_ref()?.front()?;
-        Some(match &front.seen {
+        let words = match &front.seen {
             None => "Looking into it…".into(),
             Some(Seen::Online) => "Only online: opening it downloads it".into(),
             Some(Seen::Nothing) if front.entry.folder => "Folder".into(),
@@ -339,13 +361,20 @@ impl State {
             }
             Some(Seen::Nothing) => "There is nothing to show of it".into(),
             Some(Seen::Text { lines, .. }) if lines.is_empty() => "Empty".into(),
-            Some(Seen::Text { lines, cut: false }) if lines.len() == 1 => "1 line".into(),
-            Some(Seen::Text { lines, cut: false }) => format!("{} lines", lines.len()),
-            Some(Seen::Text { lines, .. }) => format!("The first {} lines", lines.len()),
+            Some(Seen::Text { lines, above: 0, cut: false, .. }) if lines.len() == 1 => "1 line".into(),
+            Some(Seen::Text { lines, above: 0, cut: false, .. }) => format!("{} lines", lines.len()),
+            Some(Seen::Text { lines, above: 0, .. }) => format!("The first {} lines", lines.len()),
+            Some(Seen::Text { lines, above, .. }) => format!("Lines {} to {}", above + 1, above + lines.len()),
             Some(Seen::Picture { pages: Some((_, 1)), .. }) => "1 page".into(),
             Some(Seen::Picture { pages: Some((page, pages)), .. }) => format!("Page {} of {pages}", page + 1),
             Some(Seen::Picture { whole: (0, _), .. }) => "As Windows shows it".into(),
             Some(Seen::Picture { whole: (w, h), .. }) => format!("{w} × {h}"),
+        };
+        Some(match &front.seen {
+            Some(Seen::Text { above, found, .. }) if !found.is_empty() => {
+                format!("{words}, found in line {}", above + found[0].0 + 1)
+            }
+            _ => words,
         })
     }
 
@@ -424,11 +453,38 @@ mod tests {
     }
 
     fn text(lines: usize) -> Seen {
-        Seen::Text { lines: Arc::new(vec!["x".into(); lines]), cut: false }
+        Seen::Text { lines: Arc::new(vec!["x".into(); lines]), above: 0, cut: false, found: Arc::default() }
     }
 
     fn shown(s: &State) -> &str {
         s.preview.as_ref().and_then(|preview| preview.front()).map_or("", |front| &front.entry.name)
+    }
+
+    #[test]
+    fn the_first_place_with_what_was_looked_for_comes_into_sight_once() {
+        let mut s = state();
+        s.key(vk::F, CTRL);
+        "text:Needle".chars().for_each(|ch| _ = s.type_char(ch, Instant::now()));
+        s.part(vec![entry("b.txt", 1)]);
+        s.searched(Default::default());
+        s.key(vk::ENTER, NONE);
+        space(&mut s);
+        assert_eq!(s.follow_preview(), Some((at("b.txt"), 1)));
+        assert_eq!(s.preview.as_ref().unwrap().words(), ["needle"]);
+        let found = |line| {
+            let lines = Arc::new(vec!["a needle".to_string(); 500]);
+            Seen::Text { lines, above: 12_000, cut: true, found: Arc::new(vec![(line, 2..8), (line + 9, 2..8)]) }
+        };
+        s.previewed(at("b.txt"), 1, found(200));
+        let preview = s.preview.as_mut().unwrap();
+        preview.fit(20);
+        assert_eq!(preview.first(), 197, "with some lines above it");
+        assert_eq!(s.preview_words().unwrap(), "Lines 12001 to 12500, found in line 12201");
+        s.key(vk::PAGE_DOWN, NONE);
+        s.preview.as_mut().unwrap().look_again();
+        assert!(s.follow_preview().is_some());
+        s.previewed(at("b.txt"), 1, found(200));
+        assert_eq!(s.preview.as_ref().unwrap().first(), 216, "it stays where the user has gone");
     }
 
     #[test]

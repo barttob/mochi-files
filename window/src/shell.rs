@@ -952,8 +952,8 @@ impl Files {
         if let Some((path, modified)) = self.state.follow_preview() {
             let plays = path.extension().is_some_and(|kind| is_played(&kind.to_string_lossy().to_lowercase()));
             let body = view::preview::body(&self.state, size, plays);
-            let page = self.state.preview.as_ref().map_or(0, |preview| preview.page());
-            self.desk.preview(path, modified, page, ((body.w * scale) as u32, (body.h * scale) as u32));
+            let (page, words) = self.state.preview.as_ref().map_or((0, Vec::new()), |it| (it.page(), it.words()));
+            self.desk.preview(path, modified, page, ((body.w * scale) as u32, (body.h * scale) as u32), words);
             self.window.set_timer(PREVIEW_TIMER, PREVIEW_MS);
         }
         let lines = view::preview::lines(&self.state, size, self.theme.text_size(TextSize::Body) * 0.93);

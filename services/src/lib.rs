@@ -6,6 +6,7 @@
 //! early and its answer be dropped.
 
 mod archive;
+mod around;
 pub mod benchmark;
 pub mod bin;
 mod binned;
@@ -560,8 +561,8 @@ impl Desk {
     }
 
     /// Asks what is in a file, which was changed at `modified`, as a picture of no more than `most` pixels, of this page if it has
-    /// any: `News::Seen`, unless another is asked for meanwhile.
-    pub fn preview(&mut self, path: PathBuf, modified: i64, page: u32, most: (u32, u32)) {
+    /// any, and of a text the part with these `words`: `News::Seen`, unless another is asked for meanwhile.
+    pub fn preview(&mut self, path: PathBuf, modified: i64, page: u32, most: (u32, u32), words: Vec<String>) {
         let orders = self.previews.take().unwrap_or_else(|| {
             let (tx, orders) = channel();
             self.work("files-preview", move |tell| {
@@ -571,7 +572,7 @@ impl Desk {
             });
             tx
         });
-        let _ = orders.send(preview::Wanted { path, modified, page, most });
+        let _ = orders.send(preview::Wanted { path, modified, page, most, words });
         self.previews = Some(orders);
     }
 

@@ -180,7 +180,7 @@ impl Draw<'_> {
                 end = if over { end } else { bottom };
                 self.look.ops.push(DrawOp::Picture { rect, radius: 0.0, picture: picture.clone() });
             }
-            (Some(Seen::Text { lines, .. }), None) => {
+            (Some(Seen::Text { lines, found, .. }), None) => {
                 let size = self.theme.text_size(TextSize::Body) * 0.93;
                 let font = Font { family: MONO.into(), size, bold: false };
                 let line = size * LINE;
@@ -188,6 +188,16 @@ impl Draw<'_> {
                 let from = preview.first().min(lines.len().saturating_sub(fits));
                 for (i, text) in lines.iter().skip(from).take(fits).enumerate() {
                     let rect = RectF::new(body.x, body.y + i as f32 * line, body.w, line);
+                    let first = found.partition_point(|(at, _)| *at < from + i);
+                    for (_, at) in found[first..].iter().take_while(|(at, _)| *at == from + i) {
+                        // What was looked for is marked.
+                        let before = self.measure.text(&text[..at.start], &font).0;
+                        let wide = self.measure.text(&text[at.clone()], &font).0.min(body.w - before);
+                        if wide > 0.0 {
+                            let mark = RectF::new(rect.x + before - 1.0, rect.y + 1.0, wide + 2.0, line - 2.0);
+                            self.fill(mark, 3.0, p.accent.with_alpha(90));
+                        }
+                    }
                     let (text, font, colour) = (text.clone(), font.clone(), p.text);
                     self.look.ops.push(DrawOp::Text { rect, text, font, colour, centre: false });
                 }

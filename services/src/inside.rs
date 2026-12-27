@@ -137,17 +137,22 @@ fn read(bytes: &[u8], letters: &mut Letters, end: bool) -> (String, usize) {
 
 /// Whether `word`, in small letters from A to Z and signs, is in `bytes` in letters of any size.
 fn is_in(bytes: &[u8], word: &[u8]) -> bool {
-    let Some((&first, rest)) = word.split_first() else { return true };
+    place(bytes, word).is_some()
+}
+
+/// The same, and where it is first.
+pub(crate) fn place(bytes: &[u8], word: &[u8]) -> Option<usize> {
+    let Some((&first, rest)) = word.split_first() else { return Some(0) };
     let last = bytes.len().saturating_sub(rest.len());
     let other = first.to_ascii_uppercase();
     let mut at = 0;
     while let Some(found) = bytes[at..last].iter().position(|&byte| byte == first || byte == other) {
         at += found + 1;
         if bytes[at..at + rest.len()].eq_ignore_ascii_case(rest) {
-            return true;
+            return Some(at - 1);
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]

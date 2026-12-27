@@ -111,6 +111,28 @@ pub fn small(text: &str) -> String {
     text.chars().flat_map(char::to_lowercase).collect()
 }
 
+/// Where in `text`, from the byte `from` on, `word` is, which is in small letters as `small` makes them.
+pub fn find_small(text: &str, word: &str, from: usize) -> Option<std::ops::Range<usize>> {
+    let first = word.chars().next()?;
+    text[from..].char_indices().find_map(|(at, letter)| {
+        if letter.to_lowercase().next() != Some(first) {
+            return None;
+        }
+        let at = from + at;
+        let mut wanted = word.chars().peekable();
+        for (i, letter) in text[at..].char_indices() {
+            // One letter can be several small ones.
+            for small in letter.to_lowercase() {
+                wanted.next_if_eq(&small)?;
+            }
+            if wanted.peek().is_none() {
+                return Some(at..at + i + letter.len_utf8());
+            }
+        }
+        None
+    })
+}
+
 /// The clock where the user is.
 pub struct Clock<'a> {
     /// Days since 1970-01-01.
@@ -296,6 +318,11 @@ impl Query {
         self.same || !self.texts.is_empty()
     }
 
+    /// The words that are to be in files, in small letters.
+    pub fn texts(&self) -> &[String] {
+        &self.texts
+    }
+
     /// Whether it asks for files that are there more than once.
     pub fn finds_same(&self) -> bool {
         self.same
@@ -473,6 +500,16 @@ mod tests {
         assert_eq!(found("size:>1,4mb", names), "mega.a/1572864");
         assert_eq!(found("size:1..1kb", names), "small.a/1023 kilo.a/1024");
         assert_eq!(found("size:0", names), "none.a/0");
+    }
+
+    #[test]
+    fn a_word_is_found_in_letters_of_any_size_where_it_is() {
+        let find = |text: &str, word: &str, from| find_small(text, &small(word), from).map(|at| text[at].to_string());
+        assert_eq!(find("Zug nach ŻÓŁW", "żółw", 0).as_deref(), Some("ŻÓŁW"));
+        assert_eq!(find("aab", "AB", 0).as_deref(), Some("ab"), "begun in vain before");
+        assert_eq!(find_small("ab AB", "ab", 1), Some(3..5));
+        assert_eq!((find("abc", "abcd", 0), find("", "a", 0), find("a", "", 0)), (None, None, None));
+        assert_eq!(find("İ!", "İ", 0).as_deref(), Some("İ"), "one that has two small ones");
     }
 
     #[test]

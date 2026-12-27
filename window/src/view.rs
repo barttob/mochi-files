@@ -2403,7 +2403,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
     let words =
         "Packing list\n\n[ ] Passport\n[ ] Rail pass, both parts\n[x] Camera, two batteries\n[ ] A small towel\n\n";
     let lines: Vec<String> = words.repeat(9).lines().map(String::from).collect();
-    let text = look_at(34, Seen::Text { lines: Arc::new(lines), cut: false });
+    let text = look_at(34, Seen::Text { lines: Arc::new(lines), above: 0, cut: false, found: Arc::default() });
     let nothing = look_at(36, Seen::Online);
     let mut search = list.clone();
     search.press(&Target::Search, 1, Modifiers::default());
@@ -2422,6 +2422,26 @@ pub fn samples() -> Vec<(&'static str, State)> {
         below("tram to kyoto.mp4", "Food", 4),
     ]);
     search.searched(Searched { missed: 1, ..Searched::default() });
+    let mut line = list.clone();
+    line.press(&Target::Search, 1, Modifiers::default());
+    "text:temple".chars().for_each(|ch| _ = line.type_char(ch, now));
+    line.part(vec![below("diary.txt", "Kyoto", 1)]);
+    line.searched(Searched::default());
+    press(&mut line, 0, false);
+    line.type_char(' ', now);
+    if let Some((path, modified)) = line.follow_preview() {
+        let days = |i: usize| match i % 7 {
+            3 => "The temple on the hill. We were alone there for an hour.".to_string(),
+            5 => String::new(),
+            i => format!("Day {i}, on foot and by tram."),
+        };
+        let lines: Vec<String> = (0..300).map(days).collect();
+        let found = lines.iter().enumerate().filter_map(|(i, line)| Some((i, line.find("temple")?)));
+        let found = Arc::new(found.map(|(i, at)| (i, at..at + 6)).collect());
+        line.previewed(path, modified, Seen::Text { lines: Arc::new(lines), above: 41_200, cut: true, found });
+    }
+    let mut cut_off = list.clone();
+    cut_off.cut_off(26);
     let mut duplicates = list.clone();
     duplicates.press(&Target::Act(Action::Duplicates), 1, Modifiers::default());
     let same = |name: &str, folder: &str, same: u32, i: i64| {
@@ -2509,6 +2529,8 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("kept", kept),
         ("typing", typing),
         ("search", search),
+        ("line", line),
+        ("cut-off", cut_off),
         ("duplicates", duplicates),
         ("duplicates-chosen", copies),
         ("choosing", choosing),
