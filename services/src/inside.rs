@@ -28,21 +28,23 @@ pub(crate) enum Look {
 /// Whether all of `words`, which are in small letters as `files_core::search::small` makes them, are in the file at `path`.
 /// `Not` as well once `ended` says that nobody wants to know.
 pub(crate) fn look(path: &Path, words: &[String], ended: &dyn Fn() -> bool) -> Look {
-    let path = exact(path);
-    let online = |about: io::Result<fs::Metadata>| about.is_ok_and(|about| about.file_attributes() & ONLINE_ONLY != 0);
-    // It may have gone online since its folder was read, and opening it could be enough to bring it back.
-    if online(fs::symlink_metadata(&path)) {
-        return Look::Closed;
-    }
-    let Ok(file) = File::open(&path) else { return Look::Closed };
-    if online(file.metadata()) {
-        return Look::Closed;
-    }
+    let Some(file) = open(path) else { return Look::Closed };
     match has(file, words, ended) {
         Ok(true) => Look::Has,
         Ok(false) => Look::Not,
         Err(_) => Look::Closed,
     }
+}
+
+/// The file at `path`, to be read. None when it is only online, or Windows does not let the user read it.
+pub(crate) fn open(path: &Path) -> Option<File> {
+    let path = exact(path);
+    let online = |about: io::Result<fs::Metadata>| about.is_ok_and(|about| about.file_attributes() & ONLINE_ONLY != 0);
+    // It may have gone online since its folder was read, and opening it could be enough to bring it back.
+    if online(fs::symlink_metadata(&path)) {
+        return None;
+    }
+    File::open(&path).ok().filter(|file| !online(file.metadata()))
 }
 
 /// How the letters are written in a file.

@@ -78,6 +78,8 @@ pub struct Query {
     days: Option<(Option<Day>, Option<Day>)>,
     /// All of these are in the file, in small letters.
     texts: Vec<String>,
+    /// Another file has the same contents.
+    same: bool,
 }
 
 /// The same with moments for the days, so that every file can be held against it.
@@ -278,7 +280,10 @@ impl Query {
                     };
                     query.days = Some(range(what, days, step(1), step(-1)).ok_or_else(wrong)?);
                 }
-                Some((what, _)) => return Err(format!("There is text:, type:, size: and date:, but no {what}:")),
+                // As far as it is typed.
+                Some(("is", what)) if "duplicates".starts_with(what) => query.same |= what.starts_with("duplicate"),
+                Some(("is", what)) => return Err(format!("There is is:duplicate, but no is:{what}")),
+                Some((what, _)) => return Err(format!("There is text:, type:, size:, date: and is:, but no {what}:")),
                 None if part.contains(['*', '?']) => query.words.push(Word::Whole(part.chars().collect())),
                 None => query.words.push(Word::Part(part)),
             }
@@ -288,7 +293,12 @@ impl Query {
 
     /// Whether it asks for what is in files, which have to be read for that. `Filter::has` knows nothing of it.
     pub fn looks_inside(&self) -> bool {
-        !self.texts.is_empty()
+        self.same || !self.texts.is_empty()
+    }
+
+    /// Whether it asks for files that are there more than once.
+    pub fn finds_same(&self) -> bool {
+        self.same
     }
 
     /// Whether it asks for nothing, which everything is.
@@ -377,6 +387,11 @@ impl Filter {
         &self.query.texts
     }
 
+    /// Whether only files are meant that are there more than once.
+    pub fn finds_same(&self) -> bool {
+        self.query.same
+    }
+
     /// Whether the name and all else but the contents are as asked for.
     pub fn has(&self, entry: &Known) -> bool {
         let query = &self.query;
@@ -461,6 +476,18 @@ mod tests {
     }
 
     #[test]
+    fn duplicates_are_asked_for_once_the_word_is_whole() {
+        for text in ["is:", "is:d", "is:duplicat"] {
+            assert!(Query::parse(text).unwrap().is_empty(), "{text}");
+        }
+        for text in ["is:duplicate", "type:photo IS:Duplicates"] {
+            let query = Query::parse(text).unwrap();
+            assert!(query.finds_same() && query.looks_inside() && !query.is_empty(), "{text}");
+        }
+        assert!(Query::parse("is:big").unwrap_err().contains("is:duplicate"));
+    }
+
+    #[test]
     fn what_is_to_be_in_a_file_is_taken_as_it_is_written() {
         let texts = |text: &str| Query::parse(text).unwrap().texts;
         assert_eq!(texts("Text:Hello *.md text:\"Two WORDS\""), ["hello", "two words"]);
@@ -496,7 +523,7 @@ mod tests {
             ("date:2026-13", "A date is like"),
             ("date:2026-02-29", "A date is like"),
             ("date:17.05.2026", "A date is like"),
-            ("colour:red", "There is text:, type:, size: and date:, but no colour:"),
+            ("colour:red", "There is text:, type:, size:, date: and is:, but no colour:"),
         ] {
             assert!(Query::parse(text).unwrap_err().starts_with(words), "{text}");
         }

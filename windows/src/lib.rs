@@ -9,6 +9,7 @@ pub mod clip;
 mod com;
 pub mod copy;
 pub mod dates;
+pub mod digest;
 pub mod drag;
 pub mod holders;
 pub mod icon;

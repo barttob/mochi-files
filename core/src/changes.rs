@@ -162,6 +162,10 @@ pub fn apply(entries: &mut Vec<Entry>, changes: Vec<Change>, order: Order, marks
         if let Some(entry_now) = &mut fates.new[new] {
             entry_now.chosen |= entry.chosen;
             entry_now.kept |= entry.kept;
+            // Written to since, it may be the same as nothing any more.
+            if entry_now.same == 0 && (entry_now.size, entry_now.modified) == (entry.size, entry.modified) {
+                entry_now.same = entry.same;
+            }
             for (mark, follows) in marks.iter().zip(&mut following) {
                 if mark.index == i {
                     *follows = Some(new);
@@ -265,6 +269,16 @@ mod tests {
         assert_eq!(after(vec![gone("c"), gone("a")]), ("b d e".into(), 1));
         assert_eq!(after(vec![gone("c"), gone("d"), gone("e")]), ("a b".into(), 2), "past the end");
         assert_eq!(after(vec![]), ("a b c d e".into(), 2));
+    }
+
+    #[test]
+    fn a_duplicate_stays_one_under_another_name_but_not_with_other_contents() {
+        let mut entries: Vec<Entry> = ["a", "b"].map(file).into();
+        entries.iter_mut().for_each(|entry| entry.same = 1);
+        let written = Entry::new("b".into(), false, 7, 0, false);
+        apply(&mut entries, vec![renamed("a", "c"), Change::Is(written)], Order::default(), &mut []);
+        let same: Vec<_> = entries.iter().map(|entry| (entry.name.as_str(), entry.same)).collect();
+        assert_eq!(same, [("c", 1), ("b", 0)]);
     }
 
     #[test]

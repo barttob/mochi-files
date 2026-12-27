@@ -318,7 +318,12 @@ impl State {
             }
             Goal::Into { folder, moves } if bin::is(&folder) => {
                 self.end_naming();
-                self.ask_for(Job::Delete { paths, for_good: false });
+                if self.finds_same() && self.chosen_paths() == paths {
+                    // The last of each only after a question.
+                    self.delete(false);
+                } else {
+                    self.ask_for(Job::Delete { paths, for_good: false });
+                }
                 Some(moves)
             }
             Goal::Into { folder: into, moves } => {

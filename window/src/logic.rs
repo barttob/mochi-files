@@ -20,6 +20,7 @@ mod preview;
 mod programs;
 mod question;
 mod ruled;
+mod same;
 mod search;
 mod tabs;
 

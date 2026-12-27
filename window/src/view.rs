@@ -25,7 +25,7 @@ use mochi_ui::{DrawOp, Font, Mark, Measure, RectF, glyph};
 use mochi_windows::window::{CAPTION_BUTTON, CAPTION_HEIGHT, CaptionButton};
 
 use crate::logic::{
-    Action, Area, Ask, At, Choosing, Part, Programs, Question, Search, Shown, Spot, State, Taken, Target, Tool, Wants,
+    Action, Area, Ask, At, Choosing, Part, Programs, Search, Shown, Spot, State, Taken, Target, Tool, Wants,
 };
 
 const SIDEBAR: f32 = 204.0;
@@ -1190,14 +1190,14 @@ impl Draw<'_> {
         }
     }
 
-    /// The question whether to delete for good.
+    /// The question whether to delete for good, or every copy.
     fn question(&mut self, state: &State) {
         let Some(question) = &state.question else { return };
-        let panel = self.asked(QUESTION, Question::TITLE, &question.what);
+        let panel = self.asked(QUESTION, question.title(), &question.what);
         self.look.hits.push((panel, Target::Question));
         let rect = RectF::new(panel.x + QUESTION_EDGE, panel.y + 62.0, panel.w - 2.0 * QUESTION_EDGE, 20.0);
         self.text(rect, question.more, TextSize::Caption, self.theme.palette.text_muted);
-        let [keep, delete] = Question::ANSWERS;
+        let [keep, delete] = question.answers();
         self.answers(panel, &[(keep, false), (delete, true)], question.line, Target::Answer);
     }
 
@@ -1811,6 +1811,11 @@ impl Draw<'_> {
                 self.back(rect, entry.chosen, ringed == Some(i), pointed);
                 self.entry_icon(state, entry, RectF::new(rect.x + INSET, rect.y, ICON, rect.h), ICON);
             }
+            if state.begins_others(i) {
+                // Between files that are the same and the next ones.
+                let line = if grid { RectF { w: 1.0, ..rect.inset(1.0) } } else { RectF { h: 1.0, ..rect } };
+                self.fill(line, 0.0, p.text_muted.with_alpha(110));
+            }
             if beside && entry.folder {
                 let more = RectF::new(rect.right() - INSET - MORE + 4.0, rect.y, MORE, rect.h);
                 self.icon(more, glyph::CHEVRON_RIGHT, 8.0, p.text_muted);
@@ -1905,7 +1910,7 @@ impl Draw<'_> {
             }
         } else if state.may_try_again() {
             self.link(&mut room, state.again_words(), "Ctrl+R", Target::Again, FOOT);
-        } else if let Some(action) = state.offered_in_bin() {
+        } else if let Some(action) = state.footer_action() {
             let need = self.measure.text(&text, &self.font(TextSize::Caption)).0 + INSET;
             let (words, key) = (state.action_words(action), state.key_words(action));
             self.link(&mut room, &words, &key, Target::Act(action), need);
@@ -2073,7 +2078,7 @@ fn action_glyph(action: Action) -> char {
     match action {
         Action::Open | Action::NewFile => glyph::FILE,
         Action::Cut | Action::MoveOver => '\u{E8C6}',
-        Action::Copy | Action::CopyOver => glyph::COPY,
+        Action::Copy | Action::CopyOver | Action::Duplicates => glyph::COPY,
         Action::CopyPath => glyph::LINK,
         Action::Unpack | Action::Pack => ARCHIVE,
         Action::Rename | Action::NameTab => glyph::EDIT,
@@ -2093,7 +2098,7 @@ fn action_glyph(action: Action) -> char {
         Action::NewFolder => glyph::FOLDER,
         Action::Undo | Action::Tidy | Action::PutBack => glyph::UNDO,
         Action::Redo => glyph::REDO,
-        Action::ChooseAll | Action::ChooseBy | Action::ChooseOthers => glyph::CHECKLIST,
+        Action::ChooseAll | Action::ChooseBy | Action::ChooseOthers | Action::ChooseCopies => glyph::CHECKLIST,
         Action::Hidden => glyph::HIDE,
         Action::Refresh => glyph::REFRESH,
         Action::Up => glyph::ARROW_UP,
@@ -2417,6 +2422,23 @@ pub fn samples() -> Vec<(&'static str, State)> {
         below("tram to kyoto.mp4", "Food", 4),
     ]);
     search.searched(Searched { missed: 1, ..Searched::default() });
+    let mut duplicates = list.clone();
+    duplicates.press(&Target::Act(Action::Duplicates), 1, Modifiers::default());
+    let same = |name: &str, folder: &str, same: u32, i: i64| {
+        let mut entry = below(name, folder, i);
+        entry.same = same;
+        entry
+    };
+    duplicates.part(vec![
+        same("tram to kyoto.mp4", "Food", 1, 9),
+        same("tram to kyoto.mp4", r"Old phone\Camera", 1, 9),
+        same("kyoto 1 (2).jpg", "", 3, 1),
+        same("kyoto 1.jpg", "", 3, 1),
+        same("kyoto 1.jpg", r"Old phone\Camera", 3, 1),
+    ]);
+    duplicates.searched(Searched::default());
+    let mut copies = duplicates.clone();
+    copies.press(&Target::Act(Action::ChooseCopies), 1, Modifiers::default());
     let mut choosing = list.clone();
     choosing.key(0x41, Modifiers { ctrl: true, shift: true, alt: false });
     for ch in "type:photo".chars() {
@@ -2487,6 +2509,8 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("kept", kept),
         ("typing", typing),
         ("search", search),
+        ("duplicates", duplicates),
+        ("duplicates-chosen", copies),
         ("choosing", choosing),
         ("archive", archive),
         ("bin", bin),

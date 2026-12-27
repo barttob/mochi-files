@@ -28,6 +28,7 @@ pub mod play;
 mod pool;
 pub mod preview;
 mod read;
+mod same;
 pub mod search;
 pub mod settings;
 pub mod shell;
@@ -60,7 +61,7 @@ use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
 use archive::give::Give;
-pub use change::{Answer, BINNED, Brought, CLOSED, Clash, Job, Replace, Reply, Told};
+pub use change::{Answer, BINNED, Brought, CLOSED, Clash, Job, Replace, Reply, Stamp, Told};
 use change::{Board, Changer, Talk};
 pub use copy::Step;
 pub use count::Count;

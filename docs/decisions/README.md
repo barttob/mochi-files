@@ -52,3 +52,4 @@ and hold here too unless one here says otherwise.
 | [0044](0044-merging-folders.md) | A folder can go into one of the same name, file by file, and all of it is one step to undo | Accepted |
 | [0045](0045-words-in-files.md) | Ctrl+F finds words in text files when they are asked for with `text:` | Accepted |
 | [0046](0046-releases.md) | Every merge to main is a release, signed on GitHub | Accepted |
+| [0047](0047-duplicates.md) | Ctrl+F finds duplicates with `is:duplicate`, and the last one of a file goes only after a question | Accepted |

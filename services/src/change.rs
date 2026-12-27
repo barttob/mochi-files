@@ -78,6 +78,13 @@ pub enum Job {
         paths: Vec<PathBuf>,
         for_good: bool,
     },
+    /// The same for some of several files that are the same: only while `all` of those are as they were when they were
+    /// compared, or the last one could go.
+    DeleteCopies {
+        paths: Vec<PathBuf>,
+        for_good: bool,
+        all: Vec<Stamp>,
+    },
     /// Back out of the Recycle Bin, which has them at these paths, to where they were. Where a name is taken by now they get
     /// another.
     PutBack(Vec<PathBuf>),
@@ -113,7 +120,9 @@ impl Job {
             Self::NewFolder(folder) | Self::NewFile(folder) => archive::is(folder),
             Self::Rename { from, .. } => archive::has(from),
             Self::RenameAll(pairs) => pairs.iter().any(|(from, _)| archive::has(from)),
-            Self::Delete { paths, .. } => paths.iter().any(|path| archive::has(path)),
+            Self::Delete { paths, .. } | Self::DeleteCopies { paths, .. } => {
+                paths.iter().any(|path| archive::has(path))
+            }
             Self::Copy { into, .. } => archive::is(into),
             Self::Move { paths, into, .. } | Self::Pack { paths, into } => {
                 archive::is(into) || paths.iter().any(|path| archive::has(path))
@@ -131,7 +140,7 @@ impl Job {
             Self::NewFolder(folder) | Self::NewFile(folder) => bin(folder),
             Self::Rename { from, .. } => bin(from),
             Self::RenameAll(pairs) => pairs.iter().any(|(from, _)| bin(from)),
-            Self::Delete { paths, for_good } => !for_good && any(paths),
+            Self::Delete { paths, for_good } | Self::DeleteCopies { paths, for_good, .. } => !for_good && any(paths),
             Self::Copy { paths, into } | Self::Move { paths, into, .. } | Self::Pack { paths, into } => {
                 bin(into) || any(paths)
             }
@@ -147,6 +156,25 @@ impl Job {
             Self::AsAdmin(job) => job,
             job => job,
         }
+    }
+}
+
+/// A file as it was when it was compared with others.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub path: PathBuf,
+    pub size: u64,
+    /// Seconds since 1970-01-01 UTC.
+    pub modified: i64,
+}
+
+impl Stamp {
+    /// Whether it is still there and has not been written to.
+    fn holds(&self) -> bool {
+        fs::symlink_metadata(exact(&self.path)).is_ok_and(|data| {
+            let now = (data.file_size(), read::seconds(data.last_write_time()));
+            data.is_file() && now == (self.size, self.modified)
+        })
     }
 }
 
@@ -436,21 +464,15 @@ impl<'a> Changer<'a> {
             Job::NewFile(folder) => self.new_one(folder, false),
             Job::Rename { from, to } => self.name(from, to, let_go),
             Job::RenameAll(pairs) => Ok(self.rename_all(pairs, let_go)),
-            Job::Delete { paths, for_good: false } => {
-                let (told, done) = self.recycle(paths.iter().map(|path| (path.clone(), None)).collect(), let_go);
-                if let Some(done) = done {
-                    self.did(done);
+            Job::Delete { paths, for_good } => Ok(self.delete(paths, *for_good, let_go)),
+            Job::DeleteCopies { paths, for_good, all } => match all.iter().find(|stamp| !stamp.holds()) {
+                Some(Stamp { path, .. }) => {
+                    let words =
+                        "is gone, or was changed since it was compared, so nothing was deleted. F5 compares again";
+                    Err(Problem::new(format!("{} {words}", shown(path)), false))
                 }
-                self.again = still(paths, &told, false);
-                Ok(told)
-            }
-            Job::Delete { paths, for_good: true } => {
-                // What was undone before may have been about these.
-                self.board.history(|history| history.clear_redo(self.at));
-                let told = self.erase_all(paths);
-                self.again = still(paths, &told, true);
-                Ok(told)
-            }
+                None => Ok(self.delete(paths, *for_good, let_go)),
+            },
             Job::PutBack(paths) => {
                 let (told, done) = self.out_of_bin(paths);
                 if let Some(done) = done {
@@ -481,6 +503,22 @@ impl<'a> Changer<'a> {
             }
             Told::Refused { job, problem }
         })
+    }
+
+    fn delete(&mut self, paths: &[PathBuf], for_good: bool, let_go: &dyn Fn(&Path) -> bool) -> Told {
+        let told = if for_good {
+            // What was undone before may have been about these.
+            self.board.history(|history| history.clear_redo(self.at));
+            self.erase_all(paths)
+        } else {
+            let (told, done) = self.recycle(paths.iter().map(|path| (path.clone(), None)).collect(), let_go);
+            if let Some(done) = done {
+                self.did(done);
+            }
+            told
+        };
+        self.again = still(paths, &told, for_good);
+        told
     }
 
     fn became(&mut self, old: Id, new: Id) {
@@ -1117,6 +1155,39 @@ pub(crate) mod tests {
         assert_eq!(problem.as_deref(), Some("2 of 2 are not copied. dir cannot go into itself"));
         let (_, problem) = brought(run(Job::Copy { paths, into: folder.at("never") }));
         assert_eq!(problem.as_deref(), Some("The folder never is gone, or cannot be reached"));
+    }
+
+    #[test]
+    fn copies_are_deleted_only_while_the_others_are_as_they_were() {
+        let folder = Folder::new("duplicates");
+        let write = || ["a", "b", "c"].map(|name| fs::write(folder.at(name), "same").unwrap());
+        let stamps = || {
+            let stamp = |name: &str| {
+                let entry = entry(&folder.at(name)).unwrap();
+                Stamp { path: folder.at(name), size: entry.size, modified: entry.modified }
+            };
+            vec![stamp("a"), stamp("b"), stamp("c")]
+        };
+        for for_good in [false, true] {
+            let mut all = changer();
+            write();
+            let paths = vec![folder.at("b"), folder.at("c")];
+            let job = Job::DeleteCopies { paths, for_good, all: stamps() };
+            // The one to be kept is gone, or is something else by now.
+            fs::remove_file(folder.at("a")).unwrap();
+            let refused =
+                |told: Told| matches!(told, Told::Refused { problem, .. } if problem.starts_with("a is gone"));
+            assert!(refused(all.run(job.clone(), &never)));
+            fs::write(folder.at("a"), "other").unwrap();
+            assert!(refused(all.run(job.clone(), &never)) && all.again().is_none());
+            assert_eq!(folder.names(), "a, b, c");
+            write();
+            let job = Job::DeleteCopies { paths: vec![folder.at("b"), folder.at("c")], for_good, all: stamps() };
+            assert_eq!(deleted(all.run(job, &never)), (2, 0, None));
+            assert_eq!(folder.names(), "a");
+            let undone = all.run(Job::Undo, &never);
+            assert_eq!(matches!(undone, Told::Restored { .. }), !for_good, "{undone:?}");
+        }
     }
 
     #[test]

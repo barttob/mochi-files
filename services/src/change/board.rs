@@ -140,6 +140,10 @@ impl Touch {
                 files(paths.iter().chain([&to]).map(PathBuf::as_path))
             }
             Job::Delete { paths, .. } | Job::PutBack(paths) => files(paths.iter().map(PathBuf::as_path)),
+            // Those that are to stay must not go meanwhile either.
+            Job::DeleteCopies { paths, all, .. } => {
+                files(paths.iter().chain(all.iter().map(|stamp| &stamp.path)).map(PathBuf::as_path))
+            }
             Job::Copy { paths, into } | Job::Move { paths, into, .. } => brings(paths, into),
         })
     }

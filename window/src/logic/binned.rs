@@ -31,9 +31,13 @@ impl State {
         if column == Column::Modified && self.is_bin() { "Deleted" } else { column.title() }
     }
 
-    /// What the footer offers in the bin.
-    pub fn offered_in_bin(&self) -> Option<Action> {
-        let action = if self.chosen.count > 0 { Action::PutBack } else { Action::EmptyBin };
+    /// What the footer offers in the bin, and among duplicates.
+    pub fn footer_action(&self) -> Option<Action> {
+        let action = match self.chosen.count {
+            0 if self.finds_same() => Action::ChooseCopies,
+            0 => Action::EmptyBin,
+            _ => Action::PutBack,
+        };
         (self.notice.is_none() && !self.arriving && self.can(action)).then_some(action)
     }
 

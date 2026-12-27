@@ -28,7 +28,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// What the helper says.
 enum Up {
     Step(Step),
-    Clash(Clash),
+    Clash(Box<Clash>),
     LetGo(PathBuf),
     /// There is so much to copy, between these.
     Large((u64, Vec<PathBuf>)),
@@ -210,7 +210,7 @@ fn hear(up: File, down: &Arc<Mutex<File>>, talk: &Talk) -> io::Result<Over> {
                 (talk.step)(step);
                 continue;
             }
-            Ok(Up::Clash(clash)) => Down::Reply((talk.ask)(clash)),
+            Ok(Up::Clash(clash)) => Down::Reply((talk.ask)(*clash)),
             Ok(Up::LetGo(below)) => Down::LetGo((talk.let_go)(&below)),
             Ok(Up::Large((cost, between))) => {
                 let between: Vec<&Path> = between.iter().map(PathBuf::as_path).collect();
@@ -257,7 +257,7 @@ pub(crate) fn help(name: &str, bin: fn(&[PathBuf]) -> Vec<Fate>, rename: Rename)
     });
     let step = |step| drop(say(&up, &Up::Step(step)));
     let stopped = || flow.stopped();
-    let clash = |clash| match ask(Up::Clash(clash)) {
+    let clash = |clash| match ask(Up::Clash(Box::new(clash))) {
         Some(Down::Reply(reply)) => reply,
         _ => None,
     };

@@ -11,7 +11,7 @@ use mochi_ui::edit::Modifiers;
 
 use super::{Area, State, vk};
 
-/// Whether files are to be deleted for good.
+/// Whether files are to be deleted for good, or all there are of the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
     /// What a yes does.
@@ -25,9 +25,18 @@ pub struct Question {
 }
 
 impl Question {
-    pub const TITLE: &str = "Delete for good?";
+    fn for_good(&self) -> bool {
+        matches!(self.job.inner(), Job::Delete { for_good: true, .. } | Job::DeleteCopies { for_good: true, .. })
+    }
+
+    pub fn title(&self) -> &'static str {
+        if self.for_good() { "Delete for good?" } else { "Delete every copy?" }
+    }
+
     /// The first changes nothing, and is where the keyboard is at first.
-    pub const ANSWERS: [&str; 2] = ["Keep", "Delete for good"];
+    pub fn answers(&self) -> [&'static str; 2] {
+        ["Keep", if self.for_good() { "Delete for good" } else { "Delete" }]
+    }
 }
 
 /// The name of the one, or how many there are.
@@ -53,6 +62,15 @@ impl State {
         let paths: Vec<PathBuf> = chosen.map(|entry| self.here().join(entry.file_name())).collect();
         if paths.is_empty() {
             self.notice = Some("Nothing is chosen".into());
+        } else if self.finds_same() {
+            match self.delete_copies(for_good) {
+                (job, true) if for_good => {
+                    self.ask_about(job, "Every copy of some of these is chosen. This cannot be undone.")
+                }
+                (job, true) => self.ask_about(job, "Every copy of some of these is chosen, so none would be left."),
+                (job, false) if for_good => self.ask_about(job, "This cannot be undone."),
+                (job, false) => self.ask_for(job),
+            }
         } else if for_good {
             self.delete_for_good(paths);
         } else {
@@ -65,9 +83,9 @@ impl State {
         self.ask_about(Job::Delete { paths, for_good: true }, "This cannot be undone.");
     }
 
-    /// Asks whether `job` is to delete what it is about for good.
+    /// Asks whether `job` is to delete what it is about.
     pub(super) fn ask_about(&mut self, job: Job, more: &'static str) {
-        let Job::Delete { paths, .. } = job.inner() else { return };
+        let (Job::Delete { paths, .. } | Job::DeleteCopies { paths, .. }) = job.inner() else { return };
         self.end_naming();
         self.let_go();
         (self.typing, self.picking, self.menu) = (None, None, None);

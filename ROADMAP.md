@@ -183,6 +183,8 @@ reports and the privacy page are there.
     - [x] Tried by hand
     - [ ] Tried on a hard disk and a server, and with a real cloud drive
     - [ ] In Word files and PDFs, and the line that was found in the preview
+  - [x] Duplicates with `is:duplicate`, and choosing all but one of each ([0047](docs/decisions/0047-duplicates.md))
+    - [ ] Tried by hand; on a hard disk, a server and with a real cloud drive; with Narrator, and at 150 and 200%
   - [x] Other names for several files that were found in different folders
 - [x] An index of names for the drives, kept up to date, at low priority; off means no process and no file
   - [ ] Tried: a hard disk, ejecting a drive, ReFS

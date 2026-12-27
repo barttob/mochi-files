@@ -133,9 +133,14 @@ impl State {
 
     /// The text is another: what it finds is to be shown.
     pub(super) fn search_changed(&mut self) -> Option<Ask> {
-        let archived = self.archived;
+        let (archived, shut) = (self.archived, self.is_shut());
         let search = self.search.as_mut()?;
         let query = match Query::parse(&search.text) {
+            Ok(query) if shut && query.finds_same() => {
+                search.problem =
+                    Some("Duplicates are found only in folders, not in archives or the Recycle Bin".into());
+                return None;
+            }
             Ok(query) if archived && query.looks_inside() => {
                 search.problem = Some("Files in an archive are not read for text:. Unpack it first".into());
                 return None;
@@ -287,7 +292,9 @@ impl State {
             // `join` with nothing would put a backslash after it.
             let (entry, to) = if rest.as_os_str().is_empty() { (entry, to.clone()) } else { (found, to.join(rest)) };
             if let Some(folder) = to.parent().and_then(|folder| folder.strip_prefix(here).ok()) {
-                new.push(Change::Is(entry.clone().below(folder)));
+                let mut entry = entry.clone().below(folder);
+                entry.same = found.same;
+                new.push(Change::Is(entry));
             }
         }
         if !gone.is_empty() {
@@ -307,6 +314,8 @@ impl State {
         self.query()?;
         let Searched { missed, more, closed } = self.search.as_ref()?.end;
         let mut out = match self.entries.len() {
+            _ if self.finds_same() && more => format!("{}, and there are more", self.same_words()),
+            _ if self.finds_same() => self.same_words(),
             0 if self.reading => return Some("Searching…".into()),
             count if self.reading => format!("{count} found so far…"),
             0 => "Nothing found".into(),

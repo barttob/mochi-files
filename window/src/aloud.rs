@@ -13,7 +13,7 @@ use files_services::{Group, Seen};
 use files_windows::reader::{Act, Node, Role, Scene};
 use mochi_ui::RectF;
 
-use crate::logic::{Action, Area, Ask, At, Part, Question, State, Taken, Target, Tool};
+use crate::logic::{Action, Area, Ask, At, Part, State, Taken, Target, Tool};
 use crate::view::{self, Frame, Look, Pane};
 
 /// So many lines of a text are read from where it is scrolled to.
@@ -88,8 +88,8 @@ enum Subject {
     NearRow(PathBuf, OsString),
     Footer,
     Count,
-    /// What the footer offers in the Recycle Bin.
-    InBin,
+    /// What the footer offers in the Recycle Bin and among duplicates.
+    Offered,
     /// Of the job with this number.
     Pause(u64),
     Stop(u64),
@@ -267,6 +267,9 @@ impl Draft<'_> {
             let subject = Subject::Row(here.clone(), entry.file_name().to_os_string());
             let node = self.add(list, Role::Item, subject, &entry.name);
             self.nodes[node].help = about(entry, frame);
+            if let Some((which, count)) = state.copy_of(i) {
+                self.nodes[node].help.push_str(&format!(", copy {which} of {count}"));
+            }
             self.nodes[node].rect = self.hit(&Target::Row(i));
             self.nodes[node].acts = true;
             self.nodes[node].focusable = true;
@@ -302,9 +305,9 @@ impl Draft<'_> {
             self.nodes[node].rect = Some(rect);
             self.nodes[node].acts = true;
         }
-        let offered = state.offered_in_bin().filter(|_| state.actions().is_none());
+        let offered = state.footer_action().filter(|_| state.actions().is_none());
         if let Some((action, rect)) = offered.and_then(|action| Some((action, self.hit(&Target::Act(action))?))) {
-            let node = self.add(window, Role::Button, Subject::InBin, state.action_words(action));
+            let node = self.add(window, Role::Button, Subject::Offered, state.action_words(action));
             self.nodes[node].rect = Some(rect);
             self.nodes[node].acts = true;
         }
@@ -618,15 +621,15 @@ impl Aloud {
         }
 
         if let Some(question) = &state.question {
-            let words = format!("{} {}. {}", Question::TITLE, question.what, question.more);
+            let words = format!("{} {}. {}", question.title(), question.what, question.more);
             let list = draft.add(window, Role::List, Subject::Question, words);
             draft.nodes[list].rect = draft.hit(&Target::Question);
-            for (i, answer) in Question::ANSWERS.into_iter().enumerate() {
+            for (i, answer) in question.answers().into_iter().enumerate() {
                 let node = draft.add(list, Role::Item, Subject::Answer(i), answer);
                 draft.nodes[node].rect = draft.hit(&Target::Answer(i));
                 draft.nodes[node].acts = true;
                 draft.nodes[node].focusable = true;
-                draft.nodes[node].place = Some((i + 1, Question::ANSWERS.len()));
+                draft.nodes[node].place = Some((i + 1, question.answers().len()));
                 if question.line == i {
                     line = Some(node);
                 }
@@ -819,7 +822,7 @@ impl Aloud {
             Subject::Crumb(path) => Target::Crumb(path.clone()),
             Subject::Column(column) => Target::Column(*column),
             Subject::Count => Target::Count,
-            Subject::InBin => Target::Act(state.offered_in_bin()?),
+            Subject::Offered => Target::Act(state.footer_action()?),
             Subject::Pause(number) => Target::Pause(*number),
             Subject::ShowJobs => Target::ShowJobs,
             Subject::Job(number) => {
@@ -922,7 +925,7 @@ fn remark(state: &State, frame: &Frame) -> Option<String> {
         return Some(both(taken, frame));
     }
     if let Some(question) = &state.question {
-        return Some(format!("{} {}. {}", Question::TITLE, question.what, question.more));
+        return Some(format!("{} {}. {}", question.title(), question.what, question.more));
     }
     if let Some(notice) = &state.notice {
         let more = if state.may_try_again() { format!(". {}: Ctrl+R", state.again_words()) } else { String::new() };
@@ -1213,6 +1216,15 @@ mod tests {
         assert!(node(&scene, "tram to kyoto.mp4").help.ends_with(", in Food"));
         aloud.act(&mut state, node(&scene, "End the search").id, Act::Do);
         assert!(state.search.is_none());
+    }
+
+    #[test]
+    fn duplicates_say_how_many_there_are_and_which_one_this_is() {
+        let mut state = sample("duplicates");
+        let (scene, said) = tell(&mut Aloud::default(), &mut state, true);
+        assert!(said.unwrap().starts_with("3 copies more than needed of 2 files"));
+        assert!(node(&scene, "kyoto 1 (2).jpg").help.ends_with(", copy 1 of 3"));
+        assert!(node(&scene, "Choose all but one of each").acts);
     }
 
     #[test]

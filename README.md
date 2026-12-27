@@ -94,6 +94,7 @@ cargo run --release -- C:\Users
 | Backspace, Alt+Up | the folder above |
 | Alt+Left, Alt+Right | back, forward |
 | Ctrl+F, or the magnifier | find files here and below while you type. `*.pdf`, `type:photo`, `size:>10MB` and `date:week` work too, and `text:invoice` finds words in text files: see `docs/config.md`. Enter goes to the list, Escape ends it. `[find] index = true` makes it instant |
+| Ctrl+K, then "duplicates" | find files that are here or below more than once, by their contents. "Choose all but one of each" chooses the rest, and Delete puts them into the Recycle Bin. The last one of a file goes only after a question |
 | Ctrl+K, then "open folders" | in the installed program: folders open here instead of in Explorer, from other programs too, with Win+E while a window is open. The same line takes it back |
 | Ctrl+L, Alt+D, or a click beside the path | type a path. `~`, `%TEMP%` and `shell:startup` work too; Tab completes a folder's name |
 | Tab | to the places at the left, and back; of two folders side by side to the other one first |

@@ -136,8 +136,10 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `choose_all` | `Ctrl+A` | choose everything |
 | `choose_by` | `Ctrl+Shift+A` | choose what fits the words you type, the same as for [finding files](#finding-files) |
 | `choose_others` | none | choose everything that is not chosen, and nothing else |
+| `choose_copies` | none | among duplicates: choose all but one of each |
 | `refresh` | `F5` | read the folder again |
 | `find` | `Ctrl+F` | find files in the folder and below |
+| `duplicates` | none | find files that are there more than once, in the folder and below |
 | `path` | `Ctrl+L` | type a path (Alt+D does too) |
 | `up` | `Alt+Up` | the folder above |
 | `back` | `Alt+Left` | back |
@@ -180,6 +182,7 @@ The words that Ctrl+F knows, and Ctrl+Shift+A for choosing in the list. All that
 | `"may report"` | names with just that in them |
 | `*.pdf`, `img_????.jpg` | whole names: `*` is anything, `?` one character |
 | `text:invoice`, `text:"two words"` | files with that in them, on one line. Capitals do not matter; two `text:` have to be in it both. Only in text and code, not in PDF, Word or archives. Only with Ctrl+F |
+| `is:duplicate` | files that are there more than once, by their contents, whatever their names. Those that are the same are together, the largest first. Not empty ones, and not in archives or the Recycle Bin. Only with Ctrl+F |
 | `type:pdf`, `type:jpg,png` | files with one of these endings |
 | `type:folder`, `file`, `photo`, `video`, `music`, `document`, `archive`, `program`, `code` | what people call them |
 | `size:10MB` | files that large or larger. `size:0` finds empty ones |

@@ -1,5 +1,6 @@
 //! Looking through a folder and everything below it for what a search asks. Only names, sizes, dates and marks are looked at,
-//! which Windows gives with the list of a folder. A file is opened only when it has all of that and words are to be in it too.
+//! which Windows gives with the list of a folder. A file is opened only when it has all of that and words are to be in it too, or
+//! it is to be there more than once.
 //! Nothing is written down.
 
 use std::os::windows::fs::MetadataExt;
@@ -15,6 +16,7 @@ use files_windows::spin::spins;
 
 use crate::inside::{self, Look};
 use crate::pool::{Pool, THREADS};
+use crate::same::{self, Candidate, Found};
 use crate::{archive, binned, read};
 
 /// More are of no use to anybody, and each takes room for the way to it.
@@ -51,7 +53,7 @@ pub struct Searched {
     pub missed: usize,
     /// There are more than are shown.
     pub more: bool,
-    /// So many files are only online, or could not be read for the words in them.
+    /// So many files are only online, or could not be read.
     pub closed: usize,
 }
 
@@ -82,6 +84,7 @@ impl Search<'_> {
     fn look(&self, folder: &Path) -> (Had, Vec<Work>) {
         let (mut had, mut below) = (Had::default(), Vec::new());
         let reads = !self.filter.texts().is_empty();
+        let same = self.filter.finds_same();
         let mut files = Vec::new();
         // With an empty way it would get a separator at its end.
         let at = if folder.as_os_str().is_empty() { self.root.to_path_buf() } else { self.root.join(folder) };
@@ -111,13 +114,14 @@ impl Search<'_> {
             if !self.filter.has(&(&found).into()) {
                 continue;
             }
-            if !reads {
+            if !reads && !same {
                 had.found.push(found.below(folder));
-            } else if data.is_file() {
-                if marks & read::ONLINE_ONLY == 0 {
-                    files.push(found.below(folder));
-                } else {
-                    had.closed += 1;
+            } else if data.is_file() && !(same && found.size == 0) {
+                // All empty files are the same, which helps nobody.
+                match marks & read::ONLINE_ONLY == 0 {
+                    false => had.closed += 1,
+                    true if reads => files.push(found.below(folder)),
+                    true => had.found.push(found.below(folder)),
                 }
             }
         }
@@ -245,7 +249,8 @@ pub(crate) fn run(
     tell: &dyn Fn(Told),
 ) {
     let filter = filter(query);
-    let reads = !filter.texts().is_empty();
+    let same = filter.finds_same();
+    let reads = same || !filter.texts().is_empty();
     if reads {
         // Every letter begins another search.
         std::thread::sleep(PAUSE);
@@ -258,6 +263,7 @@ pub(crate) fn run(
     let search = &Search { root, filter, hidden, pool: Pool::new(Work::Folder(PathBuf::new())) };
     let mut teller = Teller { tell, order, start: Instant::now(), last: None, count: 0, new: Vec::new() };
     let mut end = Searched::default();
+    let mut candidates = Vec::new();
     std::thread::scope(|scope| {
         let (tx, had) = channel();
         for _ in 0..threads {
@@ -272,7 +278,11 @@ pub(crate) fn run(
                 Ok(had) => {
                     end.missed += usize::from(had.missed);
                     end.closed += had.closed;
-                    teller.new.extend(had.found);
+                    if same {
+                        candidates.extend(had.found.into_iter().map(Candidate::from));
+                    } else {
+                        teller.new.extend(had.found);
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -290,6 +300,20 @@ pub(crate) fn run(
         }
         search.pool.end();
     });
+    if same && !overtaken() {
+        same::compare(root, candidates, threads, &mut |found| {
+            let Found { entries, closed } = found.unwrap_or_default();
+            end.closed += closed;
+            // A part of a group would look like all of it.
+            if teller.count + teller.new.len() + entries.len() > MOST {
+                end.more = true;
+                return false;
+            }
+            teller.new.extend(entries);
+            teller.on(false);
+            !overtaken()
+        });
+    }
     if !overtaken() {
         teller.on(true);
         tell(Told::Done(end));
@@ -377,6 +401,81 @@ mod tests {
         assert_eq!(search(&at, "text:\"a needle\"", false).0, [r"a\one.txt", r"a\two.md"]);
         drop(open);
         assert_eq!(search(&at, "held text:needle", false), (vec!["held.txt".into()], Searched::default()));
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    fn groups(root: &Path, text: &str) -> (Vec<Vec<String>>, Searched) {
+        let (all, end) = (RefCell::new(None::<Vec<Entry>>), RefCell::new(None));
+        let order = Order::default();
+        run(root, Query::parse(text).unwrap(), false, order, &|| false, &|told| match told {
+            Told::First(entries) => assert!(all.replace(Some(entries)).is_none()),
+            Told::More(more) => merge(all.borrow_mut().as_mut().unwrap(), more, order, &mut []),
+            Told::Done(searched) => *end.borrow_mut() = Some(searched),
+        });
+        let all = all.take().unwrap();
+        assert!(all.iter().all(|entry| entry.same > 0));
+        let name = |entry: &Entry| entry.file_name().to_string_lossy().into_owned();
+        let groups = all.chunk_by(|a, b| a.same == b.same).map(|same| same.iter().map(name).collect());
+        (groups.collect(), end.take().unwrap())
+    }
+
+    #[test]
+    fn duplicates_are_those_with_the_same_contents_and_nothing_else() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let at = std::env::temp_dir().join(format!("mochi-files-search-same-{}", std::process::id()));
+        std::fs::create_dir_all(at.join(r"a\zażółć 🍡")).unwrap();
+        // Larger than what is read first, and than what is read at a time.
+        let large = |last: u8| [vec![7; (1 << 20) + 50_000], vec![last]].concat();
+        let files: [(&str, Vec<u8>); 13] = [
+            ("large.jpg", large(1)),
+            (r"a\another name.jpg", large(1)),
+            (r"a\zażółć 🍡\large.jpg", large(1)),
+            ("differs at the end.jpg", large(2)),
+            ("small.txt", b"small".into()),
+            (r"a\small (2).txt", b"small".into()),
+            ("as long.txt", b"smalk".into()),
+            ("alone.txt", b"alone, and longer".into()),
+            ("empty 1", vec![]),
+            ("empty 2", vec![]),
+            ("held 1", b"held.".into()),
+            ("held 2", b"held.".into()),
+            ("online", b"small".into()),
+        ];
+        files.iter().for_each(|(name, what)| std::fs::write(at.join(name), what).unwrap());
+        // Another name of the same file takes no room.
+        std::fs::hard_link(at.join("alone.txt"), at.join(r"a\linked.txt")).unwrap();
+        // As the programs for cloud drives mark theirs: it must not be opened.
+        assert!(Command::new("attrib").arg("+o").arg(at.join("online")).status().unwrap().success());
+        let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(at.join("held 1")).unwrap();
+
+        let (found, end) = groups(&at, "is:duplicate");
+        let larges = ["another name.jpg", "large.jpg", r"zażółć 🍡\large.jpg"];
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].len() == 3 && larges.iter().all(|name| found[0].iter().any(|path| path.ends_with(name))));
+        assert_eq!(found[1], [r"a\small (2).txt", "small.txt"]);
+        assert_eq!(end, Searched { closed: 2, ..Searched::default() }, "one is held, and one online");
+        drop(open);
+        assert_eq!(groups(&at, "is:duplicate held").0, [["held 1", "held 2"]]);
+        assert_eq!(groups(&at, "is:duplicate type:txt").0, [[r"a\small (2).txt", "small.txt"]]);
+        assert_eq!(groups(&at, "is:duplicate text:small type:txt").0.len(), 1);
+        assert_eq!(groups(&at, "is:duplicate alone").0.len(), 0);
+        std::fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn nobody_compares_what_is_not_wanted_any_more() {
+        let at = std::env::temp_dir().join(format!("mochi-files-search-stop-{}", std::process::id()));
+        std::fs::create_dir_all(&at).unwrap();
+        for i in 0..40 {
+            std::fs::write(at.join(i.to_string()), vec![1; 200_000]).unwrap();
+        }
+        let (start, done) = (Instant::now(), RefCell::new(false));
+        let query = Query::parse("is:duplicate").unwrap();
+        let overtaken = || start.elapsed() > PAUSE + Duration::from_millis(5);
+        run(&at, query, false, Order::default(), &overtaken, &|told| {
+            *done.borrow_mut() |= matches!(told, Told::Done(_));
+        });
+        assert!(!done.take() && start.elapsed() < Duration::from_secs(5));
         std::fs::remove_dir_all(&at).unwrap();
     }
 

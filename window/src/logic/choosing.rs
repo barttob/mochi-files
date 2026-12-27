@@ -41,6 +41,10 @@ impl State {
     pub(super) fn choosing_changed(&mut self) -> Option<Ask> {
         let choosing = self.choosing.as_mut()?;
         let query = match Query::parse(&choosing.text) {
+            Ok(query) if query.finds_same() => {
+                choosing.problem = Some("Find duplicates with Ctrl+F, and choose among those".into());
+                return None;
+            }
             Ok(query) if query.looks_inside() => {
                 choosing.problem =
                     Some("Files would have to be read for text:. Find them with Ctrl+F, and choose among those".into());

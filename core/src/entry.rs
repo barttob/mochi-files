@@ -31,6 +31,8 @@ pub struct Entry {
     pub counted: Counted,
     /// The folder it was in, for one in the Recycle Bin.
     pub home: Option<Box<Path>>,
+    /// Which files are the same as this one, for duplicates that were found: those with the same number. 0 for all others.
+    pub same: u32,
 }
 
 /// How far the size of a folder is known.
@@ -73,6 +75,7 @@ impl Entry {
             pictured: false,
             counted: Counted::No,
             home: None,
+            same: 0,
         }
     }
 
@@ -163,7 +166,8 @@ impl Order {
         Self { column, descending: self.column == column && !self.descending }
     }
 
-    /// Folders before files, each by the column, and by name what is equal in it. No two names are equal.
+    /// Folders before files, each by the column, and by name what is equal in it. No two names are equal. Duplicates stay
+    /// together whatever the column, and what is the same as nothing comes after them.
     pub(crate) fn compare(self, a: &Entry, b: &Entry) -> Ordering {
         let compared = match self.column {
             Column::Name => natural(&a.key, &b.key),
@@ -175,7 +179,8 @@ impl Order {
         };
         let compared = if self.descending { compared.reverse() } else { compared };
         let by_name = || natural(&a.key, &b.key).then_with(|| a.file_name().cmp(b.file_name()));
-        b.folder.cmp(&a.folder).then(compared).then_with(by_name)
+        let together = a.same.wrapping_sub(1).cmp(&b.same.wrapping_sub(1));
+        together.then(b.folder.cmp(&a.folder)).then(compared).then_with(by_name)
     }
 }
 
@@ -244,6 +249,14 @@ mod tests {
         assert_eq!(sorted(entries.clone(), Column::Size, true), ["zoo", "b", "a", "c"]);
         assert_eq!(sorted(entries.clone(), Column::Size, false), ["zoo", "a", "c", "b"]);
         assert_eq!(sorted(entries, Column::Name, true), ["zoo", "c", "b", "a"]);
+    }
+
+    #[test]
+    fn duplicates_stay_together_whatever_the_order() {
+        let same = |name: &str, same| Entry { same, ..file(name, 5) };
+        let entries = vec![same("b", 2), same("x", 0), same("c", 1), same("a", 2), same("d", 1)];
+        assert_eq!(sorted(entries.clone(), Column::Name, false), ["c", "d", "a", "b", "x"]);
+        assert_eq!(sorted(entries, Column::Name, true), ["d", "c", "b", "a", "x"]);
     }
 
     #[test]

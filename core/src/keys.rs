@@ -7,7 +7,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 /// Names as in files.toml, each with its usual shortcut, or "" where there is none.
-pub const COMMANDS: [(&str, &str); 67] = [
+pub const COMMANDS: [(&str, &str); 69] = [
     ("open", "Enter"),
     // In the Recycle Bin, where nothing opens, Enter does it.
     ("put_back", ""),
@@ -43,8 +43,10 @@ pub const COMMANDS: [(&str, &str); 67] = [
     ("choose_all", "Ctrl+A"),
     ("choose_by", "Ctrl+Shift+A"),
     ("choose_others", ""),
+    ("choose_copies", ""),
     ("refresh", "F5"),
     ("find", "Ctrl+F"),
+    ("duplicates", ""),
     ("path", "Ctrl+L"),
     ("up", "Alt+Up"),
     ("back", "Alt+Left"),

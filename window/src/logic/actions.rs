@@ -67,8 +67,12 @@ pub enum Action {
     ChooseBy,
     /// What is not chosen, in place of what is.
     ChooseOthers,
+    /// Of duplicates, all but one of each.
+    ChooseCopies,
     Refresh,
     Find,
+    /// Files that are there more than once.
+    Duplicates,
     Path,
     Up,
     Back,
@@ -107,7 +111,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 66] = [
+const ALL: [Action; 68] = [
     Action::Open,
     Action::PutBack,
     Action::Preview,
@@ -140,8 +144,10 @@ const ALL: [Action; 66] = [
     Action::ChooseAll,
     Action::ChooseBy,
     Action::ChooseOthers,
+    Action::ChooseCopies,
     Action::Refresh,
     Action::Find,
+    Action::Duplicates,
     Action::Path,
     Action::Up,
     Action::Back,
@@ -197,7 +203,8 @@ const FOR_CHOSEN: [Action; 18] = [
     Action::More,
     Action::All,
 ];
-const FOR_FOLDER: [Action; 9] = [
+const FOR_FOLDER: [Action; 10] = [
+    Action::ChooseCopies,
     Action::Paste,
     Action::NewFolder,
     Action::NewFile,
@@ -249,6 +256,8 @@ impl Action {
             Self::ChooseAll => "choose_all",
             Self::ChooseBy => "choose_by",
             Self::ChooseOthers => "choose_others",
+            Self::ChooseCopies => "choose_copies",
+            Self::Duplicates => "duplicates",
             Self::Refresh => "refresh",
             Self::Find => "find",
             Self::Path => "path",
@@ -332,6 +341,8 @@ impl Action {
             Self::ChooseBy => "select pattern wildcard extension type size date matching",
             Self::ChooseOthers => "select invert selection reverse",
             Self::Refresh => "refresh reload",
+            Self::ChooseCopies => "select duplicates same extra",
+            Self::Duplicates => "same identical copies twice double search space clean",
             Self::Find => "search look for filter where",
             Self::Path => "address location open folder",
             Self::Up => "parent",
@@ -493,6 +504,8 @@ impl State {
             Action::Forward => self.can_go(Step::Forward),
             Action::ChooseAll => self.chosen.count < self.entries.len(),
             Action::ChooseBy => !self.arriving && !self.entries.is_empty(),
+            Action::ChooseCopies => self.has_copies(),
+            Action::Duplicates => !self.is_shut() && !self.arriving,
             Action::ChooseOthers => any && self.chosen.count < self.entries.len(),
             // Everything in the bin is shown.
             Action::Hidden => !self.is_bin(),
@@ -552,6 +565,8 @@ impl State {
             Action::ChooseAll => "Choose everything",
             Action::ChooseBy => "Choose by name, type, size or date…",
             Action::ChooseOthers => "Choose the others instead",
+            Action::ChooseCopies => "Choose all but one of each",
+            Action::Duplicates => "Find duplicates here and below",
             Action::Refresh => "Read the folder again",
             Action::Find => "Find here and below…",
             Action::Path => "Go to a path…",
@@ -788,6 +803,11 @@ impl State {
                 self.choose_others();
                 None
             }
+            (None, Action::ChooseCopies) => {
+                self.choose_copies();
+                None
+            }
+            (None, Action::Duplicates) => self.find_same(),
             (None, Action::Preview) => {
                 self.turn_preview();
                 None

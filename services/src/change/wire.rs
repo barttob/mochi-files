@@ -12,7 +12,7 @@ use super::bring::{Answer, Clash, Pair, Replace, Reply};
 use super::many::Named;
 use super::merge::Emptied;
 use super::pack::Packed;
-use super::{Brought, Done, Job, Kept, Step, Told, Turn};
+use super::{Brought, Done, Job, Kept, Stamp, Step, Told, Turn};
 use crate::pipe;
 
 /// The longest list, and the longest text in bytes: more is nothing of ours.
@@ -46,6 +46,16 @@ impl Wire for u64 {
         let mut number = [0; 8];
         from.read_exact(&mut number)?;
         Ok(Self::from_le_bytes(number))
+    }
+}
+
+impl Wire for i64 {
+    fn put(&self, out: &mut dyn Write) -> io::Result<()> {
+        (*self as u64).put(out)
+    }
+
+    fn take(from: &mut dyn Read) -> io::Result<Self> {
+        u64::take(from).map(|number| number as i64)
     }
 }
 
@@ -230,6 +240,7 @@ parts! {
     Pair { from, to, id, replaced }
     Emptied { kept, folders, aside }
     Packed { paths, to, id }
+    Stamp { path, size, modified }
 }
 
 kinds! {
@@ -249,7 +260,8 @@ kinds! {
         9 RenameAll(pairs),
         10 Unpack(paths),
         11 Pack { paths, into },
-        12 PutBack(paths)
+        12 PutBack(paths),
+        13 DeleteCopies { paths, for_good, all }
     }
     Told {
         0 Made { path, entry, fresh },
