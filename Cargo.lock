@@ -10,7 +10,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "files-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mochi-core",
  "serde",
@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "files-fresh"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "files-core",
  "files-windows",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "files-services"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "files-core",
  "files-fresh",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "files-window"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "files-core",
  "files-fresh",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "files-windows"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows",
  "windows-core",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "toml",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-files"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "files-core",
  "files-fresh",
@@ -102,14 +102,14 @@ dependencies = [
 
 [[package]]
 name = "mochi-glaze"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mochi-core",
 ]
 
 [[package]]
 name = "mochi-look"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mochi-core",
  "mochi-glaze",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mochi-core",
  "mochi-glaze",
@@ -126,7 +126,7 @@ dependencies = [
 
 [[package]]
 name = "mochi-windows"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mochi-core",
  "mochi-glaze",
