@@ -1,7 +1,8 @@
-//! The places in the sidebar: the user's own folders and the drives.
+//! The places in the sidebar: the user's own folders, the Recycle Bin and the drives.
 
 use std::path::PathBuf;
 
+use files_core::bin;
 use files_windows::known::{self, Known};
 use mochi_windows::system;
 
@@ -16,7 +17,7 @@ pub struct Place {
 /// What kind of place it is; those of one kind are together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Group {
-    /// One of the folders Windows makes for each user.
+    /// One of the folders Windows makes for each user, or the Recycle Bin.
     Own,
     /// One the user put there.
     Favourite,
@@ -40,6 +41,7 @@ pub(crate) fn all() -> Vec<Place> {
         Some(Place { name: name.into(), path, group: Group::Own })
     };
     let mut out: Vec<Place> = FOLDERS.into_iter().filter_map(folder).collect();
+    out.push(Place { name: bin::NAME.into(), path: bin::PLACE.into(), group: Group::Own });
     for letter in 'A'..='Z' {
         let path = PathBuf::from(format!(r"{letter}:\"));
         if path.is_dir() {

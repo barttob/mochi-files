@@ -71,6 +71,11 @@ write down what you find.
   - It has the file as `$R…` and a note with its old path as `$I…` beside it. The file keeps its number (`change::Id`).
   - A file loses the permissions it had from its folder, and gets the bin's. After bringing it back they have to be taken from the
     folder again, for all that is in it too. Those of its own stay.
+  - What is in it is read from the notes (`files_windows::bin::held`): the version, the size, the time and the old path. Only the folder of this
+    user (`X:\$Recycle.Bin\S-1-…`), on sticks and disks of this PC. Here the bin is the path `shell:RecycleBinFolder` (`files_core::bin`), which no
+    other call of Windows' for files knows, and an entry in it has its whole `$R…` path as its real name
+    ([0042](decisions/0042-recycle-bin.md)).
+  - Whoever deletes a `$R…` for good deletes its note too (`bin::forget`), or Explorer lists a file that is gone.
   - It takes about 3 ms for each file in one operation, and 100 ms to begin.
 - One file at a time on a spinning disk, several on an SSD. `files_windows::spin` asks the drive (`IOCTL_STORAGE_QUERY_PROPERTY`, seek
   penalty), which needs no rights. A folder can be another drive, so it asks for the volume and not the letter.

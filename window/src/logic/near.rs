@@ -117,7 +117,10 @@ impl State {
         known.append(&mut self.near);
         known.extend(self.next.take().map(|next| *next));
         if self.leads && self.kind == Kind::Columns && self.coming == Kind::Columns {
-            let mut above: Vec<PathBuf> = self.here().ancestors().map(Path::to_path_buf).collect();
+            let mut above: Vec<PathBuf> = {
+                let above = self.here().ancestors().filter(|above| !above.as_os_str().is_empty());
+                above.map(Path::to_path_buf).collect()
+            };
             above.reverse();
             let depth = above.len() - 1;
             // Columns stay where they are as long as there is one for this folder and one for the next.
@@ -163,7 +166,7 @@ impl State {
 
     /// The folder to be shown at the right of this one: the one under the cursor.
     fn ahead(&self) -> Option<PathBuf> {
-        if self.kind != Kind::Columns || self.arriving || self.fits < 2 || self.chosen.count > 1 {
+        if self.kind != Kind::Columns || self.is_bin() || self.arriving || self.fits < 2 || self.chosen.count > 1 {
             return None;
         }
         let entry = self.entries.get(self.cursor?).filter(|entry| entry.folder)?;
@@ -201,7 +204,7 @@ impl State {
 
     /// Goes into the folder at `index`, onto its first entry.
     pub(super) fn go_in(&mut self, index: usize) -> Option<Ask> {
-        self.entries.get(index).filter(|entry| entry.folder)?;
+        self.entries.get(index).filter(|entry| entry.folder && !self.is_bin())?;
         let ask = self.open(index)?;
         self.begin = true;
         self.start();

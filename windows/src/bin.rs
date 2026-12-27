@@ -1,14 +1,17 @@
-//! The Recycle Bin: moving a file there and never deleting it instead, and bringing it back.
+//! The Recycle Bin: moving a file there and never deleting it instead, bringing it back, and what is in it.
 //!
 //! Moving there may run other programs' code (they can have a say in what happens to folders): only a helper process may
 //! call `Bin`. Bringing back is a rename, and runs none.
 
 use std::cell::RefCell;
-use std::os::windows::ffi::OsStrExt;
+use std::ffi::OsString;
+use std::io;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use windows::Win32::Foundation::{E_ABORT, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+use windows::Win32::Storage::FileSystem::GetDriveTypeW;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode};
 use windows::Win32::UI::Shell::{
@@ -19,7 +22,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HRESULT, HSTRING, PCWSTR, Ref, Result, implement};
 
-use crate::access;
+use crate::access::{self, User};
 use crate::change::{self, Id, Refused, exact};
 use crate::com::Com;
 
@@ -256,23 +259,91 @@ fn note(kept: &Path) -> Option<PathBuf> {
 /// something with that name again. Also gives whether it has its permissions again.
 pub fn restore(kept: &Path, to: &Path, expected: Id) -> std::result::Result<(Id, bool), Refused> {
     let id = change::rename(kept, to, Some(expected))?;
-    // Without it the bin would list a file that it no longer has.
-    if let Some(note) = note(kept) {
-        let _ = std::fs::remove_file(exact(&note));
-    }
+    forget(kept);
+    // On its way into the bin the shell gave it the bin's permissions: only its user could open it.
+    Ok((id, access::inherit(to).is_ok()))
+}
+
+/// What the bin had at `kept`, in one of its folders, is there no longer. Without this it would still list it, and so would Explorer.
+pub fn forget(kept: &Path) {
+    let Some(note) = note(kept) else { return };
+    let _ = std::fs::remove_file(exact(&note));
     if let Some(bin) = kept.parent() {
         let bin = HSTRING::from(bin);
         unsafe { SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, Some(bin.as_ptr().cast()), None) };
     }
-    // On its way into the bin the shell gave it the bin's permissions: only its user could open it.
-    Ok((id, access::inherit(to).is_ok()))
+}
+
+/// Something in the bin, as its note has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binned {
+    /// Where the bin has it.
+    pub kept: PathBuf,
+    /// Where it was.
+    pub path: PathBuf,
+    /// Bytes, of a folder all that is in it.
+    pub size: u64,
+    /// When it was deleted, in Windows' time.
+    pub deleted: u64,
+}
+
+/// The longest note there is: a path of 32,767 units and what goes before it.
+const NOTE: u64 = 28 + 2 * 32_768;
+
+/// What a note says: its version, the size, the time, and the old path, which since Windows 10 has its length before it.
+fn read(note: &[u8]) -> Option<(u64, u64, PathBuf)> {
+    let number = |at: usize| Some(u64::from_le_bytes(note.get(at..at + 8)?.try_into().ok()?));
+    let from = match number(0)? {
+        1 => 24,
+        2 => 28,
+        _ => return None,
+    };
+    let units = note.get(from..)?.as_chunks().0.iter().map(|pair| u16::from_le_bytes(*pair));
+    let path = PathBuf::from(OsString::from_wide(&units.take_while(|unit| *unit != 0).collect::<Vec<_>>()));
+    // Whatever wrote it, nothing goes back to a place that is not said whole.
+    let whole = path.is_absolute() && path.file_name().is_some();
+    let whole = whole && !path.components().any(|part| part == Component::ParentDir);
+    whole.then_some(Some((number(8)?, number(16)?, path)))?
+}
+
+/// What the bin knows of the file that it has at `kept`, which has to be in one of its folders.
+pub fn origin(kept: &Path) -> Option<Binned> {
+    let note = exact(&note(kept)?);
+    if std::fs::metadata(&note).ok()?.len() > NOTE {
+        return None;
+    }
+    let (size, deleted, path) = read(&std::fs::read(note).ok()?)?;
+    Some(Binned { kept: kept.into(), path, size, deleted })
+}
+
+/// The folders in which this user's bin is, one on each drive that has any.
+pub fn folders() -> Vec<PathBuf> {
+    // As GetDriveTypeW says it: a stick or a disk in this PC. Servers have no bin, and asking one can take a minute.
+    const LOCAL: [u32; 2] = [2, 3];
+    let Some(user) = User::this().and_then(|user| user.text().ok()) else { return Vec::new() };
+    let local = |letter: &char| LOCAL.contains(&unsafe { GetDriveTypeW(&HSTRING::from(format!(r"{letter}:\"))) });
+    let bins = ('A'..='Z').filter(local).map(|letter| PathBuf::from(format!(r"{letter}:\$Recycle.Bin\{user}")));
+    bins.filter(|bin| bin.is_dir()).collect()
+}
+
+/// What is in one of `folders`. Notes without their file are left out, as Explorer does.
+pub fn held(folder: &Path) -> io::Result<Vec<(Binned, std::fs::Metadata)>> {
+    let mut out = Vec::new();
+    for found in std::fs::read_dir(exact(folder))?.flatten() {
+        let name = found.file_name();
+        let Some(kept) = name.to_str().and_then(|name| name.strip_prefix("$I")) else { continue };
+        let kept = folder.join(format!("$R{kept}"));
+        if let (Ok(data), Some(binned)) = (std::fs::symlink_metadata(exact(&kept)), origin(&kept)) {
+            out.push((binned, data));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs::{self, OpenOptions};
-    use std::io;
     use std::os::windows::fs::OpenOptionsExt;
 
     struct Folder(PathBuf);
@@ -313,6 +384,46 @@ mod tests {
         assert!(!fs::exists(exact(path)).unwrap() && note(&kept).is_some_and(|note| note.exists()));
         let (_, whole) = restore(&kept, path, change::id(&kept).unwrap()).unwrap();
         assert!(whole && !kept.exists() && note(&kept).is_some_and(|note| !note.exists()), "nothing is left there");
+    }
+
+    #[test]
+    fn notes_of_old_and_new_windows_are_read_and_others_are_not() {
+        let units = |path: &str| path.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        let note = |version: u64, path: &str| {
+            let mut out = [version, 5, 9].map(u64::to_le_bytes).concat();
+            if version == 2 {
+                out.extend((path.encode_utf16().count() as u32 + 1).to_le_bytes());
+            }
+            out.extend(units(path));
+            out
+        };
+        let path = r"C:\zażółć 🍡\a.txt";
+        for version in [1, 2] {
+            assert_eq!(read(&note(version, path)), Some((5, 9, path.into())));
+        }
+        assert_eq!(read(&note(3, path)), None);
+        for wrong in ["", "a.txt", r"C:\", r"C:\a\..\b", r"\a"] {
+            assert_eq!(read(&note(2, wrong)), None, "{wrong}");
+        }
+        let whole = note(2, path);
+        (0..28).for_each(|end| assert_eq!(read(&whole[..end]), None));
+    }
+
+    #[test]
+    fn the_bin_says_what_it_has() {
+        let folder = Folder::new("held");
+        let path = folder.0.join("dir");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("in it"), "12345").unwrap();
+        let Fate::Binned(kept) = Bin::start().take(std::slice::from_ref(&path)).remove(0) else { panic!() };
+        let bins = folders();
+        let all: Vec<_> = bins.iter().flat_map(|bin| held(bin).unwrap()).collect();
+        let same = |found: &&(Binned, fs::Metadata)| change::id(&found.0.kept).unwrap() == change::id(&kept).unwrap();
+        let (found, data) = all.iter().find(same).expect("it is in there");
+        assert!(data.is_dir() && found.size == 5 && found.path.file_name() == path.file_name(), "{found:?}");
+        fs::remove_dir_all(exact(&kept)).unwrap();
+        forget(&kept);
+        assert_eq!(origin(&kept), None);
     }
 
     #[test]

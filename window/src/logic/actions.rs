@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use files_core::bin;
 use files_core::entry::{Column, Entry};
 use files_core::history::Step;
 use files_core::keys;
@@ -28,6 +29,8 @@ const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     Open,
+    /// Out of the Recycle Bin, to where it was.
+    PutBack,
     Preview,
     OpenTab,
     OpenWith,
@@ -39,6 +42,7 @@ pub enum Action {
     Rename,
     Delete,
     DeleteForGood,
+    EmptyBin,
     /// Mochi Shell's shelf for files, and its start menu.
     Pocket,
     Pin,
@@ -62,6 +66,8 @@ pub enum Action {
     Up,
     Back,
     Forward,
+    /// Goes to the Recycle Bin.
+    Bin,
     Sort(Column),
     Rows,
     Grid,
@@ -92,8 +98,9 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 58] = [
+const ALL: [Action; 61] = [
     Action::Open,
+    Action::PutBack,
     Action::Preview,
     Action::OpenTab,
     Action::OpenWith,
@@ -105,6 +112,7 @@ const ALL: [Action; 58] = [
     Action::Rename,
     Action::Delete,
     Action::DeleteForGood,
+    Action::EmptyBin,
     Action::Pocket,
     Action::Pin,
     Action::Keep,
@@ -125,6 +133,7 @@ const ALL: [Action; 58] = [
     Action::Up,
     Action::Back,
     Action::Forward,
+    Action::Bin,
     Action::Sort(Column::Name),
     Action::Sort(Column::Modified),
     Action::Sort(Column::Kind),
@@ -183,12 +192,17 @@ const FOR_FOLDER: [Action; 9] = [
     Action::More,
     Action::All,
 ];
+/// The same in the Recycle Bin.
+const FOR_BINNED: [Action; 5] =
+    [Action::PutBack, Action::Preview, Action::CopyPath, Action::DeleteForGood, Action::All];
+const FOR_BIN: [Action; 3] = [Action::EmptyBin, Action::Undo, Action::All];
 
 impl Action {
     /// Its name in files.toml.
     pub fn name(self) -> &'static str {
         match self {
             Self::Open => "open",
+            Self::PutBack => "put_back",
             Self::Preview => "preview",
             Self::OpenTab => "open_tab",
             Self::OpenWith => "open_with",
@@ -200,6 +214,7 @@ impl Action {
             Self::Rename => "rename",
             Self::Delete => "delete",
             Self::DeleteForGood => "delete_for_good",
+            Self::EmptyBin => "empty_bin",
             Self::Pocket => "add_to_pocket",
             Self::Pin => "pin_to_box",
             Self::Keep => "keep",
@@ -220,6 +235,7 @@ impl Action {
             Self::Up => "up",
             Self::Back => "back",
             Self::Forward => "forward",
+            Self::Bin => "recycle_bin",
             Self::Sort(Column::Modified) => "sort_modified",
             Self::Sort(Column::Kind) => "sort_kind",
             Self::Sort(Column::Size) => "sort_size",
@@ -277,6 +293,9 @@ impl Action {
             Self::Rename => "name replace number batch bulk",
             Self::Delete => "recycle bin remove trash",
             Self::DeleteForGood => "permanently remove erase",
+            Self::PutBack => "restore recover undelete recycle",
+            Self::EmptyBin => "clear trash delete all",
+            Self::Bin => "trash deleted open restore",
             Self::Pocket => "mochi shell shelf collect",
             Self::Pin => "mochi shell start menu",
             Self::Keep => "favourite favorite pin bookmark",
@@ -406,11 +425,18 @@ impl State {
             Action::NewFolder,
             Action::NewFile,
         ];
-        if self.archived && closed.contains(&action) {
+        // What is in the bin is under names of Windows' own there, which mean nothing anywhere else.
+        let binned = [Action::Open, Action::OpenTab, Action::Copy, Action::Unpack, Action::Keep];
+        if self.is_shut() && closed.contains(&action) && !(self.is_bin() && action == Action::DeleteForGood)
+            || self.is_bin() && binned.contains(&action)
+        {
             return false;
         }
         match action {
             Action::Open => self.only().is_some(),
+            Action::PutBack => self.is_bin() && any,
+            Action::EmptyBin => self.is_bin() && !self.entries.is_empty() && self.query().is_none(),
+            Action::Bin => !self.is_bin(),
             Action::Rename => self.only().is_some() || self.chosen.count > 1,
             Action::Preview => self.may_preview() && any,
             Action::OpenTab => self.only().is_some_and(|entry| self.leads_on(entry)),
@@ -453,6 +479,10 @@ impl State {
         let several = self.chosen.count > 1;
         match action {
             Action::Open => "Open",
+            Action::PutBack if several => "Put them back",
+            Action::PutBack => "Put it back",
+            Action::EmptyBin => "Empty the Recycle Bin…",
+            Action::Bin => "Show the Recycle Bin",
             Action::Preview => "Look into it",
             Action::OpenTab => "Open in a new tab",
             Action::OpenWith => "Open with…",
@@ -495,7 +525,7 @@ impl State {
             Action::Forward => "Forward",
             Action::Sort(column) => {
                 let turned = if self.order.column == column { ", the other way round" } else { "" };
-                return format!("Sort by {}{turned}", column.title().to_lowercase());
+                return format!("Sort by {}{turned}", self.heading(column).to_lowercase());
             }
             Action::Rows => "Show as rows",
             Action::Grid => "Show as a grid",
@@ -549,6 +579,7 @@ impl State {
             Some(key) => key.to_string(),
             // A letter and not a shortcut: in the middle of a name it is just that.
             None if action == Action::Preview => "Space".into(),
+            None if action == Action::PutBack && self.is_bin() => self.key_words(Action::Open),
             None if action == Action::Play && self.looks_over() => "Ctrl+Space".into(),
             None => String::new(),
         }
@@ -613,6 +644,13 @@ impl State {
         let Some(actions) = self.actions() else { return Vec::new() };
         let all: &[Action] = match actions.at {
             At::Middle => &ALL,
+            _ if self.is_bin() => {
+                if self.chosen.count > 0 {
+                    &FOR_BINNED
+                } else {
+                    &FOR_BIN
+                }
+            }
             _ if self.chosen.count > 0 => &FOR_CHOSEN,
             _ => &FOR_FOLDER,
         };
@@ -699,6 +737,15 @@ impl State {
                 let at = if let Some(At::Pointer(x, y)) = at { Some((x, y)) } else { None };
                 Some(Ask::Shell { wish: Wish::Menu, paths: self.chosen_paths(), at })
             }
+            (None, Action::PutBack) => {
+                self.put_back();
+                None
+            }
+            (None, Action::EmptyBin) => {
+                self.empty_bin();
+                None
+            }
+            (None, Action::Bin) => self.go(bin::PLACE.into()),
             (None, Action::Preview) => {
                 self.turn_preview();
                 None
@@ -793,7 +840,11 @@ impl State {
             if !out.is_empty() {
                 out.push("\r\n");
             }
-            out.push(self.here().join(entry.file_name()));
+            // Of one in the bin where it was: where it is means nothing to anybody.
+            out.push(match &entry.home {
+                Some(home) => home.join(&entry.name),
+                None => self.here().join(entry.file_name()),
+            });
         }
         Ask::Text(if out.is_empty() { self.here().into() } else { out })
     }
@@ -927,7 +978,7 @@ mod tests {
         s.key(vk::K, CTRL);
         assert_eq!((s.subject().as_str(), s.action_on()), ("c.txt", Some(Action::Open)));
         write(&mut s, "trash");
-        assert_eq!(s.listed_actions(), [Action::Delete], "by what others call it");
+        assert_eq!(s.listed_actions(), [Action::Delete, Action::Bin], "by what others call it");
         s.key(vk::ENTER, NONE);
         assert_eq!(s.jobs(), [Job::Delete { paths: vec![at("c.txt")], for_good: false }]);
         assert!(s.menu.is_none());

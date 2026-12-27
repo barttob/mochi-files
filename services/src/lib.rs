@@ -8,6 +8,7 @@
 mod archive;
 pub mod benchmark;
 pub mod bin;
+mod binned;
 mod change;
 mod copy;
 mod count;
@@ -58,7 +59,7 @@ use mochi_windows::filewatch::FileWatch;
 use mochi_windows::window::Waker;
 
 use archive::give::Give;
-pub use change::{Answer, Brought, CLOSED, Clash, Job, Replace, Reply, Told};
+pub use change::{Answer, BINNED, Brought, CLOSED, Clash, Job, Replace, Reply, Told};
 use change::{Board, Changer, Talk};
 pub use copy::Step;
 pub use count::Count;
@@ -404,6 +405,12 @@ impl Desk {
             let overtaken = || latest.load(Ordering::Relaxed) != asked;
             // One that is wrong is never asked for.
             let query = Query::parse(&text).ok();
+            if files_core::bin::is(&folder) {
+                let Some((entries, end)) = query.map(|query| search::in_bin(&query, order)) else { return };
+                tell(News::Part { asked, entries, rule: None });
+                tell(News::Searched { asked, end });
+                return;
+            }
             let archived = query.as_ref().and_then(|query| search::in_archive(&folder, query, hidden, order));
             if let Some((entries, end)) = archived {
                 tell(News::Part { asked, entries, rule: None });
@@ -472,6 +479,16 @@ impl Desk {
         // Without one the folder is read all the same.
         pane.following = Stop::new().ok();
         pane.folder.clone_from(&folder);
+        if files_core::bin::is(&folder) {
+            let stop = pane.following.clone();
+            self.work("files-folder", move |tell| {
+                let overtaken = || latest.load(Ordering::Relaxed) != asked;
+                binned::follow(order, stop.as_ref(), &overtaken, &|entries| {
+                    tell(News::Folder { asked, entries: Ok(entries), archived: false, rule: None });
+                });
+            });
+            return;
+        }
         let (rules, ordered) = rules.map_or((None, true), |(rules, ordered)| (Some(rules), ordered));
         let (stop, rule) = (pane.following.clone(), OnceCell::new());
         let follow = Follow { folder: folder.clone(), hidden, order, parts, stop, rules, ordered, rule };

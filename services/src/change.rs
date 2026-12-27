@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use files_core::bin as recycle_bin;
 use files_core::entry::Entry;
 use files_windows::bin::{self, Fate};
 use files_windows::change::{self, Id, Refused, exact};
@@ -35,8 +36,8 @@ pub use bring::{Answer, Clash, Replace, Reply};
 use many::Named;
 use pack::Packed;
 
-use crate::copy::{Step, erase};
-use crate::{archive, read};
+use crate::copy::{Step, erase, numbered};
+use crate::{archive, binned, read};
 
 /// How often a free name is looked for.
 const TRIES: u32 = 10_000;
@@ -45,6 +46,8 @@ const HELD: Duration = Duration::from_secs(1);
 
 /// Said whenever somebody tries.
 pub const CLOSED: &str = "Nothing can be changed in an archive. Copy out of it what you need";
+/// The same of the Recycle Bin, where files wait under names of Windows' own.
+pub const BINNED: &str = "Nothing can be changed in the Recycle Bin. Put back what you need";
 
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_SHARING_VIOLATION: i32 = 32;
@@ -73,6 +76,9 @@ pub enum Job {
         paths: Vec<PathBuf>,
         for_good: bool,
     },
+    /// Back out of the Recycle Bin, which has them at these paths, to where they were. Where a name is taken by now they get
+    /// another.
+    PutBack(Vec<PathBuf>),
     /// Into the folder `into`. Where a name is taken there, the user is asked.
     Copy {
         paths: Vec<PathBuf>,
@@ -111,7 +117,25 @@ impl Job {
                 archive::is(into) || paths.iter().any(|path| archive::has(path))
             }
             Self::AsAdmin(job) => job.is_closed(),
-            Self::Unpack(_) | Self::Undo | Self::Redo => false,
+            Self::Unpack(_) | Self::PutBack(_) | Self::Undo | Self::Redo => false,
+        }
+    }
+
+    /// The same of the Recycle Bin, from which files can only go back, or for good.
+    fn is_binned(&self) -> bool {
+        let bin = |path: &Path| recycle_bin::is(path) || recycle_bin::holds(path);
+        let any = |paths: &[PathBuf]| paths.iter().any(|path| bin(path));
+        match self {
+            Self::NewFolder(folder) | Self::NewFile(folder) => bin(folder),
+            Self::Rename { from, .. } => bin(from),
+            Self::RenameAll(pairs) => pairs.iter().any(|(from, _)| bin(from)),
+            Self::Delete { paths, for_good } => !for_good && any(paths),
+            Self::Copy { paths, into } | Self::Move { paths, into, .. } | Self::Pack { paths, into } => {
+                bin(into) || any(paths)
+            }
+            Self::Unpack(paths) => any(paths),
+            Self::AsAdmin(job) => job.is_binned(),
+            Self::PutBack(_) | Self::Undo | Self::Redo => false,
         }
     }
 
@@ -182,6 +206,7 @@ enum Done {
     Renamed { from: PathBuf, to: PathBuf, id: Id },
     RenamedAll(Vec<Named>),
     Binned(Vec<Kept>),
+    PutBack(Vec<Kept>),
     Copied(Vec<Pair>),
     Moved(Vec<Pair>),
     Packed(Packed),
@@ -201,7 +226,7 @@ impl Done {
         match self {
             Self::Made { id, .. } | Self::Renamed { id, .. } => vec![id],
             Self::RenamedAll(all) => all.iter_mut().map(|named| &mut named.id).collect(),
-            Self::Binned(all) => all.iter_mut().map(|kept| &mut kept.id).collect(),
+            Self::Binned(all) | Self::PutBack(all) => all.iter_mut().map(|kept| &mut kept.id).collect(),
             Self::Copied(all) | Self::Moved(all) => all.iter_mut().flat_map(Pair::ids).collect(),
             Self::Packed(done) => vec![&mut done.id],
         }
@@ -213,7 +238,7 @@ impl Done {
             Self::Made { path, .. } => vec![path],
             Self::Renamed { from, to, .. } => vec![from, to],
             Self::RenamedAll(all) => all.iter().flat_map(|named| [named.from.as_path(), &named.to]).collect(),
-            Self::Binned(all) => all.iter().map(|kept| kept.path.as_path()).collect(),
+            Self::Binned(all) | Self::PutBack(all) => all.iter().map(|kept| kept.path.as_path()).collect(),
             Self::Copied(all) | Self::Moved(all) => {
                 all.iter().flat_map(|pair| [pair.from.as_path(), &pair.to]).collect()
             }
@@ -383,6 +408,9 @@ impl<'a> Changer<'a> {
         if job.is_closed() {
             return Told::Refused { job, problem: CLOSED.into() };
         }
+        if job.is_binned() {
+            return Told::Refused { job, problem: BINNED.into() };
+        }
         let done = match &job {
             Job::NewFolder(folder) => self.new_one(folder, true),
             Job::NewFile(folder) => self.new_one(folder, false),
@@ -401,6 +429,13 @@ impl<'a> Changer<'a> {
                 self.board.history(|history| history.clear_redo(self.at));
                 let told = self.erase_all(paths);
                 self.again = still(paths, &told, true);
+                Ok(told)
+            }
+            Job::PutBack(paths) => {
+                let (told, done) = self.out_of_bin(paths);
+                if let Some(done) = done {
+                    self.did(done);
+                }
                 Ok(told)
             }
             Job::Copy { paths, into } => Ok(self.bring_all(paths, into, false, let_go)),
@@ -468,6 +503,7 @@ impl<'a> Changer<'a> {
                         if let Some(before) = before {
                             self.became(before, id);
                         }
+                        self.board.history(|history| history.keeps(id, &kept));
                         all.push(Kept { path: path.clone(), kept, id });
                     }
                     gone.push(path);
@@ -519,6 +555,88 @@ impl<'a> Changer<'a> {
             self.put_redo(self.at, Done::Binned(done));
         }
         Ok(Told::Restored { back, problem: self.say(several(count, &problems, "brought back whole")) })
+    }
+
+    /// Brings files back out of the bin, which has them at these paths, to where they were. A folder that is gone by now is made
+    /// again, and nothing is replaced.
+    fn out_of_bin(&mut self, files: &[PathBuf]) -> (Told, Option<Done>) {
+        let (mut back, mut done, mut left, mut problems) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut others: Vec<(String, String)> = Vec::new();
+        for kept in files {
+            let words = "It is no longer in the Recycle Bin";
+            let known = binned::origin(kept).and_then(|was| Some((was.path, change::id(kept).ok()?)));
+            let Some((path, id)) = known else {
+                problems.push(Problem::new(words, false));
+                continue;
+            };
+            let folder = entry(kept).is_ok_and(|entry| entry.folder);
+            match self.put_one_back(kept, &path, id, folder) {
+                Ok((to, now, whole)) => {
+                    self.became(id, now);
+                    if to != path {
+                        others.push((shown(&path), shown(&to)));
+                    }
+                    if !whole {
+                        let words = format!("{} is back, but may have lost permissions", shown(&to));
+                        problems.push(Problem::new(words, false));
+                    }
+                    if let Ok(entry) = entry(&to) {
+                        back.push((to.clone(), entry));
+                    }
+                    done.push(Kept { path: to, kept: kept.clone(), id: now });
+                }
+                Err(problem) => {
+                    if problem.passing {
+                        left.push(kept.clone());
+                    }
+                    problems.push(problem);
+                }
+            }
+        }
+        self.again = (!left.is_empty()).then_some(Job::PutBack(left));
+        let problem = self.say(several(files.len(), &problems, "put back whole")).or(match &others[..] {
+            [] => None,
+            [(old, new)] => Some(format!("There is another {old} by now, so it is back as {new}")),
+            all => Some(format!("They are back, {} under other names, since theirs are taken by now", all.len())),
+        });
+        (Told::Restored { back, problem }, (!done.is_empty()).then_some(Done::PutBack(done)))
+    }
+
+    /// The same for one that was at `path`. Gives where it is, its number and whether it has its permissions again.
+    fn put_one_back(&self, kept: &Path, path: &Path, id: Id, folder: bool) -> Result<(PathBuf, Id, bool), Problem> {
+        let (into, name) = (path.parent().unwrap_or(path), path.file_name().unwrap_or_default());
+        fs::create_dir_all(exact(into)).map_err(|error| problem(into, None, error.into()))?;
+        for i in 1..=TRIES {
+            let to = into.join(numbered(name, i, folder));
+            match bin::restore(kept, &to, id) {
+                Ok((id, whole)) => return Ok((to, id, whole)),
+                Err(Refused::Windows(error)) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(refused) => return Err(from_bin_problem(path, refused)),
+            }
+        }
+        Err(Problem::new(format!("There are too many called {} there", shown(path)), false))
+    }
+
+    /// Undoes the job `at`, which put these back. Never for good, whatever the bin says.
+    fn recycle_again(&mut self, all: Vec<Kept>, at: u64, let_go: &dyn Fn(&Path) -> bool) -> Told {
+        let files = all.iter().map(|kept| (kept.path.clone(), Some(kept.id))).collect();
+        let (told, done) = self.recycle(files, let_go);
+        if let Some(Done::Binned(done)) = done {
+            self.put_redo(self.at, Done::PutBack(done));
+        }
+        let Told::Deleted { gone, no_bin, back, problem } = told else { return told };
+        let same = |kept: &Kept| change::id(&kept.path).ok() == Some(kept.id);
+        let left: Vec<Kept> = all
+            .into_iter()
+            .filter(|kept| !gone.contains(&kept.path) && !no_bin.contains(&kept.path) && same(kept))
+            .collect();
+        if !left.is_empty() {
+            self.put_undo(at, Done::PutBack(left));
+            self.again = Some(Job::Undo);
+        }
+        let stays =
+            no_bin.first().map(|path| format!("{} stays: Windows cannot put it into the Recycle Bin", shown(path)));
+        Told::Deleted { gone, no_bin: Vec::new(), back, problem: problem.or(stays) }
     }
 
     /// Gives a file another path on its drive. A folder that this program watches something in is let go of first.
@@ -606,6 +724,7 @@ impl<'a> Changer<'a> {
         self.of = at;
         let (before, undone) = match &done {
             Done::Binned(all) => return self.bring_back(all.clone()),
+            Done::PutBack(all) => return Ok(self.recycle_again(all.clone(), at, let_go)),
             Done::RenamedAll(all) => return Ok(self.rename_again(all.clone(), true, let_go)),
             Done::Copied(all) => return Ok(self.uncopy(all.clone(), let_go)),
             Done::Moved(all) => return Ok(self.move_again(all.clone(), true, let_go)),
@@ -651,6 +770,13 @@ impl<'a> Changer<'a> {
                 // Not those that are others by now.
                 let same = all.iter().filter(|kept| change::id(&kept.path).ok() == Some(kept.id));
                 self.again = still(&same.map(|kept| kept.path.clone()).collect::<Vec<_>>(), &told, false);
+                if let Some(done) = done {
+                    self.put_undo(self.at, done);
+                }
+                return Ok(told);
+            }
+            Done::PutBack(all) => {
+                let (told, done) = self.out_of_bin(&all.iter().map(|kept| kept.kept.clone()).collect::<Vec<_>>());
                 if let Some(done) = done {
                     self.put_undo(self.at, done);
                 }
@@ -708,7 +834,10 @@ impl Changer<'_> {
         let (mut gone, mut problems) = (Vec::new(), Vec::new());
         for path in paths {
             match erase(path) {
-                Ok(()) => gone.push(path.clone()),
+                Ok(()) => {
+                    binned::forget(path);
+                    gone.push(path.clone());
+                }
                 Err(error) if error.kind() == io::ErrorKind::NotFound && !fs::exists(exact(path)).unwrap_or(true) => {
                     gone.push(path.clone());
                 }
@@ -751,8 +880,11 @@ fn entry(path: &Path) -> io::Result<Entry> {
     entry.ok_or_else(|| io::ErrorKind::NotFound.into())
 }
 
-/// The name of the file at `path`, for people.
+/// The name of the file at `path`, for people: of one in the bin the one it had.
 fn shown(path: &Path) -> String {
+    if let Some(was) = binned::origin(path) {
+        return shown(&was.path);
+    }
     path.file_name().unwrap_or(OsStr::new(path)).to_string_lossy().into_owned()
 }
 
@@ -1085,6 +1217,80 @@ pub(crate) mod tests {
         assert!(matches!(run(Job::Undo), Told::Renamed { .. }) && matches!(run(Job::Undo), Told::Removed(_)));
         assert_eq!(folder.names(), "tree");
         run(delete(&[folder.at("tree")], true));
+    }
+
+    /// Where the bin has what was at `path`.
+    fn kept(folder: &Folder, path: &Path) -> PathBuf {
+        let mut found = in_bin(&folder.0).into_iter().map(|(kept, _)| kept);
+        found.find(|kept| binned::origin(kept).unwrap().path.file_name() == path.file_name()).expect("it is in the bin")
+    }
+
+    #[test]
+    fn what_is_put_back_is_where_it_was_and_replaces_nothing() {
+        let folder = Folder::new("put-back");
+        let mut all = changer();
+        let mut run = |job: Job| all.run(job, &never);
+        let (dir, a) = (folder.at("dir"), folder.at("dir").join("a.txt"));
+        let tree = folder.at("tree");
+        fs::create_dir(&dir).unwrap();
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("in it"), "x").unwrap();
+        fs::write(&a, "old").unwrap();
+        run(delete(&[a.clone(), tree.clone()], false));
+        let paths = [kept(&folder, &a), kept(&folder, &tree)];
+        // The folder it was in is gone too by now.
+        fs::remove_dir(&dir).unwrap();
+        let Told::Restored { back, problem: None } = run(Job::PutBack(paths.to_vec())) else { panic!() };
+        assert_eq!((back.len(), fs::read(&a).unwrap()), (2, b"old".to_vec()));
+        assert_eq!(fs::read(tree.join("in it")).unwrap(), b"x");
+        assert!(in_bin(&folder.0).is_empty(), "no note is left there");
+        // Undone, it is in the bin again and never gone for good, and done again, back.
+        assert_eq!(deleted(run(Job::Undo)), (2, 0, None));
+        assert_eq!((names(&dir), in_bin(&folder.0).len()), (String::new(), 2));
+        // The steps before and after it know where the bin has them now.
+        assert!(matches!(run(Job::Undo), Told::Restored { problem: None, .. }));
+        assert_eq!(deleted(run(Job::Redo)), (2, 0, None));
+        fs::write(&a, "new").unwrap();
+        let Told::Restored { problem, .. } = run(Job::Redo) else { panic!() };
+        assert_eq!(problem.as_deref(), Some("There is another a.txt by now, so it is back as a (2).txt"));
+        assert_eq!(names(&dir), "a (2).txt, a.txt");
+        assert_eq!((fs::read(&a).unwrap(), fs::read(dir.join("a (2).txt")).unwrap()), (b"new".into(), b"old".into()));
+        let Told::Restored { back, problem: Some(problem) } = run(Job::PutBack(paths[..1].to_vec())) else { panic!() };
+        assert!(back.is_empty() && problem.contains("no longer"), "{problem}");
+    }
+
+    #[test]
+    fn in_the_bin_files_go_back_or_for_good_and_nothing_else_happens() {
+        let folder = Folder::new("in-bin");
+        let mut all = changer();
+        let mut run = |job: Job| all.run(job, &never);
+        for name in ["a", "b"] {
+            fs::write(folder.at(name), name).unwrap();
+        }
+        run(delete(&[folder.at("a"), folder.at("b")], false));
+        let (a, b) = (kept(&folder, &folder.at("a")), kept(&folder, &folder.at("b")));
+        let place = PathBuf::from(recycle_bin::PLACE);
+        for job in [
+            Job::NewFolder(place.clone()),
+            Job::NewFile(a.parent().unwrap().into()),
+            Job::Rename { from: a.clone(), to: a.with_file_name("c") },
+            Job::Copy { paths: vec![a.clone()], into: folder.0.clone() },
+            Job::Move { paths: vec![folder.0.clone()], into: place, cut: None },
+            Job::Move { paths: vec![a.clone()], into: folder.0.clone(), cut: None },
+            delete(std::slice::from_ref(&a), false),
+        ] {
+            let told = run(job.clone());
+            assert!(matches!(&told, Told::Refused { problem, .. } if problem == BINNED), "{job:?}: {told:?}");
+        }
+        assert_eq!((folder.names().as_str(), in_bin(&folder.0).len()), ("", 2));
+        assert_eq!(deleted(run(delete(std::slice::from_ref(&a), true))), (1, 0, None));
+        assert_eq!(
+            in_bin(&folder.0),
+            [(b.clone(), b.with_file_name(b.file_name().unwrap().to_str().unwrap().replace("$R", "$I")))]
+        );
+        // What was deleted here can still be undone, as far as it is there.
+        let Told::Restored { back, problem } = run(Job::Undo) else { panic!() };
+        assert_eq!((back.len(), folder.names().as_str(), problem.is_some()), (1, "b", true));
     }
 
     #[test]

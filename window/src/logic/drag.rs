@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use files_core::names;
+use files_core::{bin, names};
 use files_services::Job;
 use mochi_ui::edit::Modifiers;
 
@@ -84,6 +84,9 @@ fn beside(a: &Path, b: &Path) -> bool {
 }
 
 fn name(path: &Path) -> String {
+    if bin::is(path) {
+        return bin::NAME.into();
+    }
     path.file_name().map_or(path.as_os_str(), OsStr::new).to_string_lossy().trim_end_matches('\\').to_string()
 }
 
@@ -130,6 +133,10 @@ impl State {
             return None;
         }
         self.lift = None;
+        // Out of the bin it would take the name that Windows gave it there.
+        if self.is_bin() && self.is_closed() {
+            return None;
+        }
         let paths = self.chosen_paths();
         if paths.is_empty() {
             return None;
@@ -165,13 +172,14 @@ impl State {
 
     /// The folder that something dropped on `target` goes into.
     fn leads(&self, target: &Target) -> Option<PathBuf> {
+        // Whatever is dropped on what is in the bin goes into that too.
         let here = || (self.problem.is_none() && !self.arriving && !self.archived).then(|| self.here().to_path_buf());
         match target {
             Target::There(inner) => self.other()?.leads(inner),
             Target::Near(slot, inner) => self.neighbour(*slot)?.leads(inner),
             Target::Row(index) => {
                 let entry = self.entries.get(*index).filter(|_| !self.arriving)?;
-                if entry.folder && !self.archived { Some(self.here().join(entry.file_name())) } else { here() }
+                if entry.folder && !self.is_shut() { Some(self.here().join(entry.file_name())) } else { here() }
             }
             Target::Space => here(),
             Target::Crumb(path) => Some(path.clone()),
@@ -192,7 +200,9 @@ impl State {
                 let inner = self.neighbour(*slot).map_or(Target::Space, |near| near.shown_for(inner));
                 Target::Near(*slot, Box::new(inner))
             }
-            Target::Row(index) if !self.entries.get(*index).is_some_and(|entry| entry.folder) => Target::Space,
+            Target::Row(index) if self.is_bin() || !self.entries.get(*index).is_some_and(|entry| entry.folder) => {
+                Target::Space
+            }
             Target::CloseTab(index) => Target::Tab(*index),
             Target::Pin => Target::Tab(self.tabs.at()),
             target => target.clone(),
@@ -280,7 +290,7 @@ impl State {
     /// Whether `target` is a folder that opens under files that rest on it.
     fn opens(&self, target: &Target) -> bool {
         match target {
-            Target::Row(index) => !self.archived && self.entries.get(*index).is_some_and(|entry| entry.folder),
+            Target::Row(index) => !self.is_shut() && self.entries.get(*index).is_some_and(|entry| entry.folder),
             Target::Near(slot, inner) => self.neighbour(*slot).is_some_and(|near| near.opens(inner)),
             Target::Crumb(_) | Target::Place(_) => true,
             _ => false,
@@ -306,6 +316,11 @@ impl State {
                 self.add_favourite(paths.into_iter().next()?, slot);
                 Some(false)
             }
+            Goal::Into { folder, moves } if bin::is(&folder) => {
+                self.end_naming();
+                self.ask_for(Job::Delete { paths, for_good: false });
+                Some(moves)
+            }
             Goal::Into { folder: into, moves } => {
                 self.end_naming();
                 self.ask_for(if moves { Job::Move { paths, into, cut: None } } else { Job::Copy { paths, into } });
@@ -318,6 +333,11 @@ impl State {
 /// What letting go of `paths` over `folder` would do. Within a drive they move, elsewhere they are copied, as in Explorer;
 /// Shift always moves and Ctrl always copies.
 fn goal(paths: &[PathBuf], folder: PathBuf, wants: Wants) -> Option<Goal> {
+    if bin::is(&folder) {
+        // Nothing is copied into it, and what is in it stays.
+        let goes = wants.moves && !wants.ctrl && !paths.is_empty() && !paths.iter().any(|path| bin::holds(path));
+        return goes.then_some(Goal::Into { folder, moves: true });
+    }
     let moves = wants.shift || paths.iter().all(|path| beside(path, &folder));
     let moves = moves && !wants.ctrl;
     // The other program may allow only one of them.

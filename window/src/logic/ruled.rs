@@ -18,6 +18,9 @@ impl State {
 
     /// The view of this folder unless the user wants another.
     pub(super) fn usual(&self) -> View {
+        if self.is_bin() {
+            return Self::bin_view();
+        }
         self.rule.as_ref().map_or_else(View::default, Rule::view)
     }
 

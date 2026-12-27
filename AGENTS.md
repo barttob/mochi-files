@@ -17,7 +17,7 @@ choose, move and widen) or a grid as each folder remembers it, or folders beside
 favourites and drives, shows icons of programs and shortcuts, counts what is in folders, shows what is in a file with Space or beside the list, plays films and songs there, and small pictures of that in a grid, tells screen readers what it shows, follows Mochi's look live, and
 follows `files.toml`. It makes new folders
 and files, copies, moves and renames them, many at once too, and deletes them to the Recycle Bin, with undo, or for good after a question; it never
-replaces one without asking. Files are dragged within it, to other programs and from them. Everything it can do is in one list, on Ctrl+K and in short on a right click, with shortcuts the user can change. Installed, it can open folders in place of Explorer. With Mochi Shell it adds to Pocket, pins to Box and tells of long jobs in the Blob. Everything else is in the ROADMAP.
+replaces one without asking. Files are dragged within it, to other programs and from them. Everything it can do is in one list, on Ctrl+K and in short on a right click, with shortcuts the user can change. Installed, it can open folders in place of Explorer. It shows the Recycle Bin, puts files back from it and empties it. With Mochi Shell it adds to Pocket, pins to Box and tells of long jobs in the Blob. Everything else is in the ROADMAP.
 
 ## Never lose a user's file
 

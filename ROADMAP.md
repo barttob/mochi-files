@@ -93,6 +93,8 @@ reports and the privacy page are there.
     - [ ] Tried on a FAT or exFAT stick and on a server
 - [x] Delete to the Recycle Bin; for good with Shift and a question
     - [ ] Tried on a stick, on a server, and with a bin that is full or switched off
+- [x] The Recycle Bin in the sidebar: what is in it, putting it back, deleting it for good, emptying it ([0042](docs/decisions/0042-recycle-bin.md))
+    - [ ] Tried with a stick, a very full bin and Narrator, and at 150 and 200%
 - [x] Copy, cut, paste, both ways with Explorer
     - [ ] Tried with a window of Explorer, by hand
 - [x] Copying and moving with an engine of its own, on a thread of its own

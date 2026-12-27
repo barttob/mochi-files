@@ -21,7 +21,7 @@ pub struct Cut {
 impl State {
     /// Puts what is chosen on the clipboard, to be copied or, when `cut`, moved.
     pub(super) fn clip(&mut self, cut: bool) -> Option<Ask> {
-        if self.arriving || (cut && self.is_closed()) {
+        if self.arriving || ((cut || self.is_bin()) && self.is_closed()) {
             return None;
         }
         let chosen = self.entries.iter().filter(|entry| entry.chosen);

@@ -12,7 +12,7 @@ use files_windows::change::exact;
 use files_windows::dates;
 
 use crate::pool::{Pool, THREADS};
-use crate::{archive, read};
+use crate::{archive, binned, read};
 
 /// More are of no use to anybody, and each takes room for the way to it.
 pub const MOST: usize = 50_000;
@@ -159,6 +159,14 @@ pub(crate) fn in_archive(root: &Path, query: &Query, hidden: bool, order: Order)
     let more = found.len() > MOST;
     found.truncate(MOST);
     Some((found, Searched { missed: 0, more }))
+}
+
+/// The same in the Recycle Bin, not in the folders that are in it.
+pub(crate) fn in_bin(query: &Query, order: Order) -> (Vec<Entry>, Searched) {
+    let filter = filter(query.clone());
+    let mut found: Vec<Entry> = binned::all().into_iter().filter(|entry| filter.has(&entry.into())).collect();
+    sort(&mut found, order);
+    (found, Searched::default())
 }
 
 /// Finds what `query` asks for in `root` and below, until it is `overtaken`. Hidden files count only when they are shown.

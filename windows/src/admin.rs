@@ -12,9 +12,7 @@ use windows::Win32::Foundation::{
     ERROR_CANCELLED, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_LISTENING, HANDLE, HLOCAL, LocalFree,
     WAIT_OBJECT_0,
 };
-use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-};
+use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION};
 use windows::Win32::System::Pipes::{
@@ -24,7 +22,7 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessId, WaitForSingleObject};
 use windows::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_HIDE};
-use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::access;
 use crate::com::Com;
@@ -102,15 +100,7 @@ pub fn name() -> String {
 
 impl End {
     pub fn new(name: &str) -> io::Result<Self> {
-        let mut user = PWSTR::null();
-        let token = access::User::this().ok_or(io::ErrorKind::PermissionDenied)?;
-        // SAFETY: the string is ended by a 0, and freed once it was copied.
-        let user = unsafe {
-            ConvertSidToStringSidW(token.sid(), &mut user).map_err(coded)?;
-            let text = user.to_string();
-            LocalFree(Some(HLOCAL(user.0.cast())));
-            text.map_err(io::Error::other)?
-        };
+        let user = access::User::this().ok_or(io::ErrorKind::PermissionDenied)?.text()?;
         let allowed = HSTRING::from(format!("D:P(A;;GA;;;{user})(A;;GA;;;BA)"));
         let mut all = PSECURITY_DESCRIPTOR::default();
         // SAFETY: what is made here is freed below, once the pipe has it.

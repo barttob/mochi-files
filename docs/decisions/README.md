@@ -47,3 +47,4 @@ and hold here too unless one here says otherwise.
 | [0039](0039-packing.md) | ZIP files are made here too, and TAR files open like folders | Accepted |
 | [0040](0040-out-of-archives.md) | Files go from an archive to other programs when those take them | Accepted |
 | [0041](0041-playing.md) | Films and songs play in the preview, by a helper that sends pictures | Accepted |
+| [0042](0042-recycle-bin.md) | The Recycle Bin is a folder in the sidebar, read and changed without Windows' shell | Accepted |

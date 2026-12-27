@@ -2,7 +2,7 @@
 
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A file or folder in a listing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +29,8 @@ pub struct Entry {
     pub pictured: bool,
     /// For a folder: whether `size` says how much is in it.
     pub counted: Counted,
+    /// The folder it was in, for one in the Recycle Bin.
+    pub home: Option<Box<Path>>,
 }
 
 /// How far the size of a folder is known.
@@ -70,7 +72,18 @@ impl Entry {
             own_icon: false,
             pictured: false,
             counted: Counted::No,
+            home: None,
         }
+    }
+
+    /// One in the Recycle Bin, which was at `was` and is at `kept` by now: its real name is that whole path, which stays the
+    /// same whatever folder it is joined to. `modified` is when it was deleted.
+    pub fn binned(was: &Path, kept: PathBuf, folder: bool, size: u64, deleted: i64) -> Self {
+        let mut entry = Self::new(was.file_name().unwrap_or_default().into(), folder, size, deleted, false);
+        entry.real = Some(kept.into_os_string().into_boxed_os_str());
+        entry.home = Some(was.parent().unwrap_or(Path::new("")).into());
+        entry.counted = if folder { Counted::Done } else { Counted::No };
+        entry
     }
 
     /// The name Windows knows it by, which tells it from every other in its folder.
@@ -89,6 +102,11 @@ impl Entry {
     /// The folder it is in, below the one that is shown; None when it is in that itself.
     pub fn folder_below(&self) -> Option<&Path> {
         self.real.as_ref().and_then(|real| Path::new(real).parent()).filter(|folder| !folder.as_os_str().is_empty())
+    }
+
+    /// Where it is, or was, to be told beside its name; None when that is the folder shown.
+    pub fn elsewhere(&self) -> Option<&Path> {
+        self.home.as_deref().or_else(|| self.folder_below())
     }
 
     /// Its name in lower case.

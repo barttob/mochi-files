@@ -484,7 +484,7 @@ impl State {
     }
 
     fn new_tab(&mut self) -> Option<Ask> {
-        let home = self.places.iter().find(|place| place.group == Group::Own);
+        let home = self.places.iter().find(|place| place.group == Group::Own && !files_core::bin::is(&place.path));
         let folder = home.map_or_else(|| self.here().to_path_buf(), |home| home.path.clone());
         self.open_tab(folder, true)
     }

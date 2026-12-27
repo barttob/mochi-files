@@ -37,6 +37,7 @@ impl Going {
             Job::Rename { from, .. } => ("Renaming", name(from)),
             Job::RenameAll(pairs) => ("Renaming", format!("{} items", pairs.len())),
             Job::Delete { paths, .. } => ("Deleting", question::what(paths)),
+            Job::PutBack(paths) => ("Putting back", question::what(paths)),
             Job::Copy { paths, into } => ("Copying", to(paths, into)),
             Job::Move { paths, into, .. } => ("Moving", to(paths, into)),
             // One in another makes no sense.
@@ -73,6 +74,7 @@ impl Going {
             "Moving" => "Moved",
             "Packing" => "Packed",
             "Deleting" => "Deleted",
+            "Putting back" => "Put back",
             "Renaming" => "Renamed",
             "Undoing" => "Undone",
             "Doing again" => "Done again",
@@ -94,7 +96,11 @@ impl Going {
 
 impl State {
     pub(super) fn ask_for(&mut self, job: Job) {
-        self.tabs.going.push(Going::new(&job));
+        let mut going = Going::new(&job);
+        if let Job::Delete { paths, .. } | Job::PutBack(paths) = job.inner() {
+            going.what = self.called(paths);
+        }
+        self.tabs.going.push(going);
         self.tabs.jobs.push(job);
     }
 

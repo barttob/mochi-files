@@ -4,11 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use files_core::arranged::{Arranged, Kept, with_new};
+use files_core::bin;
 use files_core::favourites::{Favourite, Favourites, usual_name};
 use files_services::{Group, Place};
 use mochi_ui::edit::{Editor, Modifiers};
 
-use super::{Action, At, DRAG, Menu, State, Target, Tool, vk};
+use super::{Action, Ask, At, DRAG, Menu, State, Target, Tool, vk};
 
 /// A place held by the pointer, which carries it once it has moved.
 #[derive(Clone, Debug)]
@@ -36,6 +37,8 @@ pub enum Of {
 /// What can be done with that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
+    /// Deletes what is in the Recycle Bin for good, after a question.
+    Empty,
     Rename,
     Remove,
     /// Shows the places again that were taken away.
@@ -151,7 +154,7 @@ impl State {
 
     /// Keeps the folders that are chosen in the sidebar, or without any the one shown.
     pub(super) fn add_chosen(&mut self) {
-        if self.arriving {
+        if self.arriving || self.is_bin() && self.is_closed() {
             return;
         }
         let chosen = self.entries.iter().filter(|entry| entry.chosen && entry.folder);
@@ -255,6 +258,9 @@ impl State {
         let mut out = Vec::new();
         match &self.menu {
             Some(Menu::Lines { of: Of::Place(path), .. }) => {
+                if bin::is(path) {
+                    out.push((Line::Empty, "Empty the Recycle Bin…", ""));
+                }
                 if self.places.iter().any(|place| place.group == Group::Favourite && place.path == *path) {
                     out.push((Line::Rename, "Rename in the sidebar", "F2"));
                 }
@@ -276,12 +282,13 @@ impl State {
     }
 
     /// Does what this line of the menu says.
-    pub(super) fn choose_line(&mut self, line: usize) {
+    pub(super) fn choose_line(&mut self, line: usize) -> Option<Ask> {
         let what = self.menu_lines().get(line).map(|(what, ..)| *what);
         let place =
             self.menu_at().and_then(|(_, target, _)| if let Target::Place(at) = target { Some(at) } else { None });
-        let of = if let Some(Menu::Lines { of, .. }) = self.menu.take() { of } else { return };
+        let of = if let Some(Menu::Lines { of, .. }) = self.menu.take() { of } else { return None };
         match (what, of, place) {
+            (Some(Line::Empty), ..) => return self.go_and_empty_bin(),
             (Some(Line::Rename), _, Some(index)) => self.name_place(index),
             (Some(Line::Remove), _, Some(index)) => self.remove_place(index),
             (Some(Line::Remove), Of::Tool(tool), _) => self.take_off(tool),
@@ -293,29 +300,30 @@ impl State {
             (Some(Line::Usual), ..) => self.tabs.tools = None,
             _ => {}
         }
+        None
     }
 
     /// A key while the menu is open. False when it means what it always does.
-    pub(super) fn menu_key(&mut self, key: u16, held: Modifiers) -> bool {
+    pub(super) fn menu_key(&mut self, key: u16, held: Modifiers) -> (bool, Option<Ask>) {
         let lines = self.menu_lines();
-        let Some(Menu::Lines { line, .. }) = &mut self.menu else { return false };
+        let Some(Menu::Lines { line, .. }) = &mut self.menu else { return (false, None) };
         match key {
             _ if held.ctrl || held.alt => {
                 self.menu = None;
-                return false;
+                return (false, None);
             }
             vk::UP => *line = line.saturating_sub(1),
             vk::DOWN => *line = (*line + 1).min(lines.len() - 1),
             vk::ENTER => {
                 let line = *line;
-                self.choose_line(line);
+                return (true, self.choose_line(line));
             }
             _ => match lines.iter().position(|(what, ..)| what.key() == Some(key)) {
-                Some(line) => self.choose_line(line),
+                Some(line) => return (true, self.choose_line(line)),
                 None => self.menu = None,
             },
         }
-        true
+        (true, None)
     }
 
     /// A key while the keyboard is among the places. False when it is not for the one there.

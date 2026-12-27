@@ -2,6 +2,7 @@
 //! been, how sizes read, paths as they are typed, tabs and views as they are kept, and the settings.
 
 pub mod arranged;
+pub mod bin;
 pub mod changes;
 pub mod columns;
 pub mod config;

@@ -145,7 +145,7 @@ impl Draw<'_> {
             }
         }
         if over {
-            self.link(&mut head, "Open", &state.key_words(Action::Open), Target::PreviewOpen, 160.0);
+            self.link(&mut head, state.enter_words(), &state.key_words(Action::Open), Target::PreviewOpen, 160.0);
         }
         let entry = &front.entry;
         let mut about = vec![entry.kind()];

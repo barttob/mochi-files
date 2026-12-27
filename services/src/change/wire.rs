@@ -243,7 +243,8 @@ kinds! {
         8 AsAdmin(job),
         9 RenameAll(pairs),
         10 Unpack(paths),
-        11 Pack { paths, into }
+        11 Pack { paths, into },
+        12 PutBack(paths)
     }
     Told {
         0 Made { path, entry, fresh },
@@ -262,7 +263,8 @@ kinds! {
         3 Copied(all),
         4 Moved(all),
         5 RenamedAll(all),
-        6 Packed(done)
+        6 Packed(done),
+        7 PutBack(all)
     }
 }
 

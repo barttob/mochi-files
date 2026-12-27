@@ -72,8 +72,13 @@ impl State {
         let search = self.search.take()?;
         if search.query.is_some() {
             let on = self.cursor.and_then(|cursor| self.entries.get(cursor));
-            let first = on.and_then(|entry| Path::new(entry.file_name()).components().next());
-            self.wanted = first.map(|name| name.as_os_str().to_os_string());
+            let first = |entry: &files_core::entry::Entry| -> Option<OsString> {
+                let name = Path::new(entry.file_name());
+                // In the bin it is a whole path, and in no folder below.
+                let first = if entry.home.is_some() { name.as_os_str() } else { name.components().next()?.as_os_str() };
+                Some(first.to_os_string())
+            };
+            self.wanted = on.and_then(first);
             self.begin_anew();
         }
         if search.in_columns && self.coming == Kind::Details {

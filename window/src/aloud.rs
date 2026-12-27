@@ -86,6 +86,8 @@ enum Subject {
     NearRow(PathBuf, OsString),
     Footer,
     Count,
+    /// What the footer offers in the Recycle Bin.
+    InBin,
     /// Of the job with this number.
     Pause(u64),
     Stop(u64),
@@ -224,7 +226,7 @@ impl Draft<'_> {
             .filter_map(|(_, hit)| if let Target::Column(column) = hit.inner() { Some(*column) } else { None })
             .collect();
         for column in heads {
-            let node = self.add(columns, Role::Heading, Subject::Column(column), column.title());
+            let node = self.add(columns, Role::Heading, Subject::Column(column), state.heading(column));
             self.nodes[node].rect = self.hit(&Target::Column(column));
             self.nodes[node].acts = true;
             if state.order.column == column {
@@ -290,6 +292,12 @@ impl Draft<'_> {
             self.nodes[node].rect = Some(rect);
             self.nodes[node].acts = true;
         }
+        let offered = state.offered_in_bin().filter(|_| state.actions().is_none());
+        if let Some((action, rect)) = offered.and_then(|action| Some((action, self.hit(&Target::Act(action))?))) {
+            let node = self.add(window, Role::Button, Subject::InBin, state.action_words(action));
+            self.nodes[node].rect = Some(rect);
+            self.nodes[node].acts = true;
+        }
         let several = state.going().count() > 1;
         let mut buttons = vec![
             (Target::Again, Subject::Again, state.again_words().to_string()),
@@ -343,7 +351,7 @@ impl Draft<'_> {
             let shapes = state.columns();
             let lines = shapes.all().iter().map(Some).chain([None]);
             for (i, shape) in lines.enumerate() {
-                let name = shape.map_or("The usual columns", |shape| shape.column.title());
+                let name = shape.map_or("The usual columns", |shape| state.heading(shape.column));
                 let node = self.add(panel, Role::Item, Subject::Pick(shape.map(|shape| shape.column)), name);
                 self.nodes[node].rect = self.hit(&Target::Pick(i));
                 self.nodes[node].acts = true;
@@ -491,7 +499,7 @@ impl Aloud {
             }
             let plays = state.play().is_some_and(|play| play.plays());
             for (target, subject, words) in [
-                (Target::PreviewOpen, Subject::PreviewOpen, "Open"),
+                (Target::PreviewOpen, Subject::PreviewOpen, state.enter_words()),
                 (Target::PreviewPage(false), Subject::PreviewPage(false), "Page before"),
                 (Target::PreviewPage(true), Subject::PreviewPage(true), "Next page"),
                 (Target::PreviewPlay, Subject::PreviewPlay, if plays { "Pause" } else { "Play" }),
@@ -801,6 +809,7 @@ impl Aloud {
             Subject::Crumb(path) => Target::Crumb(path.clone()),
             Subject::Column(column) => Target::Column(*column),
             Subject::Count => Target::Count,
+            Subject::InBin => Target::Act(state.offered_in_bin()?),
             Subject::Pause(number) => Target::Pause(*number),
             Subject::ShowJobs => Target::ShowJobs,
             Subject::Job(number) => {
@@ -876,10 +885,12 @@ fn about(entry: &Entry, frame: &Frame) -> String {
     }
     let date = (frame.date)(entry.modified);
     if !date.is_empty() {
-        out.push_str(", changed ");
+        out.push_str(if entry.home.is_some() { ", deleted " } else { ", changed " });
         out.push_str(&date);
     }
-    if let Some(folder) = entry.folder_below() {
+    if let Some(home) = &entry.home {
+        out.push_str(&format!(", was in {}", home.display()));
+    } else if let Some(folder) = entry.folder_below() {
         out.push_str(&format!(", in {}", folder.display()));
     }
     out

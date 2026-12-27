@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::bin;
 use crate::entry::{Column, Order};
 
 /// A tab without what is in its folder.
@@ -103,7 +104,7 @@ impl Session {
     /// Shows `folder`: in the tab that has it, or in a new one at the end.
     pub fn show(&mut self, folder: PathBuf) {
         self.at = self.tabs.iter().position(|tab| tab.folder == folder).unwrap_or_else(|| {
-            let order = Order::default();
+            let order = if bin::is(&folder) { bin::ORDER } else { Order::default() };
             self.tabs.push(Tab { folder, name: None, pinned: false, order, in_columns: false, beside: None });
             self.tabs.len() - 1
         });

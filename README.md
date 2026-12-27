@@ -69,6 +69,7 @@ cargo run --release -- C:\Users
 | Ctrl+J | everything that is going on, each to be paused or stopped |
 | Ctrl+R | when something did not go, as with a file open in another program: try again; without the rights: do it as administrator, after Windows has asked |
 | Delete | what is chosen goes to the Recycle Bin |
+| Recycle Bin in the sidebar | what was deleted, on all drives, the last first. Enter puts back what is chosen, Space looks into it, Delete deletes it for good after a question. Files dropped on it are deleted. A right click on it, then "Empty", shows what is in it and asks |
 | Shift+Delete | delete it for good, after a question. This cannot be undone |
 | Ctrl+Z, Ctrl+Y | undo the last of these changes, do it again. What was deleted for good stays gone |
 | Ctrl+Enter, middle click | open a folder in a tab of its own |

@@ -3,6 +3,7 @@
 
 mod actions;
 mod bar;
+mod binned;
 mod change;
 mod clash;
 mod clip;
@@ -28,6 +29,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use files_core::bin;
 use files_core::changes::{Change, Mark, apply, merge};
 use files_core::config::Config;
 use files_core::entry::{Column, Counted, Entry, Order, sort, starting_with};
@@ -504,6 +506,8 @@ pub struct State {
     pub partial: bool,
     /// It is an archive, or in one: nothing in it can be changed.
     pub archived: bool,
+    /// It is the Recycle Bin, and the user wants it empty once it is seen what is in there.
+    empties: bool,
     /// The name to put the cursor on once that folder is read.
     wanted: Option<OsString>,
     /// Bring the cursor into sight once the folder is read.
@@ -579,6 +583,7 @@ impl State {
             arriving: true,
             partial: false,
             archived: false,
+            empties: false,
             wanted: None,
             bring: false,
             typed: String::new(),
@@ -596,6 +601,9 @@ impl State {
 
     /// The parts of the path and the folder each stands for, the drive or server first.
     pub fn crumbs(&self) -> Vec<(String, PathBuf)> {
+        if self.is_bin() {
+            return vec![(bin::NAME.into(), self.here().to_path_buf())];
+        }
         let mut out: Vec<(String, PathBuf)> = Vec::new();
         let mut path = PathBuf::new();
         for part in self.here().components() {
@@ -657,7 +665,7 @@ impl State {
         }
         self.arriving = true;
         self.begin = false;
-        (self.partial, self.archived) = (false, false);
+        (self.partial, self.archived, self.empties) = (false, false, false);
         self.typing = None;
         self.renaming = None;
         self.picking = None;
@@ -701,6 +709,9 @@ impl State {
         self.first_found();
         let old = self.show(entries);
         self.wanted = None;
+        if std::mem::take(&mut self.empties) {
+            self.empty_bin();
+        }
         old
     }
 
@@ -1445,24 +1456,40 @@ impl State {
         // Until something of the folder is read, the rows are those of the one before.
         let entry = self.entries.get(index).filter(|_| !self.arriving)?;
         let path = self.here().join(entry.file_name());
+        if self.is_bin() {
+            // Nothing is worked on in there. It can be looked at.
+            self.choose(index, Modifiers::default());
+            self.turn_preview();
+            return None;
+        }
         if self.leads_on(entry) { self.go(path) } else { Some(Ask::Open(path)) }
+    }
+
+    /// What Enter does: opens the entry under the cursor, or in the Recycle Bin puts back what is chosen.
+    fn press_enter(&mut self) -> Option<Ask> {
+        if self.is_bin() {
+            self.put_back();
+            return None;
+        }
+        self.cursor.and_then(|cursor| self.open(cursor))
     }
 
     /// Whether `entry` opens in the window: a folder, or an archive that is not in another one.
     fn leads_on(&self, entry: &Entry) -> bool {
-        entry.folder || self.is_archive(entry)
+        !self.is_bin() && (entry.folder || self.is_archive(entry))
     }
 
     fn is_archive(&self, entry: &Entry) -> bool {
-        self.config.view.archives && !self.archived && !entry.folder && names::archive_stem(&entry.name).is_some()
+        self.config.view.archives && !self.is_shut() && !entry.folder && names::archive_stem(&entry.name).is_some()
     }
 
     /// Whether nothing can be changed here, which is said then.
     fn is_closed(&mut self) -> bool {
-        if self.archived {
-            self.notice = Some(files_services::CLOSED.into());
+        let words = if self.is_bin() { files_services::BINNED } else { files_services::CLOSED };
+        if self.is_shut() {
+            self.notice = Some(words.into());
         }
-        self.archived
+        self.is_shut()
     }
 
     /// The left button came down on `target`, for the `clicks`th time in a row.
@@ -1501,7 +1528,7 @@ impl State {
                 self.turn_page(if *next { 1 } else { -1 });
                 return None;
             }
-            Target::PreviewOpen => return self.cursor.and_then(|cursor| self.open(cursor)),
+            Target::PreviewOpen => return self.press_enter(),
             Target::PreviewClose => {
                 if self.looks_over() {
                     self.close_preview();
@@ -1539,8 +1566,7 @@ impl State {
             return None;
         }
         if let Target::Line(line) = *target {
-            self.choose_line(line);
-            return None;
+            return self.choose_line(line);
         }
         if matches!(target, Target::Picker | Target::Menu) {
             return None;
@@ -1660,8 +1686,11 @@ impl State {
         if let (true, ask) = self.typing_key(key, held) {
             return ask;
         }
-        if self.picking_key(key, held) || self.menu_key(key, held) {
+        if self.picking_key(key, held) {
             return None;
+        }
+        if let (true, ask) = self.menu_key(key, held) {
+            return ask;
         }
         if let (true, ask) = self.search_key(key, held) {
             return ask;
@@ -1753,7 +1782,7 @@ impl State {
                 self.pick_columns(None);
                 return None;
             }
-            (vk::I, _) if held.ctrl && held.shift => return (!self.archived).then(|| Ask::Sizes(self.folder_meant())),
+            (vk::I, _) if held.ctrl && held.shift => return (!self.is_shut()).then(|| Ask::Sizes(self.folder_meant())),
             (vk::I, _) if held.ctrl => return self.count(),
             (vk::A, _) if held.ctrl => {
                 self.area = Area::List;
@@ -1789,7 +1818,7 @@ impl State {
                     (vk::MENU, _) => self.show_actions(At::Cursor),
                     (vk::F10, _) if held.shift => self.show_actions(At::Cursor),
                     (vk::ENTER, Some(cursor)) if held.ctrl => return self.open_beside(cursor),
-                    (vk::ENTER, Some(cursor)) => return self.open(cursor),
+                    (vk::ENTER, _) => return self.press_enter(),
                     (vk::HOME, _) | (vk::UP | vk::DOWN | vk::PAGE_UP | vk::PAGE_DOWN, None) => self.put(0, held),
                     (vk::END, _) => self.put(usize::MAX, held),
                     (vk::UP, Some(cursor)) => self.put(self.lines_on(cursor, -1), held),
@@ -1847,10 +1876,7 @@ impl State {
         }
         match self.menu {
             Some(Menu::Lines { line, .. }) => {
-                if ch == ' ' {
-                    self.choose_line(line);
-                }
-                return None;
+                return if ch == ' ' { self.choose_line(line) } else { None };
             }
             Some(Menu::Actions(_)) => return self.type_action(ch),
             Some(Menu::Programs(_)) => return None,

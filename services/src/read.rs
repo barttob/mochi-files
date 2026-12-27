@@ -79,12 +79,16 @@ pub(crate) fn entry(name: OsString, attributes: u32, size: u64, written: u64, hi
     let folder = attributes & FOLDER != 0;
     let modified = seconds(written);
     let mut entry = Entry::new(name, folder, if folder { 0 } else { size }, modified, is_hidden);
-    // Windows looks for a folder's own icon only when it has one of these marks, and so does this.
-    let own = if folder { attributes & (READ_ONLY | SYSTEM) != 0 } else { OWN_ICON.contains(&entry.extension()) };
-    let here = attributes & ONLINE_ONLY == 0;
-    entry.own_icon = own && here;
-    entry.pictured = !folder && here && PICTURED.contains(&entry.extension());
+    (entry.own_icon, entry.pictured) = pictures(&entry, attributes);
     Some(entry)
+}
+
+/// Whether one with these marks may have an icon of its own, and a picture of what is in it.
+pub(crate) fn pictures(entry: &Entry, attributes: u32) -> (bool, bool) {
+    // Windows looks for a folder's own icon only when it has one of these marks, and so does this.
+    let own = if entry.folder { attributes & (READ_ONLY | SYSTEM) != 0 } else { OWN_ICON.contains(&entry.extension()) };
+    let here = attributes & ONLINE_ONLY == 0;
+    (own && here, !entry.folder && here && PICTURED.contains(&entry.extension()))
 }
 
 /// A time of Windows' in seconds since 1970-01-01.

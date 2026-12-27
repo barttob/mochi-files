@@ -117,6 +117,8 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `rename` | `F2` | another name, or names for several |
 | `delete` | `Delete` | into the Recycle Bin |
 | `delete_for_good` | `Shift+Delete` | for good, after a question |
+| `put_back` | none | in the Recycle Bin: put what is chosen back to where it was; Enter does it too |
+| `empty_bin` | none | in the Recycle Bin: delete everything in it for good, after a question |
 | `add_to_pocket` | none | put into Mochi Shell's Pocket |
 | `pin_to_box` | none | pin a program or folder to Mochi Shell's Box |
 | `keep` | `Ctrl+Shift+D` | keep the folder in the sidebar |
@@ -136,6 +138,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `path` | `Ctrl+L` | type a path (Alt+D does too) |
 | `up` | `Alt+Up` | the folder above |
 | `back` | `Alt+Left` | back |
+| `recycle_bin` | none | show the Recycle Bin |
 | `forward` | `Alt+Right` | forward |
 | `sort_name` | none | sort; again turns the order round |
 | `sort_modified` | none | the same by date |

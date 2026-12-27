@@ -71,6 +71,15 @@ impl History {
         }
     }
 
+    /// The bin has the file with this number at `kept` from now on.
+    pub(super) fn keeps(&mut self, id: Id, kept: &Path) {
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            if let Done::Binned(all) | Done::PutBack(all) = &mut step.done {
+                all.iter_mut().filter(|one| one.id == id).for_each(|one| one.kept = kept.into());
+            }
+        }
+    }
+
     /// Keeps what `turn` is told from now on, for `take`.
     pub(super) fn note(&mut self) {
         self.turned = Some(Vec::new());
@@ -130,7 +139,7 @@ impl Touch {
                 let to = into.join(archive::pack::name(paths, into));
                 files(paths.iter().chain([&to]).map(PathBuf::as_path))
             }
-            Job::Delete { paths, .. } => files(paths.iter().map(PathBuf::as_path)),
+            Job::Delete { paths, .. } | Job::PutBack(paths) => files(paths.iter().map(PathBuf::as_path)),
             Job::Copy { paths, into } | Job::Move { paths, into, .. } => brings(paths, into),
         })
     }

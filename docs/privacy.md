@@ -24,7 +24,7 @@ Explorer.
 Copying or cutting files, or their paths, puts the paths on Windows' clipboard, where every program can read them. Mochi Files reads the clipboard only when
 you paste.
 
-Deleted files are in Windows' Recycle Bin. Mochi Files keeps no list of them once its window is closed.
+Deleted files are in Windows' Recycle Bin. Mochi Files reads that list on this PC while you look at the bin, and keeps none of it.
 
 ## What it reads besides the folders you open
 

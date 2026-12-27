@@ -46,7 +46,10 @@ fn main() -> ExitCode {
     }
     let done = match role {
         Role::Window { folder, config, exit_after_ms, new_window, alone, instead } => {
-            let folder = folder.map(|folder| std::path::absolute(&folder).unwrap_or(folder));
+            let folder = folder.map(|folder| match std::path::absolute(&folder) {
+                Ok(whole) if !files_core::bin::is(&folder) => whole,
+                _ => folder,
+            });
             let beside = new_window || alone;
             let name = hand::name(config.as_deref());
             // Before the folder is handed over: whoever wants a file shown looks for the window at once.

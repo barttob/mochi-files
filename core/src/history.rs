@@ -19,11 +19,16 @@ impl History {
         &self.here
     }
 
+    /// The folder that holds this one. What is no path, as the Recycle Bin, is in none.
+    fn above(&self) -> Option<&Path> {
+        self.here.parent().filter(|above| !above.as_os_str().is_empty())
+    }
+
     pub fn can_go(&self, step: Step) -> bool {
         match step {
             Step::Back => !self.back.is_empty(),
             Step::Forward => !self.forward.is_empty(),
-            Step::Up => self.here.parent().is_some(),
+            Step::Up => self.above().is_some(),
         }
     }
 
@@ -52,7 +57,7 @@ impl History {
             Step::Back => (&mut self.back, &mut self.forward),
             Step::Forward => (&mut self.forward, &mut self.back),
             Step::Up => {
-                let Some(parent) = self.here.parent().map(Path::to_path_buf) else { return false };
+                let Some(parent) = self.above().map(Path::to_path_buf) else { return false };
                 return self.go(parent);
             }
         };

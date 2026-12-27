@@ -41,7 +41,9 @@ pub(super) fn what(paths: &[PathBuf]) -> String {
 impl State {
     /// Deletes what is chosen: into the bin, or `for_good` after a question.
     pub(super) fn delete(&mut self, for_good: bool) {
-        if self.is_closed() {
+        // What is in the bin can only go for good.
+        let for_good = for_good || self.is_bin();
+        if self.archived && self.is_closed() {
             return;
         }
         if self.arriving {
@@ -69,7 +71,7 @@ impl State {
         self.end_naming();
         self.let_go();
         (self.typing, self.picking, self.menu) = (None, None, None);
-        self.question = Some(Question { what: what(paths), job, more, line: 0 });
+        self.question = Some(Question { what: self.called(paths), job, more, line: 0 });
     }
 
     /// Takes the answer: only the second one deletes.

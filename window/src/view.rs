@@ -1640,7 +1640,7 @@ impl Draw<'_> {
             let room = RectF::new(x, rect.y, (rect.right() - INSET - x).max(0.0), rect.h);
             match shape {
                 Some(shape) => {
-                    let title = shape.column.title();
+                    let title = state.heading(shape.column);
                     if shape.shown {
                         self.icon(RectF::new(rect.x + INSET, rect.y, ICON, rect.h), glyph::CHECK, 13.0, p.accent);
                     }
@@ -1698,9 +1698,9 @@ impl Draw<'_> {
                 self.fill(RectF::new(x - 6.0, rect.y + 3.0, width, rect.h - 6.0), 6.0, p.raised.with_alpha(28));
             }
             let colour = if used || moving || self.hovers(&target) { p.text } else { p.text_muted };
-            self.text(RectF::new(x, rect.y, width, rect.h), column.title(), TextSize::Caption, colour);
+            self.text(RectF::new(x, rect.y, width, rect.h), state.heading(column), TextSize::Caption, colour);
             if used {
-                let after = self.measure.text(column.title(), &self.font(TextSize::Caption)).0 + 4.0;
+                let after = self.measure.text(state.heading(column), &self.font(TextSize::Caption)).0 + 4.0;
                 let arrow = if state.order.descending { glyph::ARROW_DOWN } else { glyph::ARROW_UP };
                 self.icon(RectF::new(x + after, rect.y, 12.0, rect.h), arrow, 9.0, p.accent);
             }
@@ -1806,7 +1806,7 @@ impl Draw<'_> {
                 let (size, colour) =
                     if column == Column::Name { (TextSize::Body, p.text) } else { (TextSize::Caption, p.text_muted) };
                 let colour = if name || column != Column::Name { colour } else { p.text_muted };
-                if let Some(folder) = entry.folder_below().filter(|_| column == Column::Name) {
+                if let Some(folder) = entry.elsewhere().filter(|_| column == Column::Name) {
                     // Where it was found, as far as its name leaves room.
                     let after = self.measure.text(&text, &self.font(size)).0 + 14.0;
                     let room = RectF::new(x + after, rect.y, width - 6.0 - after, rect.h);
@@ -1876,6 +1876,10 @@ impl Draw<'_> {
             }
         } else if state.may_try_again() {
             self.link(&mut room, state.again_words(), "Ctrl+R", Target::Again, FOOT);
+        } else if let Some(action) = state.offered_in_bin() {
+            let need = self.measure.text(&text, &self.font(TextSize::Caption)).0 + INSET;
+            let (words, key) = (state.action_words(action), state.key_words(action));
+            self.link(&mut room, &words, &key, Target::Act(action), need);
         } else if state.notice.is_none() && state.chosen.uncounted > 0 {
             // Only where the words leave room for it.
             let words = if state.chosen.count == 1 { "Count its size" } else { "Count their size" };
@@ -1992,12 +1996,19 @@ pub fn summary(state: &State) -> String {
     let chosen = state.chosen;
     let what = match chosen.count {
         0 if state.archived => return format!("{count}   ·   In an archive: they can be copied out, not changed"),
+        0 if state.is_bin() && !state.entries.is_empty() => {
+            return format!("{count}   ·   They are deleted, and can be put back");
+        }
         0 => return count,
         1 => {
             // Nearly always the one under the cursor; the whole list is long to go through for each frame.
             let cursor = state.cursor.and_then(|cursor| state.entries.get(cursor)).filter(|entry| entry.chosen);
             let only = cursor.or_else(|| state.entries.iter().find(|entry| entry.chosen));
-            only.map_or(String::new(), |entry| entry.file_name().to_string_lossy().into_owned())
+            // One in the bin by the name it had.
+            only.map_or(String::new(), |entry| match entry.home {
+                Some(_) => entry.name.clone(),
+                None => entry.file_name().to_string_lossy().into_owned(),
+            })
         }
         chosen => format!("{chosen} chosen"),
     };
@@ -2017,6 +2028,7 @@ fn place_glyph(place: &Place) -> char {
     match place.name.as_str() {
         _ if place.group == Group::Drive => glyph::DRIVE,
         _ if place.group == Group::Favourite => glyph::FOLDER,
+        _ if files_core::bin::is(&place.path) => glyph::DELETE,
         "Home" => glyph::HOME,
         "Desktop" => glyph::SCREEN,
         "Downloads" => glyph::DOWNLOAD,
@@ -2035,7 +2047,7 @@ fn action_glyph(action: Action) -> char {
         Action::CopyPath => glyph::LINK,
         Action::Unpack | Action::Pack => ARCHIVE,
         Action::Rename | Action::NameTab => glyph::EDIT,
-        Action::Delete | Action::DeleteForGood => glyph::DELETE,
+        Action::Delete | Action::DeleteForGood | Action::EmptyBin | Action::Bin => glyph::DELETE,
         Action::Preview | Action::PreviewBeside | Action::PreviewWider | Action::PreviewNarrower => glyph::PICTURE,
         Action::Update => glyph::DOWNLOAD,
         Action::Pocket => glyph::POCKET,
@@ -2049,7 +2061,7 @@ fn action_glyph(action: Action) -> char {
         Action::Terminal => glyph::TERMINAL,
         Action::Paste => glyph::PASTE,
         Action::NewFolder => glyph::FOLDER,
-        Action::Undo | Action::Tidy => glyph::UNDO,
+        Action::Undo | Action::Tidy | Action::PutBack => glyph::UNDO,
         Action::Redo => glyph::REDO,
         Action::ChooseAll => glyph::CHECKLIST,
         Action::Refresh => glyph::REFRESH,
@@ -2375,6 +2387,20 @@ pub fn samples() -> Vec<(&'static str, State)> {
     r"~\Pictures\K".chars().for_each(|ch| _ = typing.type_char(ch, std::time::Instant::now()));
     typing.offered(r"~\Pictures\", ["Kyoto", "Kyoto 2024", "Kobe, two days"].map(String::from).into());
     typing.typing.as_mut().expect("just opened").offer = Some(1);
+    let mut bin = State::new(files_core::bin::PLACE.into());
+    bin.places.clone_from(&list.places);
+    let own = bin.places.iter().take_while(|place| place.group == Group::Own).count();
+    bin.places.insert(own, place(files_core::bin::PLACE.into(), files_core::bin::NAME, Group::Own));
+    let binned = |was: &str, folder, size, days: i64| {
+        let kept = format!(r"C:\$Recycle.Bin\S-1-5-21\$R{days}").into();
+        Entry::binned(std::path::Path::new(was), kept, folder, size, 1_798_200_000 - days * day)
+    };
+    bin.listed(Ok(vec![
+        binned(r"C:\Users\mochi\Pictures\Kyoto\blurred.jpg", false, 3_100_000, 0),
+        binned(r"D:\old project", true, 48_000_000, 2),
+        binned(r"C:\Users\mochi\Documents\draft 3.docx", false, 61_000, 5),
+    ]));
+    bin.press(&Target::Row(1), 1, Modifiers::default());
     let mut archive = State::new(r"C:\Users\mochi\Downloads\Kyoto.zip".into());
     archive.places.clone_from(&list.places);
     archive.archived = true;
@@ -2419,6 +2445,7 @@ pub fn samples() -> Vec<(&'static str, State)> {
         ("typing", typing),
         ("search", search),
         ("archive", archive),
+        ("bin", bin),
         ("empty", empty),
         ("gone", gone),
     ]

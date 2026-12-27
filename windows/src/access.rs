@@ -7,7 +7,9 @@ use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WIN32_ERROR};
-use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo,
+};
 use windows::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorControl, GetTokenInformation, LookupAccountSidW,
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SID_NAME_USE, TOKEN_INFORMATION_CLASS,
@@ -133,6 +135,19 @@ impl User {
     pub(crate) fn sid(&self) -> PSID {
         // SAFETY: once filled, it begins with a pointer into it, in TOKEN_USER and in TOKEN_OWNER.
         unsafe { *self.0.as_ptr().cast::<PSID>() }
+    }
+
+    /// The same as text, `S-1-…`.
+    pub(crate) fn text(&self) -> io::Result<String> {
+        let mut text = PWSTR::null();
+        // SAFETY: the string is ended by a 0, and freed once it was copied.
+        unsafe {
+            ConvertSidToStringSidW(self.sid(), &mut text)
+                .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xFFFF))?;
+            let copy = text.to_string();
+            LocalFree(Some(HLOCAL(text.0.cast())));
+            copy.map_err(io::Error::other)
+        }
     }
 }
 

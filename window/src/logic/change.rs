@@ -188,6 +188,7 @@ impl State {
             }
             Told::Restored { back, problem } => {
                 self.notice = problem.or(self.notice.take());
+                self.say_back(&back.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>());
                 self.restored(back);
                 // Those further down are not shown again by that.
                 self.query().is_some().then(|| self.refresh())

@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use files_core::bin;
 use files_core::entry::{Order, sort};
 use files_core::typed;
 use files_windows::known::{self, Known};
@@ -25,6 +26,8 @@ fn path(text: &str, here: &Path) -> Option<PathBuf> {
         let (name, below) = text.split_once(['\\', '/']).unwrap_or((&text, ""));
         return Some(known::named(name)?.join(below));
     }
+    // Nothing is in the Recycle Bin by a path that can be typed.
+    let here = if bin::is(here) { &home } else { here };
     // `C:` alone would be the folder this process has on that drive.
     let bare = text.len() == 2 && text.ends_with(':');
     let path = here.join(if bare { text + r"\" } else { text });
@@ -49,6 +52,9 @@ fn in_archive(path: &Path) -> Option<Found> {
 /// Looks where `text` leads. Asks the disk or a server.
 pub(crate) fn find(text: &str, here: &Path) -> Result<Found, String> {
     let nothing = || format!("There is no folder or file {}", text.trim());
+    if bin::is(Path::new(text.trim())) {
+        return Ok(Found { folder: bin::PLACE.into(), name: None });
+    }
     let path = path(text, here).ok_or_else(nothing)?;
     if let Some(found) = in_archive(&path) {
         return Ok(found);
@@ -94,7 +100,8 @@ mod tests {
         assert_eq!(find("C:", &at), folder(r"C:\".into()));
         assert_eq!(find("~", &at), folder(known::folder(Known::Home).unwrap()));
         assert_eq!(find("shell:Downloads", &at), folder(known::folder(Known::Downloads).unwrap()));
-        assert!(find("shell:RecycleBinFolder", &at).is_err() && find("shell:nonsense", &at).is_err());
+        assert_eq!(find("shell:recyclebinfolder ", &at), folder(bin::PLACE.into()));
+        assert!(find("shell:nonsense", &at).is_err() && find("nope", Path::new(bin::PLACE)).is_err());
         assert_eq!(folders("", &at, false), ["sub"]);
         assert_eq!(folders("nope\\", &at, false), [""; 0]);
         archive::tests::make(&at.join("a.zip"), &[("in/b.txt", "")]);
