@@ -166,6 +166,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `name_tab` | `Ctrl+Shift+R` | name the tab |
 | `new_window` | `Ctrl+N` | new window |
 | `jobs` | `Ctrl+J` | what is going on |
+| `finish` | none | put files into place that a copy or a move which was cut off had left beside it |
 | `actions` | `Ctrl+K` | the list of everything |
 | `settings` | `Ctrl+Comma` | the settings window |
 | `as_at_first` | | the sidebar and the bar as they were at first; favourites stay |

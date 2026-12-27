@@ -45,6 +45,10 @@ pub struct Tabs {
     pub day: Day,
     /// This copy can be updated.
     pub updates: bool,
+    /// So many files wait beside their places since a job was cut off.
+    pub unfinished: usize,
+    /// They were seen to just now.
+    pub(super) finished: bool,
     /// Folders are opened with this program instead of Explorer; None when this copy cannot do that.
     pub instead: Option<bool>,
     /// Mochi Shell runs, as far as is known.

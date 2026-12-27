@@ -5,6 +5,7 @@
 mod admin;
 mod board;
 mod bring;
+mod diary;
 mod many;
 mod merge;
 #[cfg(test)]
@@ -34,6 +35,8 @@ use board::Last;
 pub(crate) use board::{Board, Turn};
 use bring::Pair;
 pub use bring::{Answer, Clash, Replace, Reply};
+use diary::Diary;
+pub(crate) use diary::count as unfinished;
 use many::Named;
 use merge::Emptied;
 use pack::Packed;
@@ -109,6 +112,8 @@ pub enum Job {
     /// Undo the last job, and do the last one undone again.
     Undo,
     Redo,
+    /// See to what jobs have left that were cut off.
+    Finish,
     /// This one, by a helper with an administrator's rights, once the user has said yes to Windows.
     AsAdmin(Box<Job>),
 }
@@ -128,7 +133,7 @@ impl Job {
                 archive::is(into) || paths.iter().any(|path| archive::has(path))
             }
             Self::AsAdmin(job) => job.is_closed(),
-            Self::Unpack(_) | Self::PutBack(_) | Self::Undo | Self::Redo => false,
+            Self::Unpack(_) | Self::PutBack(_) | Self::Undo | Self::Redo | Self::Finish => false,
         }
     }
 
@@ -146,7 +151,7 @@ impl Job {
             }
             Self::Unpack(paths) => any(paths),
             Self::AsAdmin(job) => job.is_binned(),
-            Self::PutBack(_) | Self::Undo | Self::Redo => false,
+            Self::PutBack(_) | Self::Undo | Self::Redo | Self::Finish => false,
         }
     }
 
@@ -320,6 +325,8 @@ pub(crate) struct Changer<'a> {
     admin: bool,
     /// What went wrong did so for lack of rights.
     rights: bool,
+    /// Where it is written down what to do if this is cut off.
+    diary: Diary,
 }
 
 /// What went wrong with which file.
@@ -416,6 +423,7 @@ impl<'a> Changer<'a> {
             again: None,
             admin: false,
             rights: false,
+            diary: Diary::default(),
         }
     }
 
@@ -436,6 +444,11 @@ impl<'a> Changer<'a> {
             job if self.rights => Some(Job::AsAdmin(Box::new(job))),
             job => Some(job),
         }
+    }
+
+    /// Writes down in `folder` what it does, for `Job::Finish`, which reads it there.
+    pub(crate) fn writes_down(&mut self, folder: PathBuf) {
+        self.diary = Diary::at(folder);
     }
 
     /// Whether this process has an administrator's rights.
@@ -492,6 +505,7 @@ impl<'a> Changer<'a> {
             Job::Pack { paths, into } => self.pack_all(paths, into),
             Job::Undo => self.undo(let_go),
             Job::Redo => self.redo(let_go),
+            Job::Finish => Ok(self.finish(let_go)),
             // With what rights is not for this to say.
             Job::AsAdmin(job) => return self.run((**job).clone(), let_go),
         };

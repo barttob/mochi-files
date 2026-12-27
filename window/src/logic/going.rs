@@ -8,6 +8,9 @@ use mochi_ui::edit::Modifiers;
 
 use super::{Ask, State, question, vk};
 
+/// What is said of `Job::Finish`.
+const FINISHING: &str = "Finishing";
+
 /// A job that is not over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Going {
@@ -43,6 +46,7 @@ impl Going {
             // One in another makes no sense.
             Job::Undo | Job::AsAdmin(_) => ("Undoing", String::new()),
             Job::Redo => ("Doing again", String::new()),
+            Job::Finish => (FINISHING, "what was cut off".into()),
         };
         Self { number: None, words, what, step: None, waits: false, paused: false, late: false }
     }
@@ -78,6 +82,7 @@ impl Going {
             "Renaming" => "Renamed",
             "Undoing" => "Undone",
             "Doing again" => "Done again",
+            FINISHING => "Finished",
             _ => "Done",
         };
         if self.what.is_empty() { past.into() } else { format!("{past} {}", self.what) }
@@ -99,6 +104,9 @@ impl State {
         let mut going = Going::new(&job);
         if let Job::Delete { paths, .. } | Job::PutBack(paths) = job.inner() {
             going.what = self.called(paths);
+        }
+        if job == Job::Finish {
+            self.tabs.unfinished = 0;
         }
         self.tabs.going.push(going);
         self.tabs.jobs.push(job);
@@ -170,6 +178,7 @@ impl State {
 
     /// This job is over. `told` says what came of it.
     pub fn over(&mut self, number: u64) {
+        self.tabs.finished = self.job(number).is_some_and(|going| going.words == FINISHING);
         self.tabs.going.retain(|going| going.number != Some(number));
         self.no_more_questions(number);
         let left = self.going().count();

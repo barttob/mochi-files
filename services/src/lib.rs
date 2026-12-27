@@ -79,7 +79,12 @@ pub const ADMIN: &str = change::ROLE;
 
 /// `name` is the argument after that.
 pub fn help_admin(name: &str) -> std::io::Result<()> {
-    change::help(name, bin::take, files_windows::change::rename)
+    change::help(name, bin::take, files_windows::change::rename, diary())
+}
+
+/// Where jobs write down what they put beside its place, in case they are cut off.
+fn diary() -> Option<PathBuf> {
+    files_fresh::state_dir().ok().map(|folder| folder.join("unfinished"))
 }
 
 /// How long closing the window waits for a job that is being done, and a job for the window.
@@ -192,9 +197,10 @@ pub enum News {
         below: PathBuf,
         answer: Sender<bool>,
     },
-    /// Said once after the start: the report of a window that ended by itself since the last time, and whether this copy can
-    /// be updated.
+    /// Said once after the start: how many files wait beside their places since a job was cut off, the report of a window that
+    /// ended by itself since the last time, and whether this copy can be updated.
     Begun {
+        unfinished: usize,
         crash: Option<PathBuf>,
         updates: bool,
     },
@@ -667,6 +673,9 @@ impl Desk {
                     let before = number - 1;
                     let mut all = Changer::new(bin::take, rename, &step, &stopped, &ask, &large, board.clone(), before);
                     all.is_admin(elevation::current().is_ok_and(|ours| ours.elevated));
+                    if let Some(folder) = diary() {
+                        all.writes_down(folder);
+                    }
                     let told = all.run(job, &let_go);
                     (told, all.again())
                 }
@@ -694,7 +703,11 @@ impl Desk {
     pub fn begun(&self) {
         self.work("files-fresh", |tell| {
             let installed = install::is_installed_copy();
-            tell(News::Begun { crash: crash::news(), updates: installed && update::public_key().is_some() });
+            let unfinished = diary().map_or(0, |folder| change::unfinished(&folder));
+            // One thing at a time, and files first: the report is told the next time.
+            let crash = if unfinished == 0 { crash::news() } else { None };
+            let updates = installed && update::public_key().is_some();
+            tell(News::Begun { unfinished, crash, updates });
             if installed {
                 update::tidy();
             }

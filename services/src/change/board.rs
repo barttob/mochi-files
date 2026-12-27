@@ -128,6 +128,7 @@ impl Touch {
             Job::AsAdmin(job) => return Self::of(job),
             Job::Undo => return Self::Undo,
             Job::Redo => return Self::Redo,
+            Job::Finish => return Self::All,
             Job::NewFolder(folder) | Job::NewFile(folder) => files([folder.join("New").as_path()]),
             Job::Rename { from, to } => files([from.as_path(), to]),
             Job::RenameAll(pairs) => files(pairs.iter().flat_map(|(from, to)| [from.as_path(), to])),

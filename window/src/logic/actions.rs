@@ -100,6 +100,8 @@ pub enum Action {
     NameTab,
     NewWindow,
     Jobs,
+    /// Sees to what was cut off.
+    Finish,
     Update,
     Settings,
     /// The sidebar and the bar are arranged as at first.
@@ -111,7 +113,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 68] = [
+const ALL: [Action; 69] = [
     Action::Open,
     Action::PutBack,
     Action::Preview,
@@ -176,6 +178,7 @@ const ALL: [Action; 68] = [
     Action::NameTab,
     Action::NewWindow,
     Action::Jobs,
+    Action::Finish,
     Action::Settings,
     Action::Tidy,
     Action::Update,
@@ -288,6 +291,7 @@ impl Action {
             Self::NameTab => "name_tab",
             Self::NewWindow => "new_window",
             Self::Jobs => "jobs",
+            Self::Finish => "finish",
             Self::Update => "update",
             Self::Settings => "settings",
             Self::Tidy => "as_at_first",
@@ -368,6 +372,7 @@ impl Action {
             Self::Tidy => "reset arrange order places buttons toolbar hidden show again",
             Self::Settings => "options preferences configure shortcuts keys toml",
             Self::Instead => "default file manager explorer replace win+e windows",
+            Self::Finish => "crash interrupted leftover copying recover resume",
             Self::Jobs => "copying moving progress pause stop",
             _ => "",
         }
@@ -488,6 +493,7 @@ impl State {
             Action::Undo => self.tabs.steps.0 || !self.tabs.going.is_empty(),
             Action::Redo => self.tabs.steps.1 || !self.tabs.going.is_empty(),
             Action::Update => self.tabs.updates,
+            Action::Finish => self.tabs.unfinished > 0,
             Action::Instead => self.tabs.instead.is_some(),
             Action::PreviewWider => self.looks_beside() && self.tabs.aside_now.0 < self.tabs.aside_now.1,
             Action::PreviewNarrower => self.looks_beside() && self.tabs.aside_now.0 > super::ASIDE_LEAST,
@@ -601,6 +607,7 @@ impl State {
             Action::NameTab => "Name this tab",
             Action::NewWindow => "New window on this folder",
             Action::Jobs => "Show what is going on",
+            Action::Finish => "Put files into place that were cut off",
             Action::Update => "Look for a newer version",
             Action::Settings => "Settings",
             Action::Tidy => "Sidebar and bar as at first",
@@ -825,6 +832,10 @@ impl State {
                 None
             }
             (None, Action::Update) => Some(Ask::LookForUpdate),
+            (None, Action::Finish) => {
+                self.ask_for(Job::Finish);
+                None
+            }
             (None, Action::Tidy) => {
                 self.tidy();
                 None

@@ -3,7 +3,7 @@
 //! All questions that can be asked before come before anything is changed. What is replaced goes into the bin, and only once
 //! what replaces it is whole and beside it (docs/decisions/0018-taken-names.md).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -13,6 +13,7 @@ use files_windows::access;
 use files_windows::bin::{self, Fate};
 use files_windows::change::{self, Id, Refused, exact};
 
+use super::diary::Note;
 use super::merge::{self, Emptied};
 use super::{
     Brought, Changer, Done, ERROR_ACCESS_DENIED, ERROR_FILE_TOO_LARGE, ERROR_NOT_SAME_DEVICE, ERROR_PRIVILEGE_NOT_HELD,
@@ -172,6 +173,32 @@ impl Changer<'_> {
         self.brought(passed, emptied, problem)
     }
 
+    /// Brings what a job that was cut off had left. What it had moved beside its place comes from where that says in
+    /// `origins`, and goes back there when this is undone.
+    pub(super) fn bring_left(
+        &mut self,
+        wanted: Vec<Wanted>,
+        moves: bool,
+        origins: &HashMap<PathBuf, PathBuf>,
+        let_go: LetGo,
+    ) -> (Vec<Brought>, Option<String>) {
+        let count = wanted.len();
+        let mut passed = self.bring(wanted, moves, let_go);
+        for (_, pair) in passed.moved.iter_mut().chain(&mut passed.copied) {
+            if let Some(from) = origins.get(&pair.from) {
+                pair.from.clone_from(from);
+            }
+        }
+        if passed.may_go() {
+            self.again = Some(Job::Finish);
+        }
+        let problem = passed.problem(self, count, if moves { "moved" } else { "copied" });
+        let Told::Brought { files, problem } = self.brought(passed, Vec::new(), problem) else {
+            return (Vec::new(), None);
+        };
+        (files, problem)
+    }
+
     /// Unpacks archives, each beside itself.
     pub(super) fn unpack_all(&mut self, paths: &[PathBuf], let_go: LetGo) -> Told {
         let (mut wanted, mut froms, mut problems) = (Vec::new(), Vec::new(), Vec::new());
@@ -237,7 +264,7 @@ impl Changer<'_> {
             if moves {
                 let done = match one.name {
                     // Beside its place first: only what is there for sure may cost another its place.
-                    Name::Replace(old) => self.step_beside(&one, let_go).map(|(at, new)| (at, new, Some(old))),
+                    Name::Replace(old) => self.step_beside(&one, old, let_go).map(|(at, new)| (at, new, Some(old))),
                     _ => self.near(&one, let_go).map(|(to, new)| (to, new, None)),
                 };
                 match done {
@@ -272,9 +299,24 @@ impl Changer<'_> {
                 continue;
             }
             let not = |trouble| copy_problem(&one.from, &one.to, trouble);
+            let waiting = match copy::waiting(&one.to) {
+                Ok(waiting) => waiting,
+                Err(trouble) => {
+                    out.problems.push((i, not(trouble)));
+                    continue;
+                }
+            };
+            self.diary.note(&Note::Copied {
+                waiting: waiting.clone(),
+                from: one.from.clone(),
+                to: one.to.clone(),
+                old: if let Name::Replace(old) = one.name { Some(old) } else { None },
+                free: matches!(one.name, Name::Free),
+                moves,
+            });
             if let Name::Replace(old) = one.name {
-                match plan.make(&one.to, moves, &mut meter) {
-                    Ok(waiting) => {
+                match plan.make(&waiting, moves, &mut meter) {
+                    Ok(()) => {
                         let one = Waits { i, one, id, waiting, moved: None, plan: Some(plan), old };
                         self.queue(&mut waits, one, moves, &mut out, let_go);
                     }
@@ -282,7 +324,7 @@ impl Changer<'_> {
                 }
                 continue;
             }
-            match plan.run(&one.to, matches!(one.name, Name::Free), moves, &mut meter) {
+            match plan.run_at(&waiting, &one.to, matches!(one.name, Name::Free), moves, &mut meter) {
                 Ok((to, new)) => self.copied(i, one.from, id, &plan, (to, new, None), moves, &mut out),
                 Err(trouble) => out.problems.push((i, not(trouble))),
             }
@@ -388,9 +430,13 @@ impl Changer<'_> {
     }
 
     /// Moves a file on its drive beside the place it is to have. Gives where that is.
-    fn step_beside(&self, one: &Wanted, let_go: LetGo) -> Result<(PathBuf, Id), Not> {
+    fn step_beside(&self, one: &Wanted, old: Id, let_go: LetGo) -> Result<(PathBuf, Id), Not> {
         let waiting =
             copy::waiting(&one.to).map_err(|trouble| Not::Problem(copy_problem(&one.from, &one.to, trouble)))?;
+        if let Ok(id) = change::id(&one.from) {
+            let (from, to) = (one.from.clone(), one.to.clone());
+            self.diary.note(&Note::Moved { waiting: waiting.clone(), from, to, id, old });
+        }
         let new = self.shift(&one.from, &waiting, one.expected, let_go);
         new.map(|new| (waiting, new)).map_err(|refused| not_moved(&one.from, &one.to, refused))
     }
@@ -534,6 +580,7 @@ impl Changer<'_> {
             Answer::Skip | Answer::Merge => Err(Not::Skipped),
             Answer::Replace => {
                 let aside = copy::waiting(to).map_err(|trouble| Not::Problem(copy_problem(to, to, trouble)))?;
+                self.diary.note(&Note::Aside { waiting: aside.clone(), to: to.clone() });
                 let id = self.shift(to, &aside, Some(old), let_go).map_err(not)?;
                 Ok(Some(Room::Aside(aside, id)))
             }
@@ -703,7 +750,8 @@ pub(super) fn nowhere(from: &Path, to: &Path, moves: bool) -> Option<String> {
     let into = real(to.parent())?;
     // One that is gone is told so later.
     let data = fs::symlink_metadata(exact(from)).ok()?;
-    if moves && real(from.parent()).as_ref() == Some(&into) {
+    // Under another name it is one that waits beside its place.
+    if moves && from.file_name() == to.file_name() && real(from.parent()).as_ref() == Some(&into) {
         return Some(format!("{} is in this folder already", shown(from)));
     }
     let inside = data.is_dir() && !data.is_symlink() && into.starts_with(real(Some(from))?);
@@ -822,7 +870,8 @@ mod tests {
                     asked.borrow_mut().push((clash.here.name.clone(), clash.others, clash.replace));
                     reply(Answer::Replace, true)
                 };
-                let mut all_of = Changer { ask: &ask, board: Default::default(), again: None, ..base };
+                let mut all_of =
+                    Changer { ask: &ask, board: Default::default(), again: None, diary: Default::default(), ..base };
                 let (files, problem) = brought(all_of.run(job(&folder, moves), &never));
                 assert_eq!((files.len(), problem), (3, None), "{kind} {moves}");
                 let once = [("dir".into(), 0, Replace::ToBin), ("a".into(), 1, Replace::ToBin)];
@@ -882,7 +931,14 @@ mod tests {
                     _ => reply(Answer::Replace, true),
                 };
                 let bin = |paths: &[PathBuf]| paths.iter().map(|_| Fate::NoBin).collect();
-                let mut changer = Changer { ask: &ask, bin, board: Default::default(), again: None, ..base };
+                let mut changer = Changer {
+                    ask: &ask,
+                    bin,
+                    board: Default::default(),
+                    again: None,
+                    diary: Default::default(),
+                    ..base
+                };
                 let (_, problem) = brought(changer.run(job(&folder, true), &never));
                 assert_eq!(all(&folder, "to"), there, "{kind} {answer:?}");
                 let stays = matches!(answer, None | Some(Answer::Skip));

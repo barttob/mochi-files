@@ -414,7 +414,8 @@ mod tests {
                     asked.borrow_mut().push((clash.here.file_name().to_os_string(), clash.others, clash.merge));
                     reply(if clash.merge { Answer::Merge } else { Answer::Replace }, true)
                 };
-                let mut changer = Changer { ask: &ask, board: Default::default(), again: None, ..base };
+                let mut changer =
+                    Changer { ask: &ask, board: Default::default(), again: None, diary: Default::default(), ..base };
                 let (files, problem) = brought(changer.run(job(&folder, moves), &never));
                 assert_eq!(problem, None);
                 assert!(files.contains(&(moves, "x".into())), "so that tabs in it go along: {files:?}");
@@ -589,7 +590,8 @@ mod tests {
         for (kind, base) in [("near", changer()), ("far", far())] {
             let folder = two(&format!("merge-held-{kind}"));
             let ask = merge(Answer::Replace);
-            let mut changer = Changer { ask: &ask, board: Default::default(), again: None, ..base };
+            let mut changer =
+                Changer { ask: &ask, board: Default::default(), again: None, diary: Default::default(), ..base };
             let held = folder.at("from").join(r"x\sub\b");
             let open = fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
             let (_, problem) = brought(changer.run(job(&folder, true), &never));
@@ -661,7 +663,14 @@ mod tests {
             put(&folder.0, &[(r"one\a", "one"), (r"two\a", "two"), (r"to\a", "old")]);
             let ask = |_: Clash| reply(Answer::Replace, true);
             let large = |_: u64, _: &[&Path]| Turn::Now;
-            let mut changer = Changer { ask: &ask, large: &large, board: Default::default(), again: None, ..base };
+            let mut changer = Changer {
+                ask: &ask,
+                large: &large,
+                board: Default::default(),
+                again: None,
+                diary: Default::default(),
+                ..base
+            };
             let paths = vec![folder.at("one").join("a"), folder.at("two").join("a")];
             let (files, problem) = brought(changer.run(Job::Move { paths, into: folder.at("to"), cut: None }, &never));
             assert!(files.len() == 1 && problem.is_some(), "{kind}: {files:?}");
@@ -685,6 +694,7 @@ mod tests {
                 }
                 let ask = merge(Answer::Replace);
                 let mut changer = Changer { ask: &ask, ..changer() };
+                changer.writes_down(folder.at("diary"));
                 let start = std::time::Instant::now();
                 let (_, problem) = brought(changer.run(job(&folder, moves), &never));
                 let done = start.elapsed();

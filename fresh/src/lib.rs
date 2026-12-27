@@ -19,7 +19,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const REPO: &str = "barttob/mochi-files";
 
 /// `%LOCALAPPDATA%\MochiFiles`, where what is kept is.
-fn state_dir() -> io::Result<PathBuf> {
+pub fn state_dir() -> io::Result<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").ok_or_else(|| io::Error::other("LOCALAPPDATA is not set"))?;
     Ok(PathBuf::from(local).join("MochiFiles"))
 }

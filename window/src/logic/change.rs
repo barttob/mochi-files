@@ -51,6 +51,14 @@ impl State {
         }
     }
 
+    /// So many files wait beside their places since a copy or a move was cut off.
+    pub fn cut_off(&mut self, count: usize) {
+        self.tabs.unfinished = count;
+        let what = if count == 1 { "1 file is".into() } else { format!("{count} files are") };
+        self.notice = Some(format!("{what} not in place yet: a copy or move was cut off"));
+        self.tabs.again = self.notice.clone().zip(Some(Again::Job(Job::Finish)));
+    }
+
     /// This window ended by itself the last time, and `report` says what is known of it.
     pub fn crashed(&mut self, report: PathBuf) {
         let words = "Mochi Files ended by itself the last time. What is known of it is on this PC only";
@@ -96,6 +104,7 @@ impl State {
     pub fn again_words(&self) -> &'static str {
         match self.tabs.again {
             Some((_, Again::Job(Job::AsAdmin(_)))) => "Do it as administrator",
+            Some((_, Again::Job(Job::Finish))) => "Put into place",
             Some((_, Again::See(_))) => "Look at the report",
             Some((_, Again::Update(_))) => "Update",
             _ => "Try again",
@@ -175,6 +184,11 @@ impl State {
         match told {
             Told::Stopped => None,
             Told::Brought { files, problem } => {
+                if std::mem::take(&mut self.tabs.finished) && problem.is_none() {
+                    // They may be in folders that nobody sees now.
+                    let what = if files.len() == 1 { "1 file is".into() } else { format!("{} files are", files.len()) };
+                    self.did(format!("{what} in place now. What had not begun to move is still where it was"));
+                }
                 self.notice = problem.or(self.notice.take());
                 self.brought(files)
             }
@@ -375,6 +389,25 @@ mod tests {
         assert!(s.may_update(new));
         s.crashed("report.txt".into());
         assert_eq!(s.press(&Target::Again, 1, NONE), Some(Ask::Open("report.txt".into())));
+    }
+
+    #[test]
+    fn what_was_cut_off_is_finished_from_the_notice_or_the_list_of_actions() {
+        let mut s = state();
+        assert!(!s.can(Action::Finish));
+        s.cut_off(2);
+        assert!(
+            s.may_try_again() && s.again_words() == "Put into place" && s.notice.as_ref().unwrap().contains("2 files")
+        );
+        s.press(&Target::Row(0), 1, NONE);
+        assert!(!s.may_try_again() && s.can(Action::Finish), "it is not lost with the notice");
+        s.act(Action::Finish);
+        assert_eq!((s.jobs(), s.can(Action::Finish)), (vec![Job::Finish], false));
+        s.numbered(1);
+        s.over(1);
+        let file = files_services::Brought { from: None, to: r"D:\elsewhere\x.txt".into(), entry: entry("x.txt") };
+        s.told(Told::Brought { files: vec![file], problem: None });
+        assert!(s.is_glad() && s.notice.as_ref().unwrap().starts_with("1 file is in place now"));
     }
 
     #[test]

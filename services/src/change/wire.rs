@@ -261,7 +261,8 @@ kinds! {
         10 Unpack(paths),
         11 Pack { paths, into },
         12 PutBack(paths),
-        13 DeleteCopies { paths, for_good, all }
+        13 DeleteCopies { paths, for_good, all },
+        14 Finish
     }
     Told {
         0 Made { path, entry, fresh },

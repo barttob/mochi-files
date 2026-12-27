@@ -157,25 +157,36 @@ impl Plan {
     /// that fails, the copy is taken away again. `moved` when the original is to go: then the copy passes for it, is on
     /// the drive and not on its way there, and has every byte.
     pub(crate) fn run(&self, to: &Path, free: bool, moved: bool, meter: &mut Meter) -> Result<(PathBuf, Id), Trouble> {
+        self.run_at(&waiting(to)?, to, free, moved, meter)
+    }
+
+    /// The same by way of `waiting`, a name beside `to` that is free.
+    pub(crate) fn run_at(
+        &self,
+        waiting: &Path,
+        to: &Path,
+        free: bool,
+        moved: bool,
+        meter: &mut Meter,
+    ) -> Result<(PathBuf, Id), Trouble> {
         if !free && fs::symlink_metadata(exact(to)).is_ok() {
             return Err(at(to)(io::ErrorKind::AlreadyExists.into()));
         }
-        let waiting = self.make(to, moved, meter)?;
-        settle(&waiting, to, free, self.is_folder()).inspect_err(|_| {
+        self.make(waiting, moved, meter)?;
+        settle(waiting, to, free, self.is_folder()).inspect_err(|_| {
             // Only what was made here just now.
-            let _ = erase(&waiting);
+            let _ = erase(waiting);
         })
     }
 
-    /// Copies it beside `to`, whole, under the name that this gives. When that fails, there is nothing.
-    pub(crate) fn make(&self, to: &Path, moved: bool, meter: &mut Meter) -> Result<PathBuf, Trouble> {
-        let waiting = waiting(to)?;
+    /// Copies it to `waiting`, whole. When that fails, there is nothing.
+    pub(crate) fn make(&self, waiting: &Path, moved: bool, meter: &mut Meter) -> Result<(), Trouble> {
         let mut made = false;
-        let done = self.fill(&waiting, moved, meter, &mut made);
+        let done = self.fill(waiting, moved, meter, &mut made);
         if done.is_err() && made {
-            let _ = erase(&waiting);
+            let _ = erase(waiting);
         }
-        done.map(|()| waiting)
+        done
     }
 
     fn fill(&self, to: &Path, moved: bool, meter: &mut Meter, made: &mut bool) -> Result<(), Trouble> {

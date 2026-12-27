@@ -226,7 +226,12 @@ fn hear(up: File, down: &Arc<Mutex<File>>, talk: &Talk) -> io::Result<Over> {
 }
 
 /// The helper's whole life: does the one job that it hears through the pipes with this name.
-pub(crate) fn help(name: &str, bin: fn(&[PathBuf]) -> Vec<Fate>, rename: Rename) -> io::Result<()> {
+pub(crate) fn help(
+    name: &str,
+    bin: fn(&[PathBuf]) -> Vec<Fate>,
+    rename: Rename,
+    diary: Option<PathBuf>,
+) -> io::Result<()> {
     let up = Mutex::new(admin::open(&format!("{name}-up"), true)?);
     let mut down = BufReader::new(admin::open(&format!("{name}-down"), false)?);
     let Down::Begin(begin) = Down::take(&mut down)? else { return Err(io::ErrorKind::InvalidData.into()) };
@@ -271,6 +276,9 @@ pub(crate) fn help(name: &str, bin: fn(&[PathBuf]) -> Vec<Fate>, rename: Rename)
     let let_go = |below: &Path| matches!(ask(Up::LetGo(below.into())), Some(Down::LetGo(true)));
     let mut all = Changer::new(bin, rename, &step, &stopped, &clash, &large, board.clone(), number - 1);
     all.admin = true;
+    if let Some(folder) = diary {
+        all.writes_down(folder);
+    }
     let told = all.run(job, &let_go);
     let again = all.again();
     let (undo, redo, turned) = board.history(|history| history.take());
@@ -293,7 +301,7 @@ mod tests {
     fn run(board: &Arc<Board>, number: u64, job: Job, step: &dyn Fn(Step), flow: &Arc<Flow>) -> (Told, Option<Job>) {
         let start = |arguments: &str| {
             let name = arguments.strip_prefix(ROLE).unwrap().trim().to_string();
-            std::thread::spawn(move || help(&name, bin, files_windows::change::rename));
+            std::thread::spawn(move || help(&name, bin, files_windows::change::rename, None));
             Ok(Some(Helper::this()))
         };
         let ask = |clash: Clash| {

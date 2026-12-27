@@ -269,6 +269,7 @@ fn child() {
         let paths = vec![folder.join("from").join("x")];
         (Changer { ask: &ask, ..base }, Job::Move { paths, into: to, cut: None })
     };
+    all.writes_down(folder.join("diary"));
     fs::write(folder.join("begun"), "").unwrap();
     all.run(job, &never);
     fs::write(folder.join("done"), "").unwrap();
@@ -322,7 +323,25 @@ fn kill_amid(torn: &Torn) {
         std::thread::sleep(Duration::from_millis(20));
         (torn.check)(&folder.0, &to, &format!("{name} killed after {when:?} of {all:?}"));
         amid += u32::from(!folder.at("done").exists());
-        waited += u32::from(below(&to).iter().any(|(path, _)| path.to_string_lossy().contains(".copying")));
+        let waits = |to: &Path| {
+            let all = fs::read_dir(to).unwrap().flatten().map(|found| found.path());
+            let folders = [r"x", r"x\sub", r"x\many"].iter().flat_map(|name| fs::read_dir(to.join(name)));
+            let all = all.chain(folders.flatten().flatten().map(|found| found.path()));
+            all.filter(|path| path.to_string_lossy().contains(".copying")).count()
+        };
+        let when = format!("{name} killed after {when:?} of {all:?}, and finished");
+        let diary = folder.at("diary");
+        waited += u32::from(waits(&to) > 0);
+        assert_eq!(super::unfinished(&diary), waits(&to), "each that waits is known: {when}");
+        let base = if name == MERGE_NEAR.name { changer() } else { across() };
+        let mut next = Changer { ask: &|_| panic!("it was answered already"), ..base };
+        next.writes_down(diary.clone());
+        let told = next.run(Job::Finish, &never);
+        assert!(matches!(&told, Told::Brought { problem: None, .. }), "{told:?}: {when}");
+        (torn.check)(&folder.0, &to, &when);
+        assert_eq!((waits(&to), super::unfinished(&diary)), (0, 0), "{when}");
+        let from = folder.at("from");
+        assert!((torn.new)().iter().all(|file| is_whole(&from, file) || is_whole(&to, file)), "{when}");
     }
     sweep(&std::env::temp_dir(), since);
     sweep(Other::new("sweep").at("").as_path(), since);

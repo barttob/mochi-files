@@ -17,7 +17,7 @@ Follows [0018](0018-taken-names.md), which left this out until it was missed.
 ## Files are replaced together
 
 The bin takes 100 ms to begin, for one file or for many. Up to 100 files wait beside their places (`notes.txt.copying`), whole, until those that they replace are in the bin together. If the PC loses its power just then, some have
-that name: nothing is lost, but nobody gives them the right one.
+that name: nothing is lost, and they get the right one at the next start ([0048](0048-cut-off.md)).
 
 | Merging 1,000 small files in 10 folders, on one SSD | Copied | Moved |
 | --- | --- | --- |

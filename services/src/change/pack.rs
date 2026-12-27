@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use files_windows::change::{self, Id};
 
 use super::bring::{copy_problem, stopped};
+use super::diary::Note;
 use super::{Brought, Changer, Done, Job, Problem, Told, Turn, entry};
 use crate::archive::pack::{self, Load};
-use crate::copy::Meter;
+use crate::copy::{self, Meter};
 
 /// An archive that was made.
 #[derive(Clone, Debug)]
@@ -45,7 +46,9 @@ impl Changer<'_> {
             Turn::Stopped => return Err(stopped(to)),
         }
         let mut meter = Meter::new(load.cost(), self.step, self.stopped);
-        let (to, id) = load.run(to, &mut meter).map_err(problem)?;
+        let waiting = copy::waiting(to).map_err(problem)?;
+        self.diary.note(&Note::Packed { waiting: waiting.clone() });
+        let (to, id) = load.run(&waiting, to, &mut meter).map_err(problem)?;
         let links = match load.links {
             0 => None,
             1 => Some("A link was left out: only files and folders are packed".into()),

@@ -2097,7 +2097,7 @@ fn action_glyph(action: Action) -> char {
         Action::Paste => glyph::PASTE,
         Action::NewFolder => glyph::FOLDER,
         Action::Undo | Action::Tidy | Action::PutBack => glyph::UNDO,
-        Action::Redo => glyph::REDO,
+        Action::Redo | Action::Finish => glyph::REDO,
         Action::ChooseAll | Action::ChooseBy | Action::ChooseOthers | Action::ChooseCopies => glyph::CHECKLIST,
         Action::Hidden => glyph::HIDE,
         Action::Refresh => glyph::REFRESH,

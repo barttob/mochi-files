@@ -791,7 +791,10 @@ pub(crate) mod tests {
         let start = std::time::Instant::now();
         let load = pack::Load::new(&[var("MOCHI_MEASURE")], &|| false).map_err(|trouble| trouble.error).unwrap();
         let meter = &mut Meter::new(load.cost(), &|_| {}, &|| false);
-        let (path, _) = load.run(&var("MOCHI_INTO"), meter).map_err(|trouble| (trouble.path, trouble.error)).unwrap();
+        let (path, _) = load
+            .run(&crate::copy::waiting(&var("MOCHI_INTO")).unwrap(), &var("MOCHI_INTO"), meter)
+            .map_err(|trouble| (trouble.path, trouble.error))
+            .unwrap();
         let size = fs::metadata(&path).unwrap().len();
         println!("{:?}: {} bytes in {}", start.elapsed(), size, path.display());
     }

@@ -716,8 +716,11 @@ impl Files {
                     self.peek(Some(format!("Mochi Files asks: {} is there already", clash.here.name)));
                     self.state.clash(job, clash);
                 }
-                News::Begun { crash, updates } => {
+                News::Begun { unfinished, crash, updates } => {
                     self.state.tabs.updates = updates;
+                    if unfinished > 0 {
+                        self.state.cut_off(unfinished);
+                    }
                     if let Some(report) = crash {
                         self.state.crashed(report);
                     }

@@ -121,6 +121,8 @@ reports and the privacy page are there.
 - [x] Cancelled at every moment that it can be, 1,000 times: each file is whole at one end or the other
 - [x] The process killed at a moment all through it, 100 times: the same
     - [x] Also while folders are merged
+    - [x] What waits beside its place then is put there at the next start ([0048](docs/decisions/0048-cut-off.md))
+        - [ ] Tried with the power going, a stick and a server
     - [x] Both between two real drives, two SSDs with NTFS (`MOCHI_OTHER`)
 - [ ] The target full, unplugged, FAT32 with a 5 GB file (needs a stick, or an administrator for a disk in a file)
 - [x] Copies equal their originals in contents, dates, attributes and streams, folders' own streams too

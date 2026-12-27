@@ -80,16 +80,15 @@ impl Load {
         self.all.iter().map(|one| one.size + copy::EACH).sum()
     }
 
-    /// Makes the archive at `to`, or under the next free name. Gives the name it has and which file it is. When that fails,
+    /// Makes the archive at `to`, or under the next free name, by way of `waiting`, a free one beside it. Gives the name it has and which file it is. When that fails,
     /// there is nothing.
-    pub fn run(&self, to: &Path, meter: &mut Meter) -> Result<(PathBuf, Id), Trouble> {
-        let waiting = copy::waiting(to)?;
-        let mut file = File::create_new(exact(&waiting)).map_err(at(to))?;
+    pub fn run(&self, waiting: &Path, to: &Path, meter: &mut Meter) -> Result<(PathBuf, Id), Trouble> {
+        let mut file = File::create_new(exact(waiting)).map_err(at(to))?;
         let done = self.fill(&mut file, to, meter);
         drop(file);
-        done.and_then(|()| copy::settle(&waiting, to, true, false)).inspect_err(|_| {
+        done.and_then(|()| copy::settle(waiting, to, true, false)).inspect_err(|_| {
             // Only what was made here just now.
-            let _ = erase(&waiting);
+            let _ = erase(waiting);
         })
     }
 
