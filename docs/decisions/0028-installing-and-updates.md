@@ -13,6 +13,9 @@ addresses are taken over with their tests. This is where a file explorer differs
   come back. Looking once a day is a setting, off at first.
 - **Only what is signed is run.** The release has a small file with version, address, size and checksum, and its signature by a key of this program's own. The address must be
   one of this repository's releases. Without a public key in `fresh/update-key.txt` nothing is looked for.
+- **The signing key stays on the PC of whoever makes releases.** `scripts/release.ps1 -Publish` builds and signs there, pushes the files on a branch of their own and the tag, and
+  `.github/workflows/release.yml` looks whether they belong together and the checks have passed, publishes them and deletes the branch. So GitHub never has the key, as it has the shell's.
+  The price: whoever makes a release needs that PC, and what is published was not built where everyone can look.
 - **Removing asks what to do with settings, and keeps them unless told.** The keyboard is on "Cancel".
 - **A crash is written down on this PC and said at the next start,** with the report one key away. Nothing sends it. Reports of helpers are kept but not said: nobody has seen
   them end. The last 20 stay.
@@ -30,7 +33,7 @@ With folders for settings and programs of its own, but Windows' real Start menu 
 made from outside (a thread at an address that is none) and the notice after it, an update with a window open, then closed, removing with the settings. Nothing was left. A release signed
 with a trial key, and looking for one where there is none.
 
-Not tried: an update from GitHub, since there is no repository there yet; a PC that has never seen it; Narrator.
+Not tried: an update from GitHub to a newer version, since 0.1.0 is the first; a PC that has never seen it; Narrator.
 
 ## Known
 

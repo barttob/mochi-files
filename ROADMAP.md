@@ -15,6 +15,8 @@ written. What a finished change needs is in [AGENTS.md](AGENTS.md#a-change-is-fi
 | 7 | Archives, settings window, layouts | 0.6 |
 | 8 | Finish | 1.0 |
 
+The first release was 0.1.0, with what is ticked in phases 0 to 7.
+
 Nothing that changes files goes out before phase 3's tests pass. Nobody else gets the program before the installer, crash
 reports and the privacy page are there.
 
@@ -139,7 +141,7 @@ reports and the privacy page are there.
 ### Before others get it
 - [x] Installer and uninstaller for one user, signed updates after a click, local crash reports (from `reference/tools/fresh/`,
       with this program's own names and **its own signing key**)
-    - [ ] The key made by whoever makes releases (`scripts/release.ps1`), and the repository on GitHub
+    - [x] The key made by whoever makes releases (`scripts/release.ps1`), and the repository on GitHub
     - [ ] One update seen from end to end, from GitHub
     - [ ] The setup program tried on a PC that has never seen it, where Windows warns of programs without a certificate
 - [x] `docs/privacy.md` is true

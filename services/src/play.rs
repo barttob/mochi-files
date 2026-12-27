@@ -213,7 +213,27 @@ pub fn help() -> io::Result<()> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
-        if !silent && player.as_ref().is_some_and(Player::is_deaf) {
+        let Some(now) = &mut player else { continue };
+        let mut deaf = false;
+        while let Some(heard) = now.heard() {
+            if heard == Heard::Failed {
+                // For whoever starts it by hand.
+                eprintln!("{}", now.problem());
+                deaf = !silent && now.is_deaf();
+                if deaf {
+                    break;
+                }
+            }
+            say(
+                &mut out,
+                &match heard {
+                    Heard::Ready => Told::Ready(now.length().unwrap_or(0.0)),
+                    Heard::Ended => Told::Ended,
+                    Heard::Failed => Told::Failed,
+                },
+            )?;
+        }
+        if deaf {
             // Without speakers a film can still be seen.
             silent = true;
             player = begin(&open, silent);
@@ -221,28 +241,14 @@ pub fn help() -> io::Result<()> {
                 let _ = player.go_to(from);
                 let _ = if plays { player.play() } else { Ok(()) };
             }
+            continue;
         }
-        let Some(player) = &mut player else { continue };
-        while let Some(heard) = player.heard() {
-            if heard == Heard::Failed {
-                // For whoever starts it by hand.
-                eprintln!("{}", player.problem());
-            }
-            say(
-                &mut out,
-                &match heard {
-                    Heard::Ready => Told::Ready(player.length().unwrap_or(0.0)),
-                    Heard::Ended => Told::Ended,
-                    Heard::Failed => Told::Failed,
-                },
-            )?;
-        }
-        if let Ok(Some(image)) = player.picture(most) {
+        if let Ok(Some(image)) = now.picture(most) {
             say(&mut out, &Told::Picture(image))?;
         }
         if last.elapsed() >= TELL {
             last = Instant::now();
-            say(&mut out, &Told::At(player.at()))?;
+            say(&mut out, &Told::At(now.at()))?;
         }
     }
 }

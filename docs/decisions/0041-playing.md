@@ -19,6 +19,7 @@ Follows [0029](0029-preview.md), which left this out because it needs a player o
   everything else.
 - **The graphics card decodes** when there is one. Without, the processor does.
 - The file is read through a stream of ours, so any name works, and it can be renamed, moved and deleted while it plays.
+- **On a PC with nothing that makes a sound** Windows' engine refuses at first. The helper then opens the file once more as muted, so a film can be seen. A song cannot be played there.
 - `mfplat.dll` is loaded by the helper alone; linked, every start of the window would load it.
 
 ## Instead of
