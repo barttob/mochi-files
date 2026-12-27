@@ -6,10 +6,16 @@ use std::process::{Command, Stdio};
 
 use files_services::play::ROLE;
 
-/// The first thing that the helper says of the file at `path`, and the number after that when it is ready: how long it is.
-fn first(path: &Path) -> (u32, Option<u32>) {
+/// The first thing that the helper says of the file at `path`, and the number after that when it is ready: how long it is. Then
+/// what it writes for whoever starts it by hand.
+fn first(path: &Path) -> ((u32, Option<u32>), String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mochi-files"));
-    command.arg(ROLE).env("MOCHI_FILES_SILENT", "1").stdin(Stdio::piped()).stdout(Stdio::piped());
+    command
+        .arg(ROLE)
+        .env("MOCHI_FILES_SILENT", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
     let units: Vec<u16> = path.to_str().unwrap().encode_utf16().collect();
     let mut order: Vec<u8> = [0, units.len() as u32].into_iter().flat_map(u32::to_le_bytes).collect();
@@ -34,8 +40,8 @@ fn first(path: &Path) -> (u32, Option<u32>) {
     // It ends with the window.
     drop(orders);
     drop(from);
-    child.wait().unwrap();
-    said
+    let why = String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr).into_owned();
+    (said, why)
 }
 
 #[test]
@@ -55,8 +61,11 @@ fn it_says_how_long_a_song_is_and_what_it_cannot_play() {
     let good = folder.join("zażółć 🍡 #1 50%20.wav");
     std::fs::write(&good, &song).unwrap();
     std::fs::write(folder.join("no.mp4"), [7; 5000]).unwrap();
-    assert_eq!(first(&good), (0, Some(2000)));
-    assert_eq!(first(&folder.join("no.mp4")), (2, None));
-    assert_eq!(first(&folder.join("gone.mp3")), (2, None));
+    let (said, why) = first(&good);
+    assert_eq!(said, (0, Some(2000)), "{why}");
+    for name in ["no.mp4", "gone.mp3"] {
+        let (said, why) = first(&folder.join(name));
+        assert!(said == (2, None) && !why.is_empty(), "{name}: {said:?}");
+    }
     std::fs::remove_dir_all(folder).unwrap();
 }

@@ -182,7 +182,8 @@ pub fn help() -> io::Result<()> {
                 // Opening it would download it.
                 let here = std::fs::symlink_metadata(exact(&path))
                     .is_ok_and(|about| about.file_attributes() & ONLINE_ONLY == 0);
-                player = here.then(|| Player::open(&path, silent).ok()).flatten();
+                player =
+                    here.then(|| Player::open(&path, silent).inspect_err(|error| eprintln!("{error}")).ok()).flatten();
                 if player.is_none() {
                     say(&mut out, &Told::Failed)?;
                 }
@@ -204,6 +205,10 @@ pub fn help() -> io::Result<()> {
         }
         let Some(player) = &mut player else { continue };
         while let Some(heard) = player.heard() {
+            if heard == Heard::Failed {
+                // For whoever starts it by hand.
+                eprintln!("{}", player.problem());
+            }
             say(
                 &mut out,
                 &match heard {

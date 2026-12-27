@@ -10,8 +10,8 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WIN32_E
 use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo};
 use windows::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorControl, GetTokenInformation, LookupAccountSidW,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SID_NAME_USE, TOKEN_QUERY, TOKEN_USER,
-    TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, SID_NAME_USE, TOKEN_INFORMATION_CLASS,
+    TOKEN_QUERY, TokenOwner, TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -109,6 +109,11 @@ pub(crate) struct User(Box<[u64; 16]>);
 
 impl User {
     pub(crate) fn this() -> Option<Self> {
+        Self::of(TokenUser)
+    }
+
+    /// `what` begins with who that is, as `TokenUser` does.
+    fn of(what: TOKEN_INFORMATION_CLASS) -> Option<Self> {
         let mut token = HANDLE::default();
         // Of u64 for the alignment. The longest that there can be takes 84 bytes.
         let mut buffer = Box::new([0u64; 16]);
@@ -117,7 +122,7 @@ impl User {
         unsafe {
             OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
             let room = Some(buffer.as_mut_ptr().cast());
-            let known = GetTokenInformation(token, TokenUser, room, size_of_val(&*buffer) as u32, &mut size);
+            let known = GetTokenInformation(token, what, room, size_of_val(&*buffer) as u32, &mut size);
             let _ = CloseHandle(token);
             known.ok()?;
         }
@@ -126,14 +131,16 @@ impl User {
 
     /// Good for as long as `self`.
     pub(crate) fn sid(&self) -> PSID {
-        // SAFETY: once filled, it begins with a TOKEN_USER that points into it.
-        unsafe { (*self.0.as_ptr().cast::<TOKEN_USER>()).User.Sid }
+        // SAFETY: once filled, it begins with a pointer into it, in TOKEN_USER and in TOKEN_OWNER.
+        unsafe { *self.0.as_ptr().cast::<PSID>() }
     }
 }
 
-/// Whether `who` is the user that this program runs for.
+/// Whether `who` is the user that this program runs for, or whom what it makes belongs to: with an administrator's rights that
+/// is their group.
 fn is_user(who: PSID) -> bool {
-    User::this().is_some_and(|user| unsafe { EqualSid(user.sid(), who) }.is_ok())
+    let mut all = [TokenUser, TokenOwner].into_iter().filter_map(User::of);
+    all.any(|user| unsafe { EqualSid(user.sid(), who) }.is_ok())
 }
 
 /// The name of a user or a group.

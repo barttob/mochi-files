@@ -1045,7 +1045,9 @@ pub(crate) mod tests {
         let before = icacls(&folder.at("dir").join("in it"), &[]);
         let mut all = changer();
         all.run(Job::Move { paths: vec![folder.at("dir")], into: folder.at("to"), cut: None }, &never);
-        assert!(icacls(&folder.at("to").join("dir").join("in it"), &[]).contains("(I)(R)"));
+        let after = [folder.at("to"), folder.at("to").join("dir"), folder.at("to").join("dir").join("in it")];
+        let after = after.map(|path| icacls(&path, &[]));
+        assert!(after[2].contains("(I)(R)"), "{after:?}");
         all.run(Job::Undo, &never);
         assert_eq!(icacls(&folder.at("dir").join("in it"), &[]), before);
     }
@@ -1299,6 +1301,10 @@ pub(crate) mod tests {
 
     #[test]
     fn what_fails_for_lack_of_rights_is_offered_to_an_administrator() {
+        if mochi_windows::elevation::current().is_ok_and(|ours| ours.elevated) {
+            // Nothing fails for that then.
+            return;
+        }
         let folder = Folder::new("locked-out");
         let locked = folder.at("locked");
         fs::create_dir(&locked).unwrap();

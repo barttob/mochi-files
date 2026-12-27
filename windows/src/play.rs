@@ -111,6 +111,14 @@ impl Player {
         self.heard.try_recv().ok()
     }
 
+    /// Why it cannot be played, as Windows numbers it.
+    pub fn problem(&self) -> String {
+        match unsafe { self.engine.GetError() } {
+            Ok(error) => unsafe { format!("{}, {:?}", error.GetErrorCode(), error.GetExtendedErrorCode()) },
+            Err(error) => error.to_string(),
+        }
+    }
+
     pub fn play(&self) -> crate::Result<()> {
         unsafe { self.engine.Play() }
     }
