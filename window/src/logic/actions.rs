@@ -69,6 +69,10 @@ pub enum Action {
     Columns,
     Split,
     PreviewBeside,
+    PreviewWider,
+    PreviewNarrower,
+    NextPage,
+    PageBefore,
     NewTab,
     CloseTab,
     ReopenTab,
@@ -87,7 +91,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 53] = [
+const ALL: [Action; 57] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -130,6 +134,10 @@ const ALL: [Action; 53] = [
     Action::Columns,
     Action::Split,
     Action::PreviewBeside,
+    Action::PreviewWider,
+    Action::PreviewNarrower,
+    Action::NextPage,
+    Action::PageBefore,
     Action::NewTab,
     Action::CloseTab,
     Action::ReopenTab,
@@ -220,6 +228,10 @@ impl Action {
             Self::Columns => "columns",
             Self::Split => "split",
             Self::PreviewBeside => "preview_beside",
+            Self::PreviewWider => "preview_wider",
+            Self::PreviewNarrower => "preview_narrower",
+            Self::NextPage => "next_page",
+            Self::PageBefore => "page_before",
             Self::NewTab => "new_tab",
             Self::CloseTab => "close_tab",
             Self::ReopenTab => "reopen_tab",
@@ -286,6 +298,8 @@ impl Action {
             Self::InColumns => "view miller",
             Self::Columns => "headings width",
             Self::PreviewBeside => "pane panel quick look inside right",
+            Self::PreviewWider | Self::PreviewNarrower => "pane panel width resize larger smaller",
+            Self::NextPage | Self::PageBefore => "pdf turn previous preview",
             Self::Split => "side by side split pane dual",
             Self::ReopenTab => "reopen undo closed",
             Self::PinTab => "pinned",
@@ -402,9 +416,16 @@ impl State {
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Pack => any,
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
+            // A change under way can be undone once it is over.
+            Action::Undo => self.tabs.steps.0 || !self.tabs.going.is_empty(),
+            Action::Redo => self.tabs.steps.1 || !self.tabs.going.is_empty(),
             Action::Update => self.tabs.updates,
             Action::Instead => self.tabs.instead.is_some(),
-            Action::Tidy => self.tabs.tools.is_some() || !self.tabs.kept.is_empty(),
+            Action::PreviewWider => self.looks_beside() && self.tabs.aside_now.0 < self.tabs.aside_now.1,
+            Action::PreviewNarrower => self.looks_beside() && self.tabs.aside_now.0 > super::ASIDE_LEAST,
+            Action::NextPage => self.may_turn(true),
+            Action::PageBefore => self.may_turn(false),
+            Action::Tidy => self.tabs.tools.is_some() || !self.tabs.kept.is_empty() || self.tabs.aside.is_some(),
             Action::Pocket => self.tabs.shell && any,
             Action::Pin => self.tabs.shell && self.to_pin().is_some(),
             Action::Keep => !any || folder(),
@@ -479,6 +500,10 @@ impl State {
             Action::Split => "Two folders side by side",
             Action::PreviewBeside if self.config.view.preview => "No preview beside the list",
             Action::PreviewBeside => "Preview beside the list",
+            Action::PreviewWider => "Wider preview",
+            Action::PreviewNarrower => "Narrower preview",
+            Action::NextPage => "Next page in the preview",
+            Action::PageBefore => "Page before in the preview",
             Action::NewTab => "New tab",
             Action::CloseTab => "Close this tab",
             Action::ReopenTab => "Bring back the last closed tab",
@@ -668,6 +693,14 @@ impl State {
             }
             (None, Action::Preview) => {
                 self.turn_preview();
+                None
+            }
+            (None, Action::PreviewWider | Action::PreviewNarrower) => {
+                self.widen_aside(action == Action::PreviewWider);
+                None
+            }
+            (None, Action::NextPage | Action::PageBefore) => {
+                self.turn_page(if action == Action::NextPage { 1 } else { -1 });
                 None
             }
             (None, Action::Update) => Some(Ask::LookForUpdate),

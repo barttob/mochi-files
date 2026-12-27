@@ -7,7 +7,11 @@ use files_core::entry::Entry;
 use files_services::Seen;
 use mochi_ui::edit::Modifiers;
 
-use super::{Area, State, vk};
+use super::{Area, State, Target, vk};
+
+/// The narrowest it can be beside the list, DIPs, and by how much a key makes it wider.
+pub const ASIDE_LEAST: f32 = 240.0;
+const ASIDE_STEP: f32 = 40.0;
 
 /// The file whose contents are shown.
 #[derive(Clone, Debug)]
@@ -29,6 +33,11 @@ pub struct Preview {
     /// Of a text: how many lines are above those in sight, and how many there is room for.
     above: f64,
     fits: usize,
+    /// It is to be looked into once more: its place has another size, or another page is wanted.
+    again: bool,
+    /// The page that is to be shown, and what the wheel has turned towards the next.
+    page: u32,
+    rolled: f64,
 }
 
 impl Preview {
@@ -60,7 +69,43 @@ impl Preview {
 
     /// Its place has another size now.
     pub fn look_again(&mut self) {
-        self.on = None;
+        self.again = true;
+    }
+
+    /// The page that is to be shown.
+    pub fn page(&self) -> u32 {
+        self.page
+    }
+
+    /// How many pages it has; 0 when it is nothing with pages.
+    pub fn pages(&self) -> u32 {
+        match self.front.as_ref().and_then(|front| front.seen.as_ref()) {
+            Some(Seen::Picture { pages: Some((_, pages)), .. }) => *pages,
+            _ => 0,
+        }
+    }
+
+    /// Goes `by` pages on. The one shown stays until the other is there.
+    fn turn(&mut self, by: i32) {
+        // The pages known are those of another file while the next is looked into.
+        if self.on != self.of {
+            return;
+        }
+        let page = self.page.saturating_add_signed(by).min(self.pages().saturating_sub(1));
+        if page != self.page {
+            (self.page, self.again) = (page, true);
+        }
+    }
+
+    /// The wheel was turned by so many notches, down when below 0: one is a page, or `lines` of a text.
+    pub fn roll(&mut self, notches: f64, lines: f64) {
+        if self.pages() == 0 {
+            return self.scroll(-notches * lines);
+        }
+        self.rolled -= notches;
+        let whole = self.rolled.trunc();
+        self.rolled -= whole;
+        self.turn(whole as i32);
     }
 
     fn show(&mut self, of: Option<(PathBuf, i64)>, entry: Entry, seen: Option<Seen>) {
@@ -78,6 +123,79 @@ impl State {
     /// Whether there is something to show: a file or folder under the cursor.
     pub(super) fn may_preview(&self) -> bool {
         !self.arriving && self.cursor.is_some_and(|cursor| cursor < self.entries.len())
+    }
+
+    /// Whether the preview has a page after the one that is to be shown, or before it.
+    pub fn may_turn(&self, next: bool) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|it| if next { it.page + 1 < it.pages() } else { it.pages() > 1 && it.page > 0 })
+    }
+
+    pub(super) fn turn_page(&mut self, by: i32) {
+        if let Some(preview) = &mut self.preview {
+            preview.turn(by);
+        }
+    }
+
+    /// How wide the user wants it beside the list.
+    pub fn aside(&self) -> Option<u16> {
+        self.tabs.aside
+    }
+
+    pub(super) fn set_aside(&mut self, wide: Option<u16>) {
+        if self.tabs.aside != wide {
+            self.tabs.aside = wide;
+            if let Some(preview) = &mut self.preview {
+                preview.look_again();
+            }
+        }
+    }
+
+    /// Makes it wider or narrower by a step, as far as there is room.
+    pub(super) fn widen_aside(&mut self, wider: bool) {
+        let (now, most) = self.tabs.aside_now;
+        let to = now + if wider { ASIDE_STEP } else { -ASIDE_STEP };
+        self.set_aside(Some(to.clamp(ASIDE_LEAST.min(most), most) as u16));
+    }
+
+    /// The left button came down at `x`: on its edge that is held from now on, and pressed twice it is as wide as at first.
+    pub fn hold_aside(&mut self, target: &Target, x: f32, edge: f32, clicks: u8) -> bool {
+        if *target != Target::PreviewEdge {
+            return false;
+        }
+        self.let_go();
+        if clicks == 2 {
+            self.set_aside(None);
+        } else {
+            self.tabs.aside_held = Some(x - edge);
+        }
+        true
+    }
+
+    pub fn holds_aside(&self) -> bool {
+        self.tabs.aside_held.is_some()
+    }
+
+    /// The pointer that holds its edge is at `x`, and its other edge at `right`. Whether that changes anything.
+    pub fn drag_aside(&mut self, x: f32, right: f32) -> bool {
+        let Some(held) = self.tabs.aside_held else { return false };
+        let most = self.tabs.aside_now.1;
+        let wide = (right - (x - held)).clamp(ASIDE_LEAST.min(most), most) as u16;
+        // It is looked into again once this is over. Until then what is there fits too.
+        let changed = f32::from(wide) != self.tabs.aside_now.0;
+        if changed {
+            self.tabs.aside = Some(wide);
+        }
+        changed
+    }
+
+    pub(super) fn let_aside_go(&mut self) {
+        if self.tabs.aside_held.take().is_some()
+            && let Some(preview) = &mut self.preview
+        {
+            preview.look_again();
+        }
     }
 
     /// Whether it lies over the list.
@@ -138,7 +256,12 @@ impl State {
         if self.may_preview() {
             let entry = &self.entries[self.cursor?];
             let on = Some((self.here().join(entry.file_name()), entry.modified));
-            if preview.on != on {
+            let again = std::mem::take(&mut preview.again);
+            if preview.on != on || again {
+                let path = |of: &Option<(PathBuf, i64)>| of.as_ref().map(|(path, _)| path.clone());
+                if path(&preview.on) != path(&on) {
+                    (preview.page, preview.rolled) = (0, 0.0);
+                }
                 preview.on.clone_from(&on);
                 if entry.folder {
                     preview.show(on, entry.clone(), Some(Seen::Nothing));
@@ -160,7 +283,17 @@ impl State {
 
     /// This is in the file at `path`, as it was at `modified`.
     pub fn previewed(&mut self, path: PathBuf, modified: i64, seen: Seen) {
-        self.show_seen(Some((path, modified)), Some(seen));
+        let on = Some((path, modified));
+        if let (Some(preview), Seen::Picture { pages: Some((page, pages)), .. }) = (&mut self.preview, &seen)
+            && preview.on == on
+        {
+            // Another is wanted by now, unless the file has no such page any more.
+            if preview.page.min(pages - 1) != *page {
+                return;
+            }
+            preview.page = *page;
+        }
+        self.show_seen(on, Some(seen));
     }
 
     /// It takes long: the user is to see that the key was heard.
@@ -194,8 +327,8 @@ impl State {
             Some(Seen::Text { lines, cut: false }) if lines.len() == 1 => "1 line".into(),
             Some(Seen::Text { lines, cut: false }) => format!("{} lines", lines.len()),
             Some(Seen::Text { lines, .. }) => format!("The first {} lines", lines.len()),
-            Some(Seen::Picture { pages: Some(1), .. }) => "1 page".into(),
-            Some(Seen::Picture { pages: Some(pages), .. }) => format!("The first of {pages} pages"),
+            Some(Seen::Picture { pages: Some((_, 1)), .. }) => "1 page".into(),
+            Some(Seen::Picture { pages: Some((page, pages)), .. }) => format!("Page {} of {pages}", page + 1),
             Some(Seen::Picture { whole: (0, _), .. }) => "As Windows shows it".into(),
             Some(Seen::Picture { whole: (w, h), .. }) => format!("{w} × {h}"),
         })
@@ -213,6 +346,8 @@ impl State {
             }
             vk::PAGE_UP if reads => preview.scroll(-page),
             vk::PAGE_DOWN if reads => preview.scroll(page),
+            vk::PAGE_UP if preview.pages() > 1 => preview.turn(-1),
+            vk::PAGE_DOWN if preview.pages() > 1 => preview.turn(1),
             // These go on to other files, or do something with this one.
             vk::PAGE_UP | vk::PAGE_DOWN | vk::END | vk::HOME | vk::LEFT | vk::UP | vk::RIGHT | vk::DOWN
                 if !held.alt =>
@@ -234,7 +369,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::logic::{Ask, Target};
+    use crate::logic::{Action, Ask};
     use files_core::changes::Change;
     use std::sync::Arc;
     use std::time::Instant;
@@ -366,6 +501,74 @@ mod tests {
         s.key(vk::ESCAPE, NONE);
         assert!(!s.looks_over() && s.chosen.count == 1 && shown(&s) == "c.jpg");
         assert_eq!(s.follow_preview(), Some((at("c.jpg"), 1)));
+    }
+
+    fn page(at: u32, of: u32) -> Seen {
+        let picture = mochi_core::events::Picture::new(1, vec![0; 4], None);
+        Seen::Picture { picture, size: (1, 1), whole: (1, 1), pages: Some((at, of)) }
+    }
+
+    #[test]
+    fn the_pages_of_a_document_are_turned_and_the_last_wanted_one_counts() {
+        let mut s = state();
+        s.press(&Target::Row(1), 1, NONE);
+        space(&mut s);
+        let wanted = |s: &mut State| (s.follow_preview().is_some(), s.preview.as_ref().unwrap().page());
+        let words = |s: &State| s.preview_words().unwrap_or_default();
+        assert_eq!(wanted(&mut s), (true, 0));
+        s.previewed(at("b.txt"), 1, page(0, 3));
+        assert!(words(&s) == "Page 1 of 3" && s.may_turn(true) && !s.may_turn(false));
+        s.key(vk::PAGE_UP, NONE);
+        assert_eq!((wanted(&mut s), s.cursor), ((false, 0), Some(1)), "and the list stays where it is");
+        for _ in 0..2 {
+            s.key(vk::PAGE_DOWN, NONE);
+            assert!(wanted(&mut s).0);
+        }
+        s.previewed(at("b.txt"), 1, page(1, 3));
+        assert_eq!(words(&s), "Page 1 of 3", "that one was passed");
+        s.previewed(at("b.txt"), 1, page(2, 3));
+        s.key(vk::PAGE_DOWN, NONE);
+        assert_eq!((words(&s).as_str(), wanted(&mut s)), ("Page 3 of 3", (false, 2)));
+
+        // The file has become shorter.
+        s.changed(vec![Change::Is(entry("b.txt", 2))]);
+        assert_eq!(wanted(&mut s), (true, 2));
+        s.previewed(at("b.txt"), 2, page(1, 2));
+        assert_eq!((words(&s).as_str(), wanted(&mut s)), ("Page 2 of 2", (false, 1)));
+
+        s.preview.as_mut().unwrap().roll(0.5, 3.0);
+        assert_eq!(wanted(&mut s), (false, 1));
+        s.preview.as_mut().unwrap().roll(0.5, 3.0);
+        assert_eq!(wanted(&mut s), (true, 0), "a notch is a page");
+        s.press(&Target::PreviewPage(true), 1, NONE);
+        assert_eq!(wanted(&mut s), (true, 1));
+        s.key(vk::DOWN, NONE);
+        assert_eq!(wanted(&mut s), (true, 0), "another file begins at its first page");
+        s.key(vk::PAGE_DOWN, NONE);
+        assert_eq!(wanted(&mut s), (false, 0), "whose pages nobody knows yet");
+    }
+
+    #[test]
+    fn beside_the_list_it_is_as_wide_as_its_edge_is_dragged() {
+        let mut s = beside();
+        s.tabs.aside_now = (300.0, 500.0);
+        s.press(&Target::Row(2), 1, NONE);
+        s.follow_preview();
+        assert!(!s.hold_aside(&Target::Preview, 700.0, 700.0, 1));
+        // Held 4 beside its edge, with the other one at 1000.
+        assert!(s.hold_aside(&Target::PreviewEdge, 696.0, 700.0, 1) && s.is_held());
+        assert!(!s.drag_aside(696.0, 1000.0) && s.arranged().is_usual(), "nothing moved");
+        for (x, wide) in [(596.0, 400), (10.0, 500), (990.0, 240)] {
+            assert!(s.drag_aside(x, 1000.0));
+            assert_eq!((s.aside(), s.follow_preview()), (Some(wide), None));
+        }
+        s.let_go();
+        assert!(!s.holds_aside() && s.follow_preview().is_some(), "once more in the size it has now");
+        assert_eq!(s.arranged().preview, Some(240));
+        s.act(Action::PreviewWider);
+        assert_eq!(s.aside(), Some(340));
+        s.hold_aside(&Target::PreviewEdge, 696.0, 700.0, 2);
+        assert!(s.aside().is_none() && !s.holds_aside());
     }
 
     #[test]

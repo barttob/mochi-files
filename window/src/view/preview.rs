@@ -6,8 +6,8 @@ use mochi_glaze::TextSize;
 use mochi_ui::{DrawOp, Font, RectF, glyph};
 use mochi_windows::window::CAPTION_HEIGHT;
 
-use super::{Draw, FOOTER, INSET, PAD, PLACE, glyph_of, lists};
-use crate::logic::{Action, State, Target};
+use super::{Draw, FOOTER, INSET, PAD, PLACE, TWO, glyph_of, lists};
+use crate::logic::{ASIDE_LEAST, Action, State, Target};
 
 /// The line with the name.
 const HEAD: f32 = 46.0;
@@ -20,23 +20,47 @@ const SIGN: f32 = 56.0;
 
 /// Beside the lists: how much of the window it takes, and from how much to how much; and how much has to be left for them.
 const SHARE: f32 = 0.26;
-const WIDE: (f32, f32) = (240.0, 480.0);
+const WIDE: (f32, f32) = (ASIDE_LEAST, 480.0);
 const LEFT: f32 = 260.0;
 /// The name and the lines about it when it is beside them.
 const HEAD_ASIDE: f32 = 66.0;
 
-fn width_beside(width: f32) -> f32 {
-    (width * SHARE).clamp(WIDE.0, WIDE.1).round()
+/// How wide it can be there. It leaves room for two folders where that can be.
+fn most_beside(width: f32, two: bool) -> f32 {
+    let all = lists(width, 0.0).w - PAD;
+    if two && all - TWO >= WIDE.0 { all - TWO } else { all - LEFT }
+}
+
+fn width_beside(state: &State, width: f32, two: bool) -> f32 {
+    let usual = (width * SHARE).clamp(WIDE.0, WIDE.1);
+    state.aside().map_or(usual, f32::from).min(most_beside(width, two)).max(WIDE.0).round()
 }
 
 /// Whether a window so wide has room for it beside the lists.
 pub fn fits_beside(width: f32) -> bool {
-    lists(width, 0.0).w - width_beside(width) - PAD >= LEFT
+    most_beside(width, false) >= WIDE.0
+}
+
+/// How wide it is beside the lists, and how wide it can be.
+pub fn widths(state: &State, width: f32) -> (f32, f32) {
+    let two = state.other().is_some();
+    (width_beside(state, width, two), most_beside(width, two).max(WIDE.0).floor())
+}
+
+/// Where its edges are beside the lists.
+pub fn edges(state: &State, size: (f32, f32)) -> (f32, f32) {
+    let panel = panel(state, size);
+    (panel.x, panel.right())
 }
 
 /// What it takes from the lists when it is beside them.
 pub(super) fn beside(state: &State, width: f32) -> f32 {
-    if state.looks_beside() && fits_beside(width) { width_beside(width) + PAD } else { 0.0 }
+    beside_of(state, width, state.other().is_some())
+}
+
+/// The same with two folders or with one.
+pub(super) fn beside_of(state: &State, width: f32, two: bool) -> f32 {
+    if state.looks_beside() && fits_beside(width) { width_beside(state, width, two) + PAD } else { 0.0 }
 }
 
 fn panel(state: &State, (width, height): (f32, f32)) -> RectF {
@@ -45,7 +69,7 @@ fn panel(state: &State, (width, height): (f32, f32)) -> RectF {
         let list = lists(width, height);
         return RectF::new(list.x, y, list.w, (height - FOOTER - y).max(0.0));
     }
-    let wide = width_beside(width);
+    let wide = width_beside(state, width, state.other().is_some());
     RectF::new(width - PAD - wide, y, wide, (height - PAD - y).max(0.0))
 }
 
@@ -77,6 +101,14 @@ impl Draw<'_> {
         let (panel, body) = (panel(state, size), body(state, size));
         self.panel(panel);
         self.look.hits.push((panel, Target::Preview));
+        if !over {
+            let edge = RectF::new(panel.x - PAD, panel.y, PAD + 3.0, panel.h);
+            // Seen only by who is about to use it, as the edges of columns.
+            if state.holds_aside() || self.hovers(&Target::PreviewEdge) {
+                self.fill(RectF::new(panel.x - PAD / 2.0 - 1.0, panel.y, 2.0, panel.h), 1.0, p.accent);
+            }
+            self.look.hits.push((edge, Target::PreviewEdge));
+        }
 
         let close = RectF::new(panel.right() - 7.0 - PLACE, panel.y + 7.0, PLACE, PLACE);
         let pointed = self.hovers(&Target::PreviewClose);
@@ -90,6 +122,24 @@ impl Draw<'_> {
             self.look.ops.push(DrawOp::Text { rect, text, font, colour: p.text_muted, centre: true });
             return;
         };
+        // Beside the lists they are under the button that closes it, in the line with the date.
+        let mut turns = if over { close } else { RectF { x: panel.right() - 7.0, y: panel.y + 35.0, ..close } };
+        if preview.pages() > 1 {
+            for next in [true, false] {
+                turns.x -= PLACE + 2.0;
+                let button = turns;
+                let (target, may) = (Target::PreviewPage(next), state.may_turn(next));
+                let pointed = may && self.hovers(&target);
+                self.back(button, false, false, pointed);
+                let sign = if next { glyph::CHEVRON_RIGHT } else { glyph::CHEVRON_LEFT };
+                let colour = if pointed { p.text } else { p.text_muted };
+                self.icon(button, sign, 12.0, if may { colour } else { colour.with_alpha(90) });
+                self.look.hits.push((button, target));
+                if over {
+                    head.w -= PLACE + 2.0;
+                }
+            }
+        }
         if over {
             self.link(&mut head, "Open", &state.key_words(Action::Open), Target::PreviewOpen, 160.0);
         }
@@ -108,7 +158,8 @@ impl Draw<'_> {
         let wide = |y: f32| if over { half(y, 16.0) } else { RectF::new(body.x, panel.y + y, body.w, 16.0) };
         self.text(wide(24.0), about.join("   ·   "), TextSize::Caption, p.text_muted);
         if let Some(date) = last {
-            self.text(wide(40.0), date, TextSize::Caption, p.text_muted);
+            let room = RectF { w: turns.x.min(body.right()) - body.x, ..wide(40.0) };
+            self.text(room, date, TextSize::Caption, p.text_muted);
         }
 
         match &front.seen {
@@ -157,6 +208,7 @@ impl Draw<'_> {
 mod tests {
     use super::*;
     use crate::view::{lists_of, samples};
+    use files_core::arranged::Arranged;
 
     #[test]
     fn there_is_room_in_the_smallest_window_and_below_it() {
@@ -174,6 +226,12 @@ mod tests {
         for width in [360.0, 559.0, 560.0, 700.0, 900.0, 1064.0, 3000.0] {
             let (size, list) = ((width, 600.0), lists_of(&state, (width, 600.0)).0);
             if fits_beside(width) {
+                for wanted in [Some(10), Some(5000), None] {
+                    let mut state = state.clone();
+                    state.set_arranged(Arranged { preview: wanted, ..Arranged::default() });
+                    let list = lists_of(&state, size).0;
+                    assert!(list.w >= LEFT && panel(&state, size).w >= WIDE.0, "{width} {wanted:?}");
+                }
                 assert!(list.w >= LEFT && list.right() + PAD <= panel(&state, size).x, "{width}");
             } else {
                 assert_eq!(list, lists(width, 600.0));

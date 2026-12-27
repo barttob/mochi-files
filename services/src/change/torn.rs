@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use super::tests::{Folder, Other, across, in_bin, never};
+use super::tests::{Folder, Other, across, in_bin, never, turn};
 use super::{Answer, Changer, Job, Reply, Told};
 
 /// Tells the child process which folder is its own.
@@ -116,6 +116,7 @@ fn tries() -> usize {
 
 #[test]
 fn a_move_that_is_stopped_at_any_moment_loses_nothing_and_can_be_undone() {
+    let _turn = turn();
     let mut count = 0;
     loop {
         for after in 0.. {
@@ -172,6 +173,7 @@ fn child() {
 
 #[test]
 fn a_move_whose_process_is_killed_at_any_moment_loses_nothing() {
+    let _turn = turn();
     let start = |folder: &Folder, to: &Path| {
         put(&new(), &folder.at("from"));
         put(&old(), to);

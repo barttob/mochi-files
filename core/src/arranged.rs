@@ -1,4 +1,4 @@
-//! What the user keeps in the sidebar and on the bar and in what order, and that as text for the file that keeps it.
+//! What the user keeps in the sidebar and on the bar and in what order, and how wide the preview is, and that as text for the file that keeps it.
 
 use std::path::{Path, PathBuf};
 
@@ -20,11 +20,14 @@ pub struct Arranged {
     pub places: Vec<Kept>,
     /// By the names in files.toml; None as at first.
     pub bar: Option<Vec<String>>,
+    /// How wide the preview beside the list is, DIPs; None as at first.
+    pub preview: Option<u16>,
 }
 
 /// What the lines start with that are no favourites, whose names are never empty.
 const PLACE: &str = "\tplace\t";
 const TOOLS: &str = "\tbar\t";
+const PREVIEW: &str = "\tpreview\t";
 
 impl Arranged {
     /// Whether everything is as at first, and nothing has to be kept.
@@ -32,7 +35,7 @@ impl Arranged {
         *self == Self::default()
     }
 
-    /// The favourites as `Favourites::write` has them, then a line for each place and one for the bar. Paths that are not
+    /// The favourites as `Favourites::write` has them, then a line for each place, one for the bar and one for the preview. Paths that are not
     /// valid Unicode are left out.
     pub fn write(&self) -> String {
         let mut out = self.favourites.write();
@@ -42,6 +45,9 @@ impl Arranged {
         }
         if let Some(bar) = &self.bar {
             out.push_str(&format!("{TOOLS}{}\n", bar.join(" ")));
+        }
+        if let Some(wide) = self.preview {
+            out.push_str(&format!("{PREVIEW}{wide}\n"));
         }
         out
     }
@@ -55,6 +61,10 @@ impl Arranged {
                 // Those of a newer version are left out.
                 let known = |name: &&str| *name == VIEW || COMMANDS.iter().any(|(command, _)| command == name);
                 out.bar = Some(tools.split_whitespace().filter(known).map(String::from).collect());
+                continue;
+            }
+            if let Some(wide) = line.strip_prefix(PREVIEW) {
+                out.preview = Some(wide.parse().ok()?);
                 continue;
             }
             let (shown, path) = line.strip_prefix(PLACE)?.split_once('\t').filter(|(_, path)| !path.is_empty())?;
@@ -95,11 +105,18 @@ mod tests {
             favourites: Favourites(vec![Favourite::new(r"D:\work".into())]),
             places: vec![(r"C:\me\zażółć 🍡".into(), true), (r"C:\me".into(), false), (r"E:\".into(), true)],
             bar: Some(vec!["terminal".into(), VIEW.into()]),
+            preview: Some(320),
         };
         assert_eq!(Arranged::read(&all.write()), Some(all.clone()));
         let empty = Arranged { bar: Some(Vec::new()), ..Arranged::default() };
         assert_eq!(Arranged::read(&empty.write()), Some(empty), "nobody's bar is filled again");
-        for wrong in ["", "hello", &all.write().replace("away", "gone"), &all.write().replace("place", "plaice")] {
+        for wrong in [
+            "",
+            "hello",
+            &all.write().replace("away", "gone"),
+            &all.write().replace("place", "plaice"),
+            &all.write().replace("320", "wide"),
+        ] {
             assert_eq!(Arranged::read(wrong), None, "{wrong}");
         }
         let newer = all.write().replace("terminal", "teleport");

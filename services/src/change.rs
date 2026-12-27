@@ -814,6 +814,7 @@ pub(crate) mod tests {
     use super::*;
     use files_windows::watch::{Stop, Watch};
     use std::cell::RefCell;
+    use std::sync::{Mutex, MutexGuard, PoisonError};
 
     pub(super) struct Folder(pub PathBuf);
 
@@ -894,6 +895,13 @@ pub(crate) mod tests {
             }
         }
         out
+    }
+
+    /// Tests that put much into the bin hold this meanwhile. At the same time they make Explorer lock its list of recent folders,
+    /// for which everybody with something for the bin then waits minutes.
+    pub(super) fn turn() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn never(_: &Path) -> bool {
@@ -1168,6 +1176,7 @@ pub(crate) mod tests {
     fn new_ones_take_a_free_name_and_go_back_and_forth() {
         let folder = Folder::new("new");
         let mut all = changer();
+        let board = all.board.clone();
         let mut run = |job: Job| all.run(job, &never);
         fs::write(folder.at("new FOLDER"), "a file of the user's").unwrap();
         let Told::Made { path, entry, fresh } = run(Job::NewFolder(folder.0.clone())) else { panic!() };
@@ -1184,11 +1193,13 @@ pub(crate) mod tests {
         }
         assert_eq!(folder.names(), "new FOLDER");
         assert_eq!(refused(run(Job::Undo)), "There is nothing to undo");
+        assert_eq!(board.steps(), (false, true));
         for _ in 0..4 {
             assert!(!matches!(run(Job::Redo), Told::Refused { .. }));
         }
         assert_eq!(folder.names(), "New file.txt, New folder (2), mine.txt, new FOLDER");
         assert_eq!(refused(run(Job::Redo)), "There is nothing to do again");
+        assert_eq!(board.steps(), (true, false));
         run(Job::Undo);
         run(Job::NewFolder(folder.0.clone()));
         assert_eq!(refused(run(Job::Redo)), "There is nothing to do again", "something else was done since");

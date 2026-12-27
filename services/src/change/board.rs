@@ -229,6 +229,11 @@ impl Board {
         with(&mut self.now().history)
     }
 
+    /// Whether there is something to undo, and something to do again.
+    pub(crate) fn steps(&self) -> (bool, bool) {
+        self.history(|history| (!history.undo.is_empty(), !history.redo.is_empty()))
+    }
+
     /// The last thing done, which the job `number` undoes.
     pub(super) fn pop_undo(&self, number: u64) -> Option<Last> {
         self.pop(number, |history| history.undo.pop())

@@ -48,7 +48,7 @@ pub use drag::{Drag, Wants};
 pub use going::Going;
 pub use many::{Many, Part};
 pub use places::{Carry, Line, Of};
-pub use preview::Preview;
+pub use preview::{ASIDE_LEAST, Preview};
 pub use programs::Programs;
 pub use question::Question;
 pub use search::Search;
@@ -159,6 +159,10 @@ pub enum Target {
     Preview,
     PreviewOpen,
     PreviewClose,
+    /// The next page of it, or the one before.
+    PreviewPage(bool),
+    /// Its edge when it is beside the list.
+    PreviewEdge,
     /// The panel for renaming many files.
     Many(Part),
     /// The question whether to delete for good, and an answer to it by its index.
@@ -214,6 +218,11 @@ pub enum Target {
 }
 
 impl Target {
+    /// Whether it is on the preview or something in it.
+    pub fn is_preview(&self) -> bool {
+        matches!(self, Self::Preview | Self::PreviewOpen | Self::PreviewClose | Self::PreviewPage(_))
+    }
+
     /// What it is, in whichever of two folders.
     pub fn inner(&self) -> &Self {
         if let Self::There(inner) = self { inner } else { self }
@@ -972,9 +981,10 @@ impl State {
         self.hold = Some(Hold { from: at, to: at, add: held.ctrl || held.shift, framing: false });
     }
 
-    /// Whether the pointer drags a frame, the scroll bar, a tab, a column, a place or a button, or holds a name.
+    /// Whether the pointer drags a frame, the scroll bar, a tab, a column, a place, a button or the preview's
+    /// edge, or holds a name.
     pub fn is_held(&self) -> bool {
-        let list = self.hold.is_some() || self.lift.is_some() || self.grip.is_some();
+        let list = self.hold.is_some() || self.lift.is_some() || self.grip.is_some() || self.tabs.aside_held.is_some();
         list || self.tabs.held || self.head.is_some() || self.carry.is_some() || self.hand.is_some()
     }
 
@@ -1029,12 +1039,26 @@ impl State {
         self.head = None;
         (self.carry, self.hand) = (None, None);
         self.tabs.held = false;
+        self.let_aside_go();
     }
 
     fn cancel_frame(&mut self) {
         self.hold = None;
         self.entries.iter_mut().for_each(|entry| entry.chosen = entry.kept);
         self.tally();
+    }
+
+    /// There is a mistake in files.toml, so the settings stay as they were.
+    pub fn settings_wrong(&mut self, problem: String) {
+        self.tabs.mistake = Some(problem.clone());
+        self.notice = Some(problem);
+    }
+
+    /// There is none any more. What else is said stays.
+    pub fn settings_right(&mut self) {
+        if let Some(mistake) = self.tabs.mistake.take() {
+            self.notice.take_if(|notice| *notice == mistake);
+        }
     }
 
     pub fn set_config(&mut self, config: Config) -> Option<Ask> {
@@ -1461,7 +1485,11 @@ impl State {
                 self.look_at(*line);
                 return None;
             }
-            Target::Preview => return None,
+            Target::Preview | Target::PreviewEdge => return None,
+            Target::PreviewPage(next) => {
+                self.turn_page(if *next { 1 } else { -1 });
+                return None;
+            }
             Target::PreviewOpen => return self.cursor.and_then(|cursor| self.open(cursor)),
             Target::PreviewClose => {
                 if self.looks_over() {
@@ -1531,6 +1559,7 @@ impl State {
             Target::Pause(_) | Target::Stop(_) | Target::Again => None,
             Target::Actions | Target::Act(_) | Target::Programs | Target::Program(_) | Target::Many(_) => None,
             Target::Preview | Target::PreviewOpen | Target::PreviewClose => None,
+            Target::PreviewPage(_) | Target::PreviewEdge => None,
             Target::ShowJobs | Target::Jobs | Target::Job(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),

@@ -64,11 +64,13 @@ impl State {
 
     /// What the user has put where, to be kept.
     pub fn arranged(&self) -> Arranged {
-        Arranged { favourites: self.favourites(), places: self.tabs.kept.clone(), bar: self.tool_names() }
+        let (places, bar) = (self.tabs.kept.clone(), self.tool_names());
+        Arranged { favourites: self.favourites(), places, bar, preview: self.tabs.aside }
     }
 
     pub fn set_arranged(&mut self, arranged: Arranged) {
         self.tabs.kept = arranged.places;
+        self.set_aside(arranged.preview);
         self.set_tools(arranged.bar);
         self.set_favourites(arranged.favourites);
     }
@@ -103,6 +105,7 @@ impl State {
     /// Everything is where it is at first. The favourites stay.
     pub(super) fn tidy(&mut self) {
         (self.tabs.kept, self.tabs.tools) = (Vec::new(), None);
+        self.set_aside(None);
         self.set_favourites(self.favourites());
     }
 

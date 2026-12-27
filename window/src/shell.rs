@@ -611,6 +611,7 @@ impl Files {
                         self.peek(self.state.done_words(job, &told));
                     }
                     self.state.over(job);
+                    self.state.tabs.steps = self.desk.steps();
                     let ask = self.state.told(told);
                     self.state.offer_again(again);
                     let ask = if std::mem::take(&mut self.let_go) { Some(self.state.refresh_all()) } else { ask };
@@ -651,12 +652,14 @@ impl Files {
                 }
                 News::Settings(Ok(config)) => {
                     self.desk.keep_index(config.find.index, self.names.clone());
+                    self.state.settings_right();
                     let ask = self.state.set_config(config);
                     self.ask(ask);
                     self.fit();
                     self.look_daily();
                 }
-                News::Settings(Err(problem)) | News::Failed(problem) => self.state.notice = Some(problem),
+                News::Settings(Err(problem)) => self.state.settings_wrong(problem),
+                News::Failed(problem) => self.state.notice = Some(problem),
             }
         }
     }
@@ -760,6 +763,7 @@ impl Files {
         self.state.above = view::places_above(&self.state, self.size());
         self.state.bring_place = false;
         self.state.beside_fits = view::preview::fits_beside(self.size().0);
+        self.state.tabs.aside_now = view::preview::widths(&self.state, self.size().0);
         self.state.wide = view::room_for_two(&self.state, self.size().0);
         self.follow_preview();
         let fits = view::many_fits(&self.state, self.size());
@@ -825,7 +829,8 @@ impl Files {
         let (size, scale) = (self.size(), self.scale());
         if let Some((path, modified)) = self.state.follow_preview() {
             let body = view::preview::body(&self.state, size);
-            self.desk.preview(path, modified, ((body.w * scale) as u32, (body.h * scale) as u32));
+            let page = self.state.preview.as_ref().map_or(0, |preview| preview.page());
+            self.desk.preview(path, modified, page, ((body.w * scale) as u32, (body.h * scale) as u32));
             self.window.set_timer(PREVIEW_TIMER, PREVIEW_MS);
         }
         let lines = view::preview::lines(&self.state, size, self.theme.text_size(TextSize::Body) * 0.93);
@@ -895,6 +900,10 @@ impl Files {
         if self.state.hand.is_some() {
             let at = (pointer.0 as f32 / self.scale(), pointer.1 as f32 / self.scale());
             return self.state.drag_tool(at, view::tool_slot(&self.look, at.0, at.1));
+        }
+        if self.state.holds_aside() {
+            let right = view::preview::edges(&self.state, self.size()).1;
+            return self.state.drag_aside(pointer.0 as f32 / self.scale(), right);
         }
         if self.state.holds_head() {
             let places = view::column_places(&self.state, self.size());
@@ -1099,6 +1108,12 @@ impl Files {
                 if self.state.hold_tool(&target, at, press.clicks, held)
                     || self.state.hold_head(&target, at.0, press.clicks)
                     || self.state.hold_place(&target, at)
+                    || self.state.hold_aside(
+                        &target,
+                        at.0,
+                        view::preview::edges(&self.state, self.size()).0,
+                        press.clicks,
+                    )
                 {
                     self.pointer = Some((x, y));
                     // What is held shows that itself, and nothing else is pointed at meanwhile.
@@ -1155,11 +1170,9 @@ impl Files {
                 self.paint();
                 self.point();
             }
-            WindowEvent::Wheel { delta, x, y }
-                if matches!(self.target(x, y), Some(Target::Preview | Target::PreviewOpen | Target::PreviewClose)) =>
-            {
+            WindowEvent::Wheel { delta, x, y } if matches!(self.target(x, y), Some(target) if target.is_preview()) => {
                 if let Some(preview) = &mut self.state.preview {
-                    preview.scroll(-f64::from(delta) / f64::from(WHEEL_DELTA) * NOTCH);
+                    preview.roll(f64::from(delta) / f64::from(WHEEL_DELTA), NOTCH);
                 }
                 self.pointer = Some((x, y));
                 self.paint();

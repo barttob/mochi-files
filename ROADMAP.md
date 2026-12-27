@@ -148,12 +148,12 @@ reports and the privacy page are there.
 ## Phase 5: seeing inside
 
 - [x] Space shows a preview; arrows go on while it is open; Space or Escape closes it
-- [x] Pictures, text and code, the first page of a PDF, and Windows' thumbnail of anything else, decoded in a helper process
+- [x] Pictures, text and code, the pages of a PDF, and Windows' thumbnail of anything else, decoded in a helper process
   - [ ] Sound and video play
-  - [ ] The other pages of a PDF
+  - [x] The other pages of a PDF: Page Up and Page Down, the wheel, two buttons
   - [ ] Tried: HEIC and raw photos, a PDF with a password, Narrator
 - [x] A preview beside the list
-  - [ ] Its width by dragging
+  - [x] Its width by dragging, kept for all windows
 - [x] Thumbnails in the grid, for what is in sight first, kept within a limit
   - [ ] Tried at 150 and 200% on a large screen, where more is in sight: memory
 - [ ] Online-only files are never downloaded for any of this

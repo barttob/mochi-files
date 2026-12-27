@@ -54,6 +54,11 @@ pub struct Tabs {
     pub(super) kept: Vec<Kept>,
     /// The buttons on the bar; None for the usual ones.
     pub(super) tools: Option<Vec<Tool>>,
+    /// How wide the user wants the preview beside the list, DIPs, and how wide it is and can be in this window.
+    pub(super) aside: Option<u16>,
+    pub aside_now: (f32, f32),
+    /// Its edge is held, so far from the pointer.
+    pub(super) aside_held: Option<f32>,
     /// What went well, as long as this is the notice shown.
     pub glad: Option<String>,
     /// The pinned ones first.
@@ -70,6 +75,10 @@ pub struct Tabs {
     pub held: bool,
     /// Entries nobody will see again.
     pub(super) spent: Vec<Entry>,
+    /// Whether something can be undone, and something done again.
+    pub steps: (bool, bool),
+    /// What is wrong in files.toml, as it was said.
+    pub(super) mistake: Option<String>,
     /// Changes of files that are still to be asked for.
     pub(super) jobs: Vec<Job>,
     /// Those that are not over.

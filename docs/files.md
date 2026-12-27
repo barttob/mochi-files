@@ -81,7 +81,8 @@ write down what you find.
   ([0021](decisions/0021-as-administrator.md)). The window itself never runs as administrator.
 - **The bin can hang for minutes**, for every program: `IFileOperation` waits for a lock on Explorer's list of recent folders, which
   Explorer held for 30 s at a time after thousands of files had gone into the bin. Only the helper may wait for it, and tests that
-  recycle in large numbers are not for everyday.
+  recycle in large numbers are not for everyday: after the long runs of `torn.rs` every test with the bin may hang for some minutes. Those that put much into it take turns (`turn` in
+  `services/src/change.rs`): at the same time they did it every time.
 - "In use by another program": `holders::why` says which, or whose the file is. Folders give "access denied" for both.
 - A folder is behind with the dates and sizes of its files until a while after they are closed. Before deciding by them, ask the
   file itself (`symlink_metadata`, not `DirEntry::metadata`).

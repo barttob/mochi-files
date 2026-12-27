@@ -286,6 +286,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::logic::Action;
     use crate::logic::{Target, vk};
     use files_core::entry::Entry;
     use files_core::favourites::{Favourite, Favourites};
@@ -319,6 +320,36 @@ mod tests {
         let Job::Rename { from, to } = rename(from, to) else { unreachable!() };
         let entry = entry(to.file_name().unwrap().to_str().unwrap());
         Told::Renamed { from, to, entry }
+    }
+
+    #[test]
+    fn undo_is_offered_while_there_is_something_to_undo() {
+        let mut s = state();
+        let offered = |s: &State| [Action::Undo, Action::Redo].map(|action| s.can(action));
+        assert_eq!(offered(&s), [false, false]);
+        s.ask_for(rename("a", "x"));
+        s.jobs();
+        assert_eq!(offered(&s), [true, true], "by the time it is over");
+        s.numbered(1);
+        s.over(1);
+        s.tabs.steps = (true, false);
+        assert_eq!(offered(&s), [true, false]);
+        s.tabs.steps = (false, true);
+        assert_eq!(offered(&s), [false, true]);
+    }
+
+    #[test]
+    fn a_mistake_in_the_settings_is_said_until_it_is_gone() {
+        let mut s = state();
+        s.settings_wrong("line 2: invalid".into());
+        s.settings_wrong("line 3: invalid".into());
+        assert_eq!(s.notice.as_deref(), Some("line 3: invalid"));
+        s.settings_right();
+        assert_eq!(s.notice, None);
+        s.settings_wrong("line 2: invalid".into());
+        s.notice = Some("a is open in Word".into());
+        s.settings_right();
+        assert_eq!(s.notice.as_deref(), Some("a is open in Word"), "that is still so");
     }
 
     #[test]

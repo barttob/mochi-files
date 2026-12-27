@@ -1,4 +1,4 @@
-//! What is in a file, as a picture: pictures through Windows' codecs, the first page of a PDF, and whatever Windows has a
+//! What is in a file, as a picture: pictures through Windows' codecs, the pages of a PDF, and whatever Windows has a
 //! thumbnail for. Asking runs other programs' code: only the helper process may.
 
 use std::path::Path;
@@ -79,11 +79,14 @@ impl Eyes {
         Ok(Image { width: shown.0, height: shown.1, pixels: turn(pixels, width, height, turned), whole })
     }
 
-    /// The first page of a PDF as large as fits into `most`, and how many pages there are.
-    pub fn pdf(&self, path: &Path, most: (u32, u32)) -> crate::Result<(Image, u32)> {
+    /// The page of a PDF at this index, or the last when there are fewer, as large as fits into `most`. Then which it is, and how
+    /// many there are.
+    pub fn pdf(&self, path: &Path, page: u32, most: (u32, u32)) -> crate::Result<(Image, (u32, u32))> {
         let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
         let document = PdfDocument::LoadFromFileAsync(&file)?.join()?;
-        let page = document.GetPage(0)?;
+        let pages = document.PageCount()?;
+        let index = page.min(pages.saturating_sub(1));
+        let page = document.GetPage(index)?;
         let size = page.Size()?;
         let scale = (most.0 as f32 / size.Width.max(1.0)).min(most.1 as f32 / size.Height.max(1.0));
         let options = PdfPageRenderOptions::new()?;
@@ -101,7 +104,7 @@ impl Eyes {
         unsafe { memory.InitializeFromMemory(&bytes)? };
         let decoder =
             unsafe { self.wic.CreateDecoderFromStream(&memory, std::ptr::null(), WICDecodeMetadataCacheOnDemand)? };
-        Ok((self.decoded(&decoder, most)?, document.PageCount()?))
+        Ok((self.decoded(&decoder, most)?, (index, pages)))
     }
 
     /// What Windows shows of a file in place of its icon, if anything: a frame of a film, the cover of a song.
@@ -244,13 +247,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pdf_shows_its_first_page() {
+    fn a_pdf_shows_any_of_its_pages() {
         let mut pdf = String::from("%PDF-1.4\n");
         let mut places = Vec::new();
         for (i, object) in [
             "<</Type/Catalog/Pages 2 0 R>>",
-            "<</Type/Pages/Kids[3 0 R 3 0 R]/Count 2>>",
+            "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
             "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 200]>>",
         ]
         .iter()
         .enumerate()
@@ -259,14 +263,18 @@ mod tests {
             pdf += &format!("{} 0 obj{object}endobj\n", i + 1);
         }
         let table = pdf.len();
-        pdf += "xref\n0 4\n0000000000 65535 f \n";
+        pdf += "xref\n0 5\n0000000000 65535 f \n";
         places.iter().for_each(|at| pdf += &format!("{at:010} 00000 n \n"));
-        pdf += &format!("trailer<</Size 4/Root 1 0 R>>\nstartxref\n{table}\n%%EOF");
+        pdf += &format!("trailer<</Size 5/Root 1 0 R>>\nstartxref\n{table}\n%%EOF");
         let path = std::env::temp_dir().join(format!("mochi-files-eyes-{}.pdf", std::process::id()));
         std::fs::write(&path, pdf).unwrap();
-        let (page, count) = Eyes::start().unwrap().pdf(&path, (400, 400)).unwrap();
-        assert_eq!((page.width, page.height, count), (400, 200, 2));
-        assert!(page.pixels.iter().all(|value| *value == 255), "white paper");
+        let eyes = Eyes::start().unwrap();
+        // There is no tenth: the file may have become shorter.
+        for (asked, size, is) in [(0, (400, 200), 0), (1, (200, 400), 1), (9, (200, 400), 1)] {
+            let (page, which) = eyes.pdf(&path, asked, (400, 400)).unwrap();
+            assert_eq!(((page.width, page.height), which), (size, (is, 2)));
+            assert!(page.pixels.iter().all(|value| *value == 255), "white paper");
+        }
         std::fs::remove_file(&path).unwrap();
     }
 

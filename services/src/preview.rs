@@ -54,8 +54,8 @@ pub enum Seen {
         size: (u32, u32),
         /// How large it is in the file, or 0 when that is not known.
         whole: (u32, u32),
-        /// Of a document.
-        pages: Option<u32>,
+        /// Of a document: which page this is, from 0, and how many there are.
+        pages: Option<(u32, u32)>,
     },
     Text {
         lines: Arc<Vec<String>>,
@@ -68,11 +68,12 @@ pub enum Seen {
     Nothing,
 }
 
-/// A file to look into, no larger than so many pixels.
+/// A file to look into, and which page if it has any, no larger than so many pixels.
 #[derive(Clone, Debug)]
 pub(crate) struct Wanted {
     pub path: PathBuf,
     pub modified: i64,
+    pub page: u32,
     pub most: (u32, u32),
 }
 
@@ -82,10 +83,10 @@ enum Told {
     Nothing,
     Online,
     Text(String, bool),
-    Image(Image, Option<u32>),
+    Image(Image, Option<(u32, u32)>),
 }
 
-fn look(eyes: &Eyes, path: &Path, most: (u32, u32)) -> io::Result<Told> {
+fn look(eyes: &Eyes, path: &Path, page: u32, most: (u32, u32)) -> io::Result<Told> {
     let there = exact(path);
     // Of the link and not of what it leads to, which costs nothing online.
     let about = fs::symlink_metadata(&there)?;
@@ -104,7 +105,7 @@ fn look(eyes: &Eyes, path: &Path, most: (u32, u32)) -> io::Result<Told> {
     // Windows takes such a path for that of another file here.
     if kind == "pdf"
         && !tidied(path)
-        && let Ok((image, pages)) = eyes.pdf(path, most)
+        && let Ok((image, pages)) = eyes.pdf(path, page, most)
     {
         return Ok(Told::Image(image, Some(pages)));
     }
@@ -129,7 +130,7 @@ pub(crate) fn small(eyes: &Eyes, path: &Path, side: u32) -> Option<Vec<u8>> {
     // Windows keeps those it has made once.
     let image = eyes.small(path, side).or_else(|| eyes.picture(path, most).ok()).or_else(|| {
         let pdf = path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("pdf")) && !tidied(path);
-        pdf.then(|| eyes.pdf(path, most).ok()).flatten().map(|(image, _)| image)
+        pdf.then(|| eyes.pdf(path, 0, most).ok()).flatten().map(|(image, _)| image)
     })?;
     (image.width > 0 && image.height > 0 && image.width.max(image.height) <= side)
         .then(|| squared(image.pixels, image.width, image.height, side))
@@ -190,7 +191,8 @@ fn say(out: &mut impl Write, told: &Told) -> io::Result<()> {
             out.write_all(text.as_bytes())?;
         }
         Told::Image(image, pages) => {
-            let numbers = [3, image.width, image.height, image.whole.0, image.whole.1, pages.unwrap_or(0)];
+            let (page, pages) = pages.unwrap_or((0, 0));
+            let numbers = [3, image.width, image.height, image.whole.0, image.whole.1, page, pages];
             numbers.into_iter().try_for_each(|number| write(out, number))?;
             out.write_all(&image.pixels)?;
         }
@@ -215,9 +217,9 @@ fn hear(from: &mut impl Read) -> io::Result<Told> {
         }
         _ => {
             let (width, height) = (read_upto(from, LARGEST)?, read_upto(from, LARGEST)?);
-            let (whole, pages) = ((read(from)?, read(from)?), read(from)?);
+            let (whole, page, pages) = ((read(from)?, read(from)?), read(from)?, read(from)?);
             let pixels = bytes(from, width as usize * height as usize * 4)?;
-            Told::Image(Image { width, height, pixels, whole }, (pages > 0).then_some(pages))
+            Told::Image(Image { width, height, pixels, whole }, (pages > 0).then_some((page, pages)))
         }
     })
 }
@@ -232,8 +234,9 @@ pub fn help() -> io::Result<()> {
             width => width?,
         };
         let most = (width, read_upto(&mut from, LARGEST)?);
+        let page = read(&mut from)?;
         let path = read_path(&mut from)?;
-        say(&mut out, &look(&eyes, &path, most).unwrap_or(Told::Nothing))?;
+        say(&mut out, &look(&eyes, &path, page, most).unwrap_or(Told::Nothing))?;
     }
 }
 
@@ -292,6 +295,7 @@ pub(crate) fn run(orders: &Receiver<Wanted>, tell: &dyn Fn(Wanted, Seen)) {
         let mut question = Vec::new();
         let most = (order.most.0.clamp(1, LARGEST), order.most.1.clamp(1, LARGEST));
         let _ = write(&mut question, most.0).and_then(|()| write(&mut question, most.1));
+        let _ = write(&mut question, order.page);
         let file = match archive::has(&order.path) {
             true => archive::take_out(&order.path, ARCHIVED).ok(),
             false => Some(order.path.clone()),
@@ -372,7 +376,7 @@ mod tests {
             Told::Nothing,
             Told::Online,
             Told::Text("zażółć\n".into(), true),
-            Told::Image(image.clone(), Some(12)),
+            Told::Image(image.clone(), Some((3, 12))),
             Told::Image(image, None),
         ] {
             let mut bytes = Vec::new();

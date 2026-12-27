@@ -44,6 +44,7 @@ const FINDS: f32 = 320.0;
 /// line and as much again.
 const PANE_LEAST: f32 = 260.0;
 const PANE_GAP: f32 = 2.0 * PAD + 1.0;
+const TWO: f32 = 2.0 * PANE_LEAST + PANE_GAP;
 /// In the view in columns: how wide each is at least, and what is between them: a scroll bar, a line and a little room.
 const COLUMN_LEAST: f32 = 220.0;
 const COLUMN_GAP: f32 = PAD + 5.0;
@@ -211,7 +212,9 @@ fn lists_left(state: &State, width: f32, height: f32) -> RectF {
 
 /// Whether two folders have room side by side.
 pub fn room_for_two(state: &State, width: f32) -> bool {
-    lists_left(state, width, 0.0).w >= 2.0 * PANE_LEAST + PANE_GAP
+    // The preview gives them room as far as it can.
+    let all = lists(width, 0.0).w - preview::beside_of(state, width, true);
+    all >= TWO
 }
 
 /// How many columns have room in a list this wide, and how wide each is.
@@ -2018,7 +2021,7 @@ fn action_glyph(action: Action) -> char {
         Action::Unpack | Action::Pack => ARCHIVE,
         Action::Rename | Action::NameTab => glyph::EDIT,
         Action::Delete | Action::DeleteForGood => glyph::DELETE,
-        Action::Preview | Action::PreviewBeside => glyph::PICTURE,
+        Action::Preview | Action::PreviewBeside | Action::PreviewWider | Action::PreviewNarrower => glyph::PICTURE,
         Action::Update => glyph::DOWNLOAD,
         Action::Pocket => glyph::POCKET,
         Action::Pin => glyph::PIN,
@@ -2043,6 +2046,8 @@ fn action_glyph(action: Action) -> char {
         Action::OpenTab | Action::NewTab => glyph::ADD,
         Action::CloseTab => glyph::CLOSE,
         Action::ReopenTab => glyph::HISTORY,
+        Action::NextPage => glyph::CHEVRON_RIGHT,
+        Action::PageBefore => glyph::CHEVRON_LEFT,
         Action::PinTab => glyph::PIN,
         Action::NewWindow | Action::Instead => glyph::APP,
         Action::Jobs => glyph::CLOCK,

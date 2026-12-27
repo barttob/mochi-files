@@ -49,6 +49,7 @@ enum Subject {
     Preview,
     PreviewLine(usize),
     PreviewOpen,
+    PreviewPage(bool),
     PreviewClose,
     /// The panel for renaming many files, something in it, and a file there.
     Many,
@@ -489,8 +490,13 @@ impl Aloud {
             }
             for (target, subject, words) in [
                 (Target::PreviewOpen, Subject::PreviewOpen, "Open"),
+                (Target::PreviewPage(false), Subject::PreviewPage(false), "Page before"),
+                (Target::PreviewPage(true), Subject::PreviewPage(true), "Next page"),
                 (Target::PreviewClose, Subject::PreviewClose, "Close the preview"),
             ] {
+                if matches!(target, Target::PreviewPage(next) if !state.may_turn(next)) {
+                    continue;
+                }
                 let node = draft.add(group, Role::Button, subject, words);
                 draft.nodes[node].rect = draft.hit(&target);
                 draft.nodes[node].acts = true;
@@ -798,6 +804,7 @@ impl Aloud {
                 return None;
             }
             Subject::PreviewOpen => Target::PreviewOpen,
+            Subject::PreviewPage(next) => Target::PreviewPage(*next),
             Subject::PreviewClose => Target::PreviewClose,
             Subject::Again => Target::Again,
             Subject::Stop(number) => Target::Stop(*number),

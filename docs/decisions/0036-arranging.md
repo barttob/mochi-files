@@ -8,6 +8,7 @@
 - **A button says what it does in the footer,** with its key, while the pointer is on it. One that can do nothing now is pale and stays where it is.
 - **"Sidebar and bar as at first" on Ctrl+K** brings everything back, also when nothing is left to right-click on. Favourites stay.
 - **It is kept in `favourites.txt`,** which every window shares already, and only once something was changed. The old form is read as before.
+- **The width of the preview beside the list** is dragged by its edge and kept with the rest. For the keyboard there are "Wider preview" and "Narrower preview" on Ctrl+K.
 - **A drive that is not there keeps its place.** What is new goes after what it usually follows.
 
 ## Instead of

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use files_windows::change::exact;
 
-use super::tests::{Folder, Other, across, never};
+use super::tests::{Folder, Other, across, never, turn};
 use super::{Changer, Job, Told};
 
 fn names() -> Vec<OsString> {
@@ -111,6 +111,7 @@ fn with(list: &Files, below: &str, name: &OsString) -> bool {
 
 #[test]
 fn every_operation_takes_every_name_there_and_back() {
+    let _turn = turn();
     let folder = Folder::new("names");
     let other = Other::new("names");
     // Longer than 260 letters, in another one the same.

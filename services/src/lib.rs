@@ -519,9 +519,9 @@ impl Desk {
         *(if inside { &mut self.thumbs } else { &mut self.icons }) = Some(orders);
     }
 
-    /// Asks what is in a file, which was changed at `modified`, as a picture of no more than `most` pixels: `News::Seen`, unless
-    /// another is asked for meanwhile.
-    pub fn preview(&mut self, path: PathBuf, modified: i64, most: (u32, u32)) {
+    /// Asks what is in a file, which was changed at `modified`, as a picture of no more than `most` pixels, of this page if it has
+    /// any: `News::Seen`, unless another is asked for meanwhile.
+    pub fn preview(&mut self, path: PathBuf, modified: i64, page: u32, most: (u32, u32)) {
         let orders = self.previews.take().unwrap_or_else(|| {
             let (tx, orders) = channel();
             self.work("files-preview", move |tell| {
@@ -531,7 +531,7 @@ impl Desk {
             });
             tx
         });
-        let _ = orders.send(preview::Wanted { path, modified, most });
+        let _ = orders.send(preview::Wanted { path, modified, page, most });
         self.previews = Some(orders);
     }
 
@@ -710,6 +710,11 @@ impl Desk {
         if let Some(going) = self.changes.going.get(&job) {
             let _ = going.replies.send(reply);
         }
+    }
+
+    /// Whether something that was done can be undone, and something undone be done again.
+    pub fn steps(&self) -> (bool, bool) {
+        self.changes.board.steps()
     }
 
     /// Has this job wait with copying, or go on.
