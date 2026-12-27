@@ -171,7 +171,7 @@ impl State {
     }
 
     /// The folder that something dropped on `target` goes into.
-    fn leads(&self, target: &Target) -> Option<PathBuf> {
+    pub(super) fn leads(&self, target: &Target) -> Option<PathBuf> {
         // Whatever is dropped on what is in the bin goes into that too.
         let here = || (self.problem.is_none() && !self.arriving && !self.archived).then(|| self.here().to_path_buf());
         match target {

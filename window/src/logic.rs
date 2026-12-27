@@ -1743,6 +1743,13 @@ impl State {
             (vk::RIGHT, true) => return self.step(Step::Forward),
             (vk::UP, true) | (vk::BACKSPACE, false) => return self.step(Step::Up),
             (vk::ENTER, true) => return self.properties(),
+            (vk::F5 | vk::F6, _) if held.shift && !held.ctrl => {
+                // What is typed, or a place in the sidebar, has the keyboard and not the files.
+                if self.area == Area::List && self.typing.is_none() {
+                    self.bring_over(key == vk::F6);
+                }
+                return None;
+            }
             (vk::F5, _) => return Some(self.refresh()),
             (vk::F6, _) => {
                 self.switch();

@@ -112,6 +112,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `cut` | `Ctrl+X` | cut |
 | `copy` | `Ctrl+C` | copy |
 | `copy_path` | `Ctrl+Shift+C` | copy the paths as text |
+| `copy_over`, `move_over` | `Shift+F5`, `Shift+F6` | copy or move what is chosen to the other of two folders side by side |
 | `unpack` | none | unpack ZIP and TAR files beside themselves |
 | `pack` | none | make a ZIP file of what is chosen |
 | `rename` | `F2` | another name, or names for several |

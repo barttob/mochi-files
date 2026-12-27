@@ -2072,8 +2072,8 @@ fn place_glyph(place: &Place) -> char {
 fn action_glyph(action: Action) -> char {
     match action {
         Action::Open | Action::NewFile => glyph::FILE,
-        Action::Cut => '\u{E8C6}',
-        Action::Copy => glyph::COPY,
+        Action::Cut | Action::MoveOver => '\u{E8C6}',
+        Action::Copy | Action::CopyOver => glyph::COPY,
         Action::CopyPath => glyph::LINK,
         Action::Unpack | Action::Pack => ARCHIVE,
         Action::Rename | Action::NameTab => glyph::EDIT,

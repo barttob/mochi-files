@@ -86,6 +86,7 @@ cargo run --release -- C:\Users
 | Ctrl+Shift+H, a right click on a heading | choose the columns, their order and width |
 | Ctrl+Shift+S, the button after the path | two folders side by side, or one again |
 | F6 | the other of the two |
+| Shift+F5, Shift+F6 | copy, or move, what is chosen to the other of the two |
 | Ctrl+Tab, Ctrl+Shift+Tab | the next tab, the one before |
 | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down, dragging | move this tab |
 | Ctrl+Shift+P, a click on its icon | pin this tab, or no longer |

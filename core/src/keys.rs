@@ -7,7 +7,7 @@ use serde::Deserialize;
 use toml::Spanned;
 
 /// Names as in files.toml, each with its usual shortcut, or "" where there is none.
-pub const COMMANDS: [(&str, &str); 65] = [
+pub const COMMANDS: [(&str, &str); 67] = [
     ("open", "Enter"),
     // In the Recycle Bin, where nothing opens, Enter does it.
     ("put_back", ""),
@@ -18,6 +18,9 @@ pub const COMMANDS: [(&str, &str); 65] = [
     ("cut", "Ctrl+X"),
     ("copy", "Ctrl+C"),
     ("copy_path", "Ctrl+Shift+C"),
+    // F5 and F6 copy and move in other programs with two folders; here they have had other meanings.
+    ("copy_over", "Shift+F5"),
+    ("move_over", "Shift+F6"),
     ("unpack", ""),
     ("pack", ""),
     ("rename", "F2"),

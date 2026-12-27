@@ -13,6 +13,8 @@
 - **The one in use is clear by colour**: the line under its columns and what is chosen have the accent; the path of the other is muted.
 - **Ctrl+Shift+S** or the button at the end of the path opens and closes the second. It begins with the same folder. F6 goes to the other,
   and Tab goes round: left, right, places.
+- **Shift+F5 copies what is chosen to the other folder, Shift+F6 moves it,** as F5 and F6 do elsewhere, which have had other meanings here. It is the job that
+  pasting asks for, so it asks and is undone in the same way. Not while the other is hidden in a narrow window: nobody would see where files went.
 - **For screen readers** each folder is a group, named by its side; what is in it stays the same whichever is in use.
 
 ## Limits

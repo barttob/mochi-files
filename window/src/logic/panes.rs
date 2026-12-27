@@ -1,8 +1,12 @@
 //! Two folders side by side in a tab. The one in use is the `State` itself, as with tabs; the other is kept in it.
 
-use files_core::entry::{Counted, Entry};
+use std::path::PathBuf;
 
-use super::{Area, Ask, State};
+use files_core::bin;
+use files_core::entry::{Counted, Entry};
+use files_services::Job;
+
+use super::{Area, Ask, State, Target};
 
 impl State {
     /// The folder beside the one in use.
@@ -105,6 +109,31 @@ impl State {
         if self.switch() { self.close_other() } else { None }
     }
 
+    /// Where files go that are brought to the other folder. None while it is not seen, or takes nothing.
+    pub(super) fn other_takes(&self) -> Option<PathBuf> {
+        let other = self.other().filter(|_| self.wide)?;
+        // Putting something into the bin is deleting, which has a key of its own.
+        other.leads(&Target::Space).filter(|folder| !bin::is(folder))
+    }
+
+    /// Copies or moves what is chosen into the other folder. What cannot go there is said by the job.
+    pub(super) fn bring_over(&mut self, moves: bool) {
+        if self.arriving || ((moves || self.is_bin()) && self.is_closed()) {
+            return;
+        }
+        let paths = self.chosen_paths();
+        let why = match self.other_takes() {
+            _ if self.other.is_none() || !self.wide => "There is no other folder beside this one",
+            None => "Nothing can be put into the other folder",
+            Some(_) if paths.is_empty() => "Nothing is chosen",
+            Some(into) => {
+                self.ask_for(if moves { Job::Move { paths, into, cut: None } } else { Job::Copy { paths, into } });
+                return;
+            }
+        };
+        self.notice = Some(why.into());
+    }
+
     fn read_all(&mut self) -> Option<Ask> {
         self.each(|state| {
             state.reading = true;
@@ -167,7 +196,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::logic::{Target, vk};
+    use crate::logic::{Action, vk};
     use files_services::{Count, Group, Place};
     use mochi_ui::edit::Modifiers;
 
@@ -256,6 +285,83 @@ mod tests {
         s.key(vk::TAB, NONE);
         s.key(vk::F6, NONE);
         assert!(!s.is_right() && s.area == Area::List);
+    }
+
+    #[test]
+    fn what_is_chosen_goes_to_the_other_folder() {
+        const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
+        let at = |path: &str| Path::new(r"C:\work").join(path);
+        let mut s = two();
+        s.press(&Target::Row(0), 1, NONE);
+        s.press(&Target::Row(1), 1, CTRL);
+        let (paths, into) = (vec![at(r"b\x"), at(r"b\y")], at(""));
+        s.key(vk::F5, SHIFT);
+        s.key(vk::F6, SHIFT);
+        let copy = Job::Copy { paths: paths.clone(), into: into.clone() };
+        assert_eq!(s.jobs(), [copy.clone(), Job::Move { paths, into, cut: None }]);
+        assert!(s.is_right() && s.chosen.count == 2, "the same folder stays in use");
+        s.key(vk::K, CTRL);
+        "copy to".chars().for_each(|ch| drop(s.type_char(ch, std::time::Instant::now())));
+        s.key(vk::ENTER, NONE);
+        assert_eq!(s.jobs(), [copy], "from the list of actions too");
+
+        // From the left one to the right one.
+        s.key(vk::F6, NONE);
+        s.key(vk::F5, SHIFT);
+        assert_eq!(s.jobs(), [Job::Copy { paths: vec![at("a")], into: at("b") }]);
+        s.key(vk::L, CTRL);
+        s.key(vk::F6, SHIFT);
+        assert!(s.jobs().is_empty(), "a path is typed");
+        s.key(vk::ESCAPE, NONE);
+        s.area = Area::Places;
+        s.key(vk::F6, SHIFT);
+        assert!(s.jobs().is_empty(), "the keyboard is on a place");
+    }
+
+    #[test]
+    fn nothing_goes_to_a_folder_that_is_not_seen_or_takes_nothing() {
+        const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
+        let refused = |s: &mut State, why: &str| {
+            for (key, action) in [(vk::F5, Action::CopyOver), (vk::F6, Action::MoveOver)] {
+                s.notice = None;
+                s.key(key, SHIFT);
+                assert!(s.jobs().is_empty() && s.notice.is_some() && !s.can(action), "{why}");
+            }
+        };
+        let mut s = two();
+        refused(&mut s, "nothing is chosen");
+        s.press(&Target::Row(0), 1, NONE);
+        s.wide = false;
+        refused(&mut s, "the window is narrow, so the other is hidden");
+        s.wide = true;
+        s.other_mut().unwrap().archived = true;
+        refused(&mut s, "it is an archive");
+        s.other_mut().unwrap().archived = false;
+        s.other_mut().unwrap().go(bin::PLACE.into());
+        s.other_mut().unwrap().listed(entries(&["gone"]));
+        refused(&mut s, "it is the Recycle Bin");
+        s.other_mut().unwrap().go(r"C:\else".into());
+        refused(&mut s, "it is not read yet");
+        s.other_mut().unwrap().listed(Err("no".into()));
+        refused(&mut s, "it cannot be read");
+        s.close_other();
+        refused(&mut s, "there is none");
+
+        // Out of an archive files are copied, and never moved.
+        let mut s = two();
+        s.press(&Target::Row(0), 1, NONE);
+        s.archived = true;
+        assert!(s.can(Action::CopyOver) && !s.can(Action::MoveOver));
+        s.key(vk::F6, SHIFT);
+        assert!(s.jobs().is_empty() && s.notice.is_some());
+        s.key(vk::F5, SHIFT);
+        assert_eq!(s.jobs().len(), 1);
+        // Out of the bin they are put back.
+        s.archived = false;
+        s.go(bin::PLACE.into());
+        s.listed(entries(&["gone"]));
+        s.press(&Target::Row(0), 1, NONE);
+        refused(&mut s, "from the Recycle Bin");
     }
 
     #[test]

@@ -37,6 +37,9 @@ pub enum Action {
     Cut,
     Copy,
     CopyPath,
+    /// Into the folder beside this one.
+    CopyOver,
+    MoveOver,
     Unpack,
     Pack,
     Rename,
@@ -104,7 +107,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 64] = [
+const ALL: [Action; 66] = [
     Action::Open,
     Action::PutBack,
     Action::Preview,
@@ -113,6 +116,8 @@ const ALL: [Action; 64] = [
     Action::Cut,
     Action::Copy,
     Action::CopyPath,
+    Action::CopyOver,
+    Action::MoveOver,
     Action::Unpack,
     Action::Pack,
     Action::Rename,
@@ -172,7 +177,7 @@ const ALL: [Action; 64] = [
 ];
 
 /// The short menu, when something is chosen and when nothing is.
-const FOR_CHOSEN: [Action; 16] = [
+const FOR_CHOSEN: [Action; 18] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -180,6 +185,8 @@ const FOR_CHOSEN: [Action; 16] = [
     Action::Cut,
     Action::Copy,
     Action::CopyPath,
+    Action::CopyOver,
+    Action::MoveOver,
     Action::Unpack,
     Action::Pack,
     Action::Rename,
@@ -218,6 +225,8 @@ impl Action {
             Self::Cut => "cut",
             Self::Copy => "copy",
             Self::CopyPath => "copy_path",
+            Self::CopyOver => "copy_over",
+            Self::MoveOver => "move_over",
             Self::Unpack => "unpack",
             Self::Pack => "pack",
             Self::Rename => "rename",
@@ -300,6 +309,7 @@ impl Action {
             Self::Cut => "move",
             Self::Copy => "duplicate",
             Self::CopyPath => "clipboard full name",
+            Self::CopyOver | Self::MoveOver => "pane side beside across dual opposite",
             Self::Pack => "compress zip archive smaller",
             Self::Unpack => "extract decompress unzip zip archive",
             Self::Rename => "name replace number batch bulk",
@@ -426,6 +436,7 @@ impl State {
         let closed = [
             Action::OpenWith,
             Action::Cut,
+            Action::MoveOver,
             Action::Pack,
             Action::Rename,
             Action::Delete,
@@ -441,7 +452,7 @@ impl State {
             Action::NewFile,
         ];
         // What is in the bin is under names of Windows' own there, which mean nothing anywhere else.
-        let binned = [Action::Open, Action::OpenTab, Action::Copy, Action::Unpack, Action::Keep];
+        let binned = [Action::Open, Action::OpenTab, Action::Copy, Action::CopyOver, Action::Unpack, Action::Keep];
         if self.is_shut() && closed.contains(&action) && !(self.is_bin() && action == Action::DeleteForGood)
             || self.is_bin() && binned.contains(&action)
         {
@@ -460,6 +471,7 @@ impl State {
             }
             Action::OpenWith => self.only().is_some_and(|entry| !entry.folder),
             Action::Pack => any,
+            Action::CopyOver | Action::MoveOver => any && self.other_takes().is_some(),
             Action::Cut | Action::Copy | Action::Delete | Action::DeleteForGood => any,
             // A change under way can be undone once it is over.
             Action::Undo => self.tabs.steps.0 || !self.tabs.going.is_empty(),
@@ -512,6 +524,8 @@ impl State {
             Action::Copy => "Copy",
             Action::CopyPath if several => "Copy the paths",
             Action::CopyPath => "Copy the path",
+            Action::CopyOver => "Copy to the other folder",
+            Action::MoveOver => "Move to the other folder",
             Action::Pack if several => "Pack them into a ZIP file",
             Action::Pack => "Pack it into a ZIP file",
             Action::Unpack if several => "Unpack them here",
