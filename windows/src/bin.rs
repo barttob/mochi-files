@@ -105,7 +105,7 @@ fn take<'a>(all: impl Iterator<Item = (&'a Path, &'a Rc<RefCell<Option<Fate>>>)>
             continue;
         }
         let item: Result<IShellItem> = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) };
-        let item = item.and_then(|item| Ok((name(&item, SIGDN_DESKTOPABSOLUTEPARSING)? == path).then_some(item)));
+        let item = item.and_then(|item| Ok(is_same(&name(&item, SIGDN_DESKTOPABSOLUTEPARSING)?, path).then_some(item)));
         let item = match item {
             Ok(Some(item)) => item,
             Ok(None) => {
@@ -122,6 +122,12 @@ fn take<'a>(all: impl Iterator<Item = (&'a Path, &'a Rc<RefCell<Option<Fate>>>)>
         any = true;
     }
     if any { unsafe { operation.PerformOperations() } } else { Ok(()) }
+}
+
+/// Whether what the shell calls `named` is the file at `path`. It writes short names out in full, and letters as they are on the
+/// drive, so another way to write it is no other file.
+pub(crate) fn is_same(named: &Path, path: &Path) -> bool {
+    named == path || matches!((change::id(named), change::id(path)), (Ok(named), Ok(path)) if named == path)
 }
 
 /// Whether Windows would leave out the end of a name in `path`.
@@ -337,6 +343,13 @@ mod tests {
             }
         }
         assert_eq!(binned, 5);
+    }
+
+    #[test]
+    fn a_path_in_other_letters_is_the_same_file() {
+        let folder = Folder::new("letters");
+        fs::write(folder.0.join("a.txt"), "what is in it").unwrap();
+        there_and_back(&Bin::start(), Path::new(&folder.0.join("A.TXT").to_string_lossy().to_uppercase()));
     }
 
     #[test]

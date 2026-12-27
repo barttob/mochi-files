@@ -11,7 +11,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::{HSTRING, Result};
 
-use crate::bin::{name, tidied};
+use crate::bin::{is_same, name, tidied};
 
 pub(crate) struct Items(Vec<*mut ITEMIDLIST>);
 
@@ -39,7 +39,8 @@ impl Items {
             let there: IShellItem = unsafe { SHCreateItemFromIDList(item)? };
             // In other letters it is the same file.
             let plain = |path: &Path| path.to_string_lossy().to_lowercase();
-            if plain(&name(&there, SIGDN_DESKTOPABSOLUTEPARSING)?) != plain(path) {
+            let named = name(&there, SIGDN_DESKTOPABSOLUTEPARSING)?;
+            if plain(&named) != plain(path) && !is_same(&named, path) {
                 return Err(E_INVALIDARG.into());
             }
         }

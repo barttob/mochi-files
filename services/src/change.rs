@@ -880,6 +880,11 @@ pub(crate) mod tests {
     /// What is in the user's bin from below `folder`, each with its note.
     pub(super) fn in_bin(folder: &Path) -> Vec<(PathBuf, PathBuf)> {
         use std::os::windows::ffi::OsStrExt;
+        // The notes have no short names, as the folder for tests has on some PCs. The folder itself may be gone.
+        let temp = std::env::temp_dir();
+        let whole = fs::canonicalize(&temp).unwrap();
+        let whole = whole.to_str().and_then(|whole| whole.strip_prefix(r"\\?\")).map_or(temp.as_path(), Path::new);
+        let folder = &folder.strip_prefix(&temp).map_or(folder.to_path_buf(), |below| whole.join(below));
         let ours: Vec<u8> =
             folder.as_os_str().encode_wide().chain([u16::from(b'\\')]).flat_map(u16::to_le_bytes).collect();
         let mut out = Vec::new();
