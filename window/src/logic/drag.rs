@@ -84,7 +84,7 @@ fn beside(a: &Path, b: &Path) -> bool {
 }
 
 fn name(path: &Path) -> String {
-    path.file_name().map_or_else(|| path.as_os_str(), OsStr::new).to_string_lossy().trim_end_matches('\\').to_string()
+    path.file_name().map_or(path.as_os_str(), OsStr::new).to_string_lossy().trim_end_matches('\\').to_string()
 }
 
 impl State {
