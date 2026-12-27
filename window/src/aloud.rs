@@ -580,12 +580,13 @@ impl Aloud {
             }
             let seen = view::many_fits(state, (frame.width, frame.height));
             for (i, new) in many.all.iter().enumerate().skip(many.first()).take(seen) {
+                let place = new.folder().map_or(String::new(), |folder| format!(", in {}", folder.display()));
                 let words = match &new.problem {
                     Some(problem) => format!("{} cannot become {}: {problem}", new.old, new.name),
                     None if new.changes() => format!("{} becomes {}", new.old, new.name),
                     None => format!("{} stays", new.old),
                 };
-                let node = draft.add(list, Role::Item, Subject::ManyFile(new.file.clone()), words);
+                let node = draft.add(list, Role::Item, Subject::ManyFile(new.file.clone()), words + &place);
                 draft.nodes[node].place = Some((i + 1, many.all.len()));
             }
         }

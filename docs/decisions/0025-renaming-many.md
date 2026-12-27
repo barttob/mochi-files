@@ -11,6 +11,8 @@ Follows [0015](0015-changing-files.md) for what a rename does.
   braces is as it is written. Upper and lower case are the same when finding.
 - **The extension stays** unless "Extensions too" is on. Then it is searched too, and its letters change. A new name never replaces it.
 - **Numbers go by the order of the list.** Sort by date first, and they follow that.
+- **Files that a search has found can be in many folders.** Each stays in its own, the panel says which that is, and the same name may be given once in each. A search does not show what else is
+  there, so those folders are looked at when the panel opens, hidden files too, and nothing is renamed before that is known.
 - **Nothing is renamed while one name cannot be.** Those are at the top, with why: not allowed, taken by a file that stays, or used twice.
 
 ## Never losing a file
@@ -20,6 +22,8 @@ Follows [0015](0015-changing-files.md) for what a rename does.
 - **Where names go round (a to b, b to a), one is called "b.renaming" in between.** Such a circle is gone through whole or not at all: when one in it cannot
   be renamed, the others get their old names back. Stopping waits for the end of a circle.
 - **One undo takes all back,** and what cannot go back now can be tried again. Before each step it is checked that it is still the same file.
+- **Of a folder and what is in it, the folder comes last,** and first when it is undone, so every path in the history is as it was before the job. When a file keeps its name, the folders around it wait:
+  otherwise its path would lead nowhere when it is tried again.
 - If the program is killed within a circle, one file may keep the name with ".renaming". It is whole.
 
 ## How

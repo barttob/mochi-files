@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::path::Path;
 
 use crate::entry::Entry;
 use crate::names;
@@ -66,7 +67,7 @@ pub struct Rule {
 /// A file and what it is to be called.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct New {
-    /// What it is called now, for Windows and for people.
+    /// What it is called now, for Windows and for people. The first may be a way, as `Entry::file_name`.
     pub file: OsString,
     pub old: String,
     pub name: String,
@@ -78,16 +79,26 @@ impl New {
     pub fn changes(&self) -> bool {
         self.old != self.name
     }
+
+    /// The folder it is in, when that is below the one shown.
+    pub fn folder(&self) -> Option<&Path> {
+        Path::new(&self.file).parent().filter(|folder| !folder.as_os_str().is_empty())
+    }
 }
 
 /// Puts `name` into `out` as it is told apart from others: the size of letters is nothing to Windows.
-fn lower(name: &str, out: &mut String) {
+/// It may be in another `folder` than they are.
+fn lower(folder: Option<&Path>, name: &str, out: &mut String) {
     out.clear();
-    if name.is_ascii() {
-        out.push_str(name);
-        out.make_ascii_lowercase();
-    } else {
-        out.extend(name.chars().flat_map(char::to_lowercase));
+    let folder = folder.map(Path::to_string_lossy);
+    for part in folder.as_deref().into_iter().chain(folder.is_some().then_some("\\")).chain([name]) {
+        let from = out.len();
+        if part.is_ascii() {
+            out.push_str(part);
+            out[from..].make_ascii_lowercase();
+        } else {
+            out.extend(part.chars().flat_map(char::to_lowercase));
+        }
     }
 }
 
@@ -168,12 +179,12 @@ impl Rule {
         self.letters.of(&out) + kept
     }
 
-    /// What `files` are to be called, counted in this order. `others` stay as they are in the same folder; `day` gives the
-    /// day of a time.
+    /// What `files` are to be called, counted in this order. `others` stay as they are, each with the folder it is in when that is
+    /// below the one shown; `day` gives the day of a time.
     pub fn names<'a>(
         &self,
         files: &[&Entry],
-        others: impl Iterator<Item = &'a Entry>,
+        others: impl Iterator<Item = (Option<&'a Path>, &'a str)>,
         day: &dyn Fn(i64) -> String,
     ) -> Vec<New> {
         let names = files.iter().enumerate().map(|(i, entry)| {
@@ -197,21 +208,21 @@ impl Rule {
         // How many are to be called that, and whether somebody is who stays.
         let mut count: HashMap<String, (usize, bool)> = HashMap::with_capacity(names.len());
         for new in &names {
-            lower(&new.name, &mut small);
+            lower(new.folder(), &new.name, &mut small);
             match count.get_mut(&small) {
                 Some((count, _)) => *count += 1,
                 None => _ = count.insert(small.clone(), (1, false)),
             }
         }
         // They may be many more, so nothing is copied for them.
-        for entry in others {
-            lower(&entry.name, &mut small);
+        for (folder, name) in others {
+            lower(folder, name, &mut small);
             if let Some((_, taken)) = count.get_mut(&small) {
                 *taken = true;
             }
         }
         for new in names.iter_mut().filter(|new| new.problem.is_none() && new.changes()) {
-            lower(&new.name, &mut small);
+            lower(new.folder(), &new.name, &mut small);
             match count[&small] {
                 (_, true) => new.problem = Some("taken already".into()),
                 (2.., _) => new.problem = Some("used twice".into()),
@@ -227,7 +238,9 @@ mod tests {
     use super::*;
 
     fn entry(name: &str) -> Entry {
+        let (folder, name) = name.rsplit_once('/').unwrap_or(("", name));
         Entry::new(name.into(), !name.contains('.'), 0, 86_400 * i64::from(name.len() as u32), false)
+            .below(Path::new(folder))
     }
 
     fn day(time: i64) -> String {
@@ -238,7 +251,11 @@ mod tests {
     fn names(rule: &Rule, files: &[&str], others: &[&str]) -> String {
         let (files, others) = (files.iter().map(|n| entry(n)), others.iter().map(|n| entry(n)));
         let (files, others): (Vec<_>, Vec<_>) = (files.collect(), others.collect());
-        let all = rule.names(&files.iter().collect::<Vec<_>>(), others.iter(), &day);
+        let all = rule.names(
+            &files.iter().collect::<Vec<_>>(),
+            others.iter().map(|entry| (entry.folder_below(), entry.name.as_str())),
+            &day,
+        );
         all.iter()
             .map(|new| format!("{}{}", if new.problem.is_some() { "!" } else { "" }, new.name))
             .collect::<Vec<_>>()
@@ -295,6 +312,18 @@ mod tests {
         );
         assert_eq!(names(&rule("a", "b"), &["a.txt", "b.txt"], &[]), "!b.txt, b.txt", "this one does not give way");
         assert_eq!(names(&rule("", "{name}. "), &["a"], &[]), "a", "what Windows would leave out");
+    }
+
+    #[test]
+    fn in_another_folder_the_same_name_is_free() {
+        let files = ["a.txt", "in/b.txt", "in/c.txt", "IN/deep/d.txt"];
+        assert_eq!(names(&rule("", "x"), &files, &[]), "x.txt, !x.txt, !x.txt, x.txt");
+        assert_eq!(names(&rule("", "x"), &["a.txt", "in/b.txt"], &["In/X.txt"]), "x.txt, !x.txt");
+        assert_eq!(
+            names(&rule("", "{1}"), &files, &["in/deep/1.txt"]),
+            "1.txt, 2.txt, 3.txt, 4.txt",
+            "one row of numbers"
+        );
     }
 
     #[cfg(windows)]

@@ -104,7 +104,7 @@ impl Job {
         match self {
             Self::NewFolder(folder) | Self::NewFile(folder) => archive::is(folder),
             Self::Rename { from, .. } => archive::has(from),
-            Self::RenameAll(pairs) => pairs.first().is_some_and(|(from, _)| archive::has(from)),
+            Self::RenameAll(pairs) => pairs.iter().any(|(from, _)| archive::has(from)),
             Self::Delete { paths, .. } => paths.iter().any(|path| archive::has(path)),
             Self::Copy { into, .. } => archive::is(into),
             Self::Move { paths, into, .. } | Self::Pack { paths, into } => {

@@ -49,6 +49,7 @@ Measurements of `mochi-files.exe` against the budgets in [AGENTS.md](../AGENTS.m
 | 2026-12-27 | benchmark | `C:\Windows` | 17.0 MB | 0.000 % | 2.89 MB | median of 10: 171 ms, from 166 to 177 ms. From here on `mochi-files benchmark` measures the start and memory ([benchmarks.md](benchmarks.md)) |
 | 2026-12-27 | many small files at once, every name | `C:\Windows` | 17.0 MB | 0.016 % | 2.91 MB | median of 10: 172 ms, from 166 to 182 ms |
 | 2026-12-27 | width of the preview, pages of a PDF | `C:\Windows` | 16.9 MB | 0.003 % | 2.91 MB | median of 10: 178 ms, up to 181 ms |
+| 2026-12-27 | other names for what was found | `C:\Windows` | 17.1 MB | 0.000 % | 2.95 MB | median of 10: 171 ms, up to 182 ms |
 
 Of the start, about 142 ms are Direct3D making its device, most of it the graphics card's driver being loaded (RTX 4070 Ti, in the shell's shared
 `mochi-windows/src/paint.rs`), and that varies by 35 ms by itself. All of this program's own work is about 25 ms.

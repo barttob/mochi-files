@@ -132,11 +132,6 @@ impl State {
             return;
         }
         if self.chosen.count > 1 && !self.arriving {
-            if self.query().is_some() {
-                // They could be in as many folders.
-                self.notice = Some("Several files can get other names together only in their own folder".into());
-                return;
-            }
             return self.rename_many();
         }
         let Some(entry) = self.cursor.and_then(|cursor| self.entries.get(cursor)).filter(|_| !self.arriving) else {

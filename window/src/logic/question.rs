@@ -123,7 +123,17 @@ impl State {
     }
 
     /// Shows a change for each of `paths` wherever its folder is in sight, before the watch tells of it.
-    pub(super) fn show_changes(&mut self, paths: &[PathBuf], mut change: impl FnMut(&Path) -> Option<Change>) {
+    pub(super) fn show_changes(&mut self, paths: &[PathBuf], change: impl FnMut(&Path) -> Option<Change>) {
+        self.show_changes_in(paths, change, |_| true);
+    }
+
+    /// The same only in the lists that `shows` says.
+    pub(super) fn show_changes_in(
+        &mut self,
+        paths: &[PathBuf],
+        mut change: impl FnMut(&Path) -> Option<Change>,
+        shows: impl Fn(&Self) -> bool,
+    ) {
         // Those in one folder together, since each time the whole list is gone through.
         let mut folders: Vec<(&Path, Vec<Change>)> = Vec::new();
         for path in paths {
@@ -137,7 +147,8 @@ impl State {
             for (folder, changes) in &folders {
                 let near = state.neighbours_mut().filter(|near| near.here() == *folder && !near.arriving);
                 near.for_each(|near| near.changed(changes.clone()));
-                let here = if state.arriving { Vec::new() } else { state.changes_here(folder, changes) };
+                let here =
+                    if state.arriving || !shows(state) { Vec::new() } else { state.changes_here(folder, changes) };
                 if !here.is_empty() {
                     state.changed(here);
                 }

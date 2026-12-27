@@ -138,6 +138,11 @@ pub enum News {
         modified: i64,
         seen: Seen,
     },
+    /// What is in each of these folders.
+    Beside {
+        folders: Vec<PathBuf>,
+        names: Vec<Vec<OsString>>,
+    },
     /// How much is in the folder `name` in `folder`, so far or in all.
     Counted {
         folder: PathBuf,
@@ -533,6 +538,18 @@ impl Desk {
         });
         let _ = orders.send(preview::Wanted { path, modified, page, most });
         self.previews = Some(orders);
+    }
+
+    /// Asks what is in each of these folders, hidden or not: `News::Beside`. Nothing of one that cannot be read.
+    pub fn look_beside(&self, folders: Vec<PathBuf>) {
+        self.work("files-beside", move |tell| {
+            let names = |folder: &PathBuf| {
+                let found = std::fs::read_dir(files_windows::change::exact(folder)).into_iter().flatten().flatten();
+                found.map(|found| found.file_name()).collect()
+            };
+            let names = folders.iter().map(names).collect();
+            tell(News::Beside { folders, names });
+        });
     }
 
     /// Asks how much is in each of the folders with these names in `folder`: `News::Counted`, more than once for each.

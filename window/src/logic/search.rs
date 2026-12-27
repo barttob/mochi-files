@@ -1,14 +1,15 @@
 //! Finding files in the folder shown and everything below it, while the words are typed. What is found is the list then: a
 //! file from a folder below has the way there as its real name, so everything can be done with it as anywhere else.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use files_core::changes::Change;
 use files_core::search::Query;
 use files_core::views::Kind;
-use files_services::Searched;
 use files_services::search::MOST;
+use files_services::{Brought, Searched};
 use mochi_ui::edit::{self, Clipboard, Editor, Modifiers};
 
 use super::{Area, Ask, State, vk};
@@ -257,6 +258,34 @@ impl State {
         out
     }
 
+    /// These were moved or got other names, and so did what is in them: what a search has found of that goes along, as far as it is
+    /// still below the folder.
+    pub(super) fn found_elsewhere(&mut self, files: &[Brought]) {
+        if self.query().is_none() || self.arriving {
+            return;
+        }
+        let from = files.iter().filter_map(|file| Some((file.from.as_deref()?, file)));
+        let from: HashMap<&Path, &Brought> = from.collect();
+        let here = self.here();
+        let (mut gone, mut new) = (Vec::new(), Vec::new());
+        for found in &self.entries {
+            let path = here.join(found.file_name());
+            let moved = path.ancestors().find_map(|part| from.get(part));
+            let Some(Brought { from: Some(from), to, entry }) = moved else { continue };
+            gone.push(Change::Gone(found.file_name().into()));
+            let rest = path.strip_prefix(from).unwrap_or(Path::new(""));
+            // `join` with nothing would put a backslash after it.
+            let (entry, to) = if rest.as_os_str().is_empty() { (entry, to.clone()) } else { (found, to.join(rest)) };
+            if let Some(folder) = to.parent().and_then(|folder| folder.strip_prefix(here).ok()) {
+                new.push(Change::Is(entry.clone().below(folder)));
+            }
+        }
+        if !gone.is_empty() {
+            gone.append(&mut new);
+            self.changed(gone);
+        }
+    }
+
     /// How many were found, in words; None without a search.
     pub fn found_words(&self) -> Option<String> {
         self.query()?;
@@ -283,6 +312,7 @@ mod tests {
     use crate::logic::{Action, Target};
     use files_core::entry::Entry;
     use files_services::{Job, Told};
+    use std::ffi::OsStr;
     use std::time::Instant;
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
@@ -356,6 +386,61 @@ mod tests {
     }
 
     #[test]
+    fn several_from_different_folders_get_other_names_together() {
+        let mut s = found("t", &["t", r"t\1t.txt", r"t\2t.txt", "b t.txt", r"a\t.txt"]);
+        s.press(&Target::Row(0), 1, NONE);
+        s.key(vk::A, CTRL);
+        s.toggle(s.position(OsStr::new(r"t\2t.txt")).unwrap());
+        s.key(vk::F2, NONE);
+        write(&mut s, "x");
+        let state = |s: &State| s.many.as_ref().unwrap().state();
+        assert_eq!(state(&s), "Looking which names are free…");
+        s.key(vk::ENTER, NONE);
+        assert!(s.many.is_some() && s.jobs().is_empty(), "not before that is known");
+        let folders = s.beside_to_find().unwrap();
+        assert_eq!((folders.clone(), s.beside_to_find()), (vec![at(""), at("a"), at("t")], None));
+        let beside = |names: [&[&str]; 3]| names.map(|names| names.iter().map(OsString::from).collect()).into();
+        s.beside_found(&[at("a")], vec![vec!["x.txt".into()]]);
+        assert!(state(&s).starts_with("Looking"), "that was asked for another time");
+        // No search has found it, but it is there.
+        s.beside_found(&folders, beside([&["t", "a", "b t.txt"], &["t.txt", "X.TXT"], &["1t.txt", "2t.txt"]]));
+        assert_eq!(state(&s), "1 name cannot be used");
+        write(&mut s, "y");
+        s.key(vk::ENTER, NONE);
+        let to = |from: &str, to: &str| (at(from), at(to));
+        let pairs =
+            vec![to("t", "xy"), to("b t.txt", "xy.txt"), to(r"t\1t.txt", r"t\xy.txt"), to(r"a\t.txt", r"a\xy.txt")];
+        let mut jobs = s.jobs();
+        let Some(Job::RenameAll(asked)) = jobs.pop() else { panic!() };
+        let sorted = |mut pairs: Vec<(PathBuf, PathBuf)>| {
+            pairs.sort();
+            pairs
+        };
+        assert_eq!(sorted(asked), sorted(pairs));
+    }
+
+    #[test]
+    fn what_was_found_goes_along_with_other_names_and_places() {
+        let mut s = found("t", &["t", r"t\1t.txt", r"t\2t.txt", "b t.txt", r"a\t.txt"]);
+        let brought = |from: &str, to: &str| {
+            let name = to.rsplit('\\').next().unwrap();
+            Brought { from: Some(at(from)), to: at(to), entry: entry(name) }
+        };
+        let files = vec![brought(r"t\1t.txt", r"u\1.txt"), brought("t", "u"), brought(r"a\t.txt", r"a\u.txt")];
+        s.told(Told::Brought { files, problem: None });
+        let mut now: Vec<String> = list(&s).replace("b t", "b_t").split(' ').map(String::from).collect();
+        now.sort();
+        assert_eq!(now, [r"a\u.txt+", "b_t.txt", "u+", r"u\1.txt+", r"u\2t.txt"]);
+        // Two that change names, and one that goes where this search does not look.
+        let away = Brought { from: Some(at("b t.txt")), to: r"D:\b t.txt".into(), entry: entry("b t.txt") };
+        let files = vec![brought(r"u\1.txt", r"u\2t.txt"), brought(r"u\2t.txt", r"u\1.txt"), away];
+        s.told(Told::Brought { files, problem: None });
+        let mut now: Vec<String> = list(&s).split(' ').map(String::from).collect();
+        now.sort();
+        assert_eq!(now, [r"a\u.txt", "u", r"u\1.txt+", r"u\2t.txt+"]);
+    }
+
+    #[test]
     fn what_is_wrong_is_said_and_what_was_found_stays() {
         let mut s = found("b", &["b.txt"]);
         assert_eq!(s.type_over("b size:"), None, "not said yet");
@@ -411,12 +496,10 @@ mod tests {
     }
 
     #[test]
-    fn several_from_different_folders_get_no_names_together() {
+    fn windows_shows_nothing_for_several_from_different_folders() {
         let mut s = found("t", &[r"a\t.txt", "b.txt"]);
         s.press(&Target::Row(0), 1, NONE);
         s.key(vk::A, CTRL);
-        s.key(vk::F2, NONE);
-        assert!(s.many.is_none() && s.notice.is_some());
         assert_eq!(s.key(vk::ENTER, Modifiers { alt: true, ..NONE }), None);
         assert!(s.notice.as_ref().unwrap().starts_with("Windows shows this only"));
         s.press(&Target::Row(0), 1, NONE);

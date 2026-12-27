@@ -1098,7 +1098,11 @@ impl Draw<'_> {
         let from = many.first().min(many.all.len().saturating_sub(fits));
         for (i, new) in many.all.iter().skip(from).take(fits).enumerate() {
             let at = |x: f32, w: f32| RectF::new(x, y + i as f32 * MANY_NEW, w, MANY_NEW);
-            self.text(at(x, half - 4.0), new.old.clone(), TextSize::Body, p.text_muted);
+            let old = match new.folder() {
+                Some(folder) => format!("{}   ·   {}", new.old, folder.display()),
+                None => new.old.clone(),
+            };
+            self.text(at(x, half - 4.0), old, TextSize::Body, p.text_muted);
             let (words, colour) = match &new.problem {
                 // The reason first, since a long name is cut off.
                 Some(problem) => (format!("{problem}   ·   {}", new.name), p.warning),

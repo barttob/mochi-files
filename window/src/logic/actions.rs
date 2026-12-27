@@ -407,7 +407,7 @@ impl State {
         }
         match action {
             Action::Open => self.only().is_some(),
-            Action::Rename => self.only().is_some() || (self.chosen.count > 1 && self.query().is_none()),
+            Action::Rename => self.only().is_some() || self.chosen.count > 1,
             Action::Preview => self.may_preview() && any,
             Action::OpenTab => self.only().is_some_and(|entry| self.leads_on(entry)),
             Action::Unpack => {

@@ -591,6 +591,7 @@ impl Files {
                     self.window.kill_timer(PREVIEW_TIMER);
                     self.state.previewed(path, modified, seen);
                 }
+                News::Beside { folders, names } => self.state.beside_found(&folders, names),
                 News::Counted { folder, name, count, done } => self.state.counted(&folder, &name, count, done),
                 News::Places(places) => self.state.set_places(places),
                 // Something changed here meanwhile is newer than what the file had.
@@ -1010,6 +1011,9 @@ impl Files {
         let edge = |target: &Target| matches!(target.inner(), Target::Edge(_));
         self.strip.show_widens(self.state.widening().is_some() || self.hover.as_ref().is_some_and(edge));
         self.desk.discard(self.state.spent());
+        if let Some(folders) = self.state.beside_to_find() {
+            self.desk.look_beside(folders);
+        }
         for job in self.state.jobs() {
             let number = self.desk.change(job);
             self.state.numbered(number);

@@ -26,6 +26,6 @@ Not tried: a server, a hard disk, a real cloud drive, Narrator.
 
 ## Known
 
-- Windows shows its menu and properties only for files of one folder, and several names can be given together only there. It says so.
+- Windows shows its menu and properties only for files of one folder. It says so.
 - Folders that are only online, or that Windows does not let the user look into, are counted and said.
 - In columns the results are rows, and the columns come back afterwards.

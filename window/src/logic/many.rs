@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use files_core::entry::Entry;
 use files_core::rename::{Letters, New, Rule};
@@ -37,6 +38,11 @@ const STOPS: [Part; 6] = [Part::Find, Part::With, Part::Letters, Part::Extension
 pub struct Many {
     /// What the files are called now.
     files: HashSet<OsString>,
+    /// Of files that were found: the folders they are in, below the one shown, and what else is in each, once that is known.
+    folders: Vec<PathBuf>,
+    beside: Option<Vec<Vec<String>>>,
+    /// These are still to be asked about.
+    asks: bool,
     pub find: Editor,
     pub with: Editor,
     pub letters: Letters,
@@ -60,7 +66,12 @@ impl Many {
     }
 
     pub fn may_go(&self) -> bool {
-        self.wrong == 0 && self.changes > 0
+        self.wrong == 0 && self.changes > 0 && !self.waits()
+    }
+
+    /// Whether it is not known yet which names are taken.
+    fn waits(&self) -> bool {
+        !self.folders.is_empty() && self.beside.is_none()
     }
 
     /// How it stands, in words.
@@ -69,6 +80,7 @@ impl Many {
             (1, ..) => "1 name cannot be used".into(),
             (wrong @ 2.., ..) => format!("{wrong} names cannot be used"),
             (_, 0, _) => "Nothing changes yet".into(),
+            _ if self.waits() => "Looking which names are free…".into(),
             (_, changes, count) if changes == count => "All get another name".into(),
             (_, changes, count) => format!("{changes} of {count} get another name"),
         }
@@ -100,10 +112,43 @@ impl Many {
 impl State {
     /// Shows the panel for what is chosen.
     pub(super) fn rename_many(&mut self) {
-        let chosen = self.entries.iter().filter(|entry| entry.chosen);
-        let files = chosen.map(|entry| entry.file_name().to_os_string()).collect();
+        let chosen: Vec<&Entry> = self.entries.iter().filter(|entry| entry.chosen).collect();
+        let files = chosen.iter().map(|entry| entry.file_name().to_os_string()).collect();
+        let mut folders: Vec<PathBuf> = Vec::new();
+        if self.query().is_some() {
+            // Not all that is there was found.
+            let below = |entry: &&Entry| entry.folder_below().unwrap_or(Path::new("")).to_path_buf();
+            folders = chosen.iter().map(below).collect();
+            folders.sort_unstable();
+            folders.dedup();
+        }
         // The whole name first, since most want that; what to find is one Shift+Tab before.
-        self.many = Some(Many { files, on: Part::With, ..Many::default() });
+        self.many = Some(Many { files, asks: !folders.is_empty(), folders, on: Part::With, ..Many::default() });
+        self.plan();
+    }
+
+    /// The folders to look into for names that are taken. Each is given once.
+    pub fn beside_to_find(&mut self) -> Option<Vec<PathBuf>> {
+        let many = self.many.as_mut()?;
+        if !std::mem::take(&mut many.asks) {
+            return None;
+        }
+        let here = self.history.here();
+        Some(many.folders.iter().map(|folder| here.join(folder)).collect())
+    }
+
+    /// This is in these folders.
+    pub fn beside_found(&mut self, folders: &[PathBuf], names: Vec<Vec<OsString>>) {
+        let here = self.history.here();
+        let Some(many) = &mut self.many else { return };
+        if !many.waits() || !many.folders.iter().map(|folder| here.join(folder)).eq(folders.iter().cloned()) {
+            return;
+        }
+        let others = |(folder, names): (&PathBuf, Vec<OsString>)| {
+            let stays = names.into_iter().filter(|name| !many.files.contains(folder.join(name).as_os_str()));
+            stays.map(|name| name.to_string_lossy().into_owned()).collect()
+        };
+        many.beside = Some(many.folders.iter().zip(names).map(others).collect());
         self.plan();
     }
 
@@ -122,7 +167,13 @@ impl State {
             letters: many.letters,
             extension: many.extension,
         };
-        many.all = rule.names(&files, others.into_iter(), &self.tabs.day.0);
+        let others = others.into_iter().map(|entry| (entry.folder_below(), entry.name.as_str()));
+        let beside = many.folders.iter().zip(many.beside.iter().flatten());
+        let beside = beside.flat_map(|(folder, names)| {
+            let folder = Some(folder.as_path()).filter(|folder| !folder.as_os_str().is_empty());
+            names.iter().map(move |name| (folder, name.as_str()))
+        });
+        many.all = rule.names(&files, others.chain(beside), &self.tabs.day.0);
         many.all.sort_by_key(|new| new.problem.is_none());
         many.wrong = many.all.iter().filter(|new| new.problem.is_some()).count();
         many.changes = many.all.iter().filter(|new| new.changes()).count();
@@ -177,7 +228,12 @@ impl State {
         let Some(many) = self.many.take_if(|many| many.may_go()) else { return };
         let here = self.here();
         let new = many.all.iter().filter(|new| new.changes());
-        let pairs = new.map(|new| (here.join(&new.file), here.join(&new.name))).collect();
+        let pair = |new: &New| {
+            let from = here.join(&new.file);
+            let to = from.with_file_name(&new.name);
+            (from, to)
+        };
+        let pairs = new.map(pair).collect();
         self.ask_for(Job::RenameAll(pairs));
     }
 
@@ -223,7 +279,6 @@ mod tests {
     use crate::logic::Target;
     use files_core::changes::Change as Changed;
     use files_services::{Brought, Told};
-    use std::path::PathBuf;
     use std::time::Instant;
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };

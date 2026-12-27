@@ -1,7 +1,7 @@
 //! Copying, cutting and pasting files from the window, and showing where they went.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use files_core::changes::Change;
@@ -77,9 +77,13 @@ impl State {
     /// These were copied or moved. Those here are chosen now.
     pub(super) fn brought(&mut self, files: Vec<Brought>) -> Option<Ask> {
         let from: Vec<PathBuf> = files.iter().filter_map(|file| file.from.clone()).collect();
-        self.show_changes(&from, |path| Some(Change::Gone(path.file_name()?.to_os_string())));
+        let gone = |path: &Path| Some(Change::Gone(path.file_name()?.to_os_string()));
+        self.each(|state| state.found_elsewhere(&files));
+        self.show_changes_in(&from, gone, |state| state.query().is_none());
         let folders = files.iter().filter(|file| file.entry.folder);
-        let folders: Vec<_> = folders.filter_map(|file| Some((file.from.clone()?, file.to.clone()))).collect();
+        let mut folders: Vec<_> = folders.filter_map(|file| Some((file.from.clone()?, file.to.clone()))).collect();
+        // Of two that are in one another the inner one says where the rest of it is.
+        folders.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
         let seen = !folders.is_empty() && self.moved(&folders);
         let mut renamed: Vec<(PathBuf, PathBuf)> = Vec::new();
         for file in &files {
@@ -96,6 +100,10 @@ impl State {
 
     /// These are called like the second already, as far as they are here, and the watch has yet to tell of it.
     fn is_ahead(&mut self, renamed: &[(PathBuf, PathBuf)]) {
+        if self.query().is_some() {
+            // No watch tells of what a search has found.
+            return;
+        }
         for (from, to) in renamed {
             if let (Some(from), Some(name)) = (from.file_name(), to.file_name())
                 && to.parent() == Some(self.here())
@@ -113,7 +121,6 @@ mod tests {
     use crate::logic::{Area, Target, vk};
     use files_services::Told;
     use mochi_ui::edit::Modifiers;
-    use std::path::Path;
 
     const NONE: Modifiers = Modifiers { shift: false, ctrl: false, alt: false };
     const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };

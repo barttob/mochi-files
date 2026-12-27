@@ -1,8 +1,12 @@
 //! Many files getting other names together. One may get the name that another one still has: then it waits until that one is
 //! called otherwise. Only where they go round in a circle does one of them get a name in between; then all of the circle get
 //! their names, or none.
+//!
+//! With a folder and files in it, those get their names first and the folder last, and the other way round when it is undone. So
+//! every path, here and in the history, is as it was before any of them had another name.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use files_windows::change::{self, Id, Refused};
@@ -43,6 +47,12 @@ struct Outcome {
     left: Vec<Want>,
     /// How many were done before the circle that is gone through just now.
     circle: Option<usize>,
+    /// The old names are given back.
+    back: bool,
+    /// Some of them may be in others.
+    nested: bool,
+    /// The folders that have to wait with those that kept their name.
+    stuck: HashSet<String>,
 }
 
 /// Two names with the same are one to Windows. When this says so of more than Windows does, one waits for nothing: no harm.
@@ -50,15 +60,35 @@ fn key(path: &Path) -> String {
     path.to_string_lossy().to_lowercase()
 }
 
+fn depth(path: &Path) -> usize {
+    path.components().count()
+}
+
+/// Where `path` is when the folders it is in are called as `folders` says.
+fn really(path: &Path, folders: &HashMap<String, &OsStr>) -> PathBuf {
+    let (Some(folder), Some(name), false) = (path.parent(), path.file_name(), folders.is_empty()) else {
+        return path.into();
+    };
+    let above: Vec<&Path> = folder.ancestors().collect();
+    let mut out = PathBuf::new();
+    for folder in above.into_iter().rev() {
+        match folders.get(&key(folder)).copied().or(folder.file_name()) {
+            Some(name) => out.push(name),
+            None => out.push(folder),
+        }
+    }
+    out.join(name)
+}
+
 impl Changer<'_> {
     pub(super) fn rename_all(&mut self, pairs: &[(PathBuf, PathBuf)], let_go: &dyn Fn(&Path) -> bool) -> Told {
         let want =
             |(from, to): &(PathBuf, PathBuf)| Want { from: from.clone(), to: to.clone(), id: None, now: from.clone() };
-        let Outcome { done, problems, left, .. } = self.give_names(pairs.iter().map(want).collect(), let_go);
+        let Outcome { done, problems, left, .. } = self.give_names(pairs.iter().map(want).collect(), false, let_go);
         if problems.iter().any(|problem| !problem.stopped) && !left.is_empty() {
             self.again = Some(Job::RenameAll(left.into_iter().map(|want| (want.from, want.to)).collect()));
         }
-        let told = self.tell_names(&done, pairs.len(), &problems, "renamed");
+        let told = self.tell_names(&done, false, pairs.len(), &problems, "renamed");
         if !done.is_empty() {
             self.did(Done::RenamedAll(done));
         }
@@ -72,8 +102,8 @@ impl Changer<'_> {
             let (from, to) = if back { (to, from) } else { (from, to) };
             Want { now: from.clone(), from, to, id: Some(id) }
         };
-        let Outcome { done, problems, left, .. } = self.give_names(all.into_iter().map(want).collect(), let_go);
-        let told = self.tell_names(&done, count, &problems, if back { "called as before" } else { "renamed" });
+        let Outcome { done, problems, left, .. } = self.give_names(all.into_iter().map(want).collect(), back, let_go);
+        let told = self.tell_names(&done, back, count, &problems, if back { "called as before" } else { "renamed" });
         // The list has them as they were asked for.
         let as_asked = |from: PathBuf, to: PathBuf, id: Id| {
             if back { Named { from: to, to: from, id } } else { Named { from, to, id } }
@@ -92,24 +122,65 @@ impl Changer<'_> {
         told
     }
 
-    fn tell_names(&mut self, done: &[Named], count: usize, problems: &[Problem], what: &str) -> Told {
+    fn tell_names(&mut self, done: &[Named], back: bool, count: usize, problems: &[Problem], what: &str) -> Told {
+        let mut depths = done.iter().map(|named| depth(&named.from));
+        let first = depths.next();
+        let nested = depths.any(|depth| Some(depth) != first);
+        // What the folders are called that a path given here does not know of.
+        let folders: HashMap<String, &OsStr> = done
+            .iter()
+            .filter(|_| nested)
+            .filter_map(|Named { from, to, .. }| {
+                let (known, called) = if back { (to, from) } else { (from, to) };
+                Some((key(known), called.file_name()?))
+            })
+            .collect();
         let brought = |Named { from, to, .. }: &Named| {
-            Some(Brought { from: Some(from.clone()), to: to.clone(), entry: entry(to).ok()? })
+            let (from, to) =
+                if back { (really(from, &folders), to.clone()) } else { (from.clone(), really(to, &folders)) };
+            Some(Brought { from: Some(from), entry: entry(&to).ok()?, to })
         };
         let files = done.iter().filter_map(brought).collect();
         Told::Brought { files, problem: self.say(several(count, problems, what)) }
     }
 
-    fn give_names(&mut self, mut wants: Vec<Want>, let_go: &dyn Fn(&Path) -> bool) -> Outcome {
+    fn give_names(&mut self, wants: Vec<Want>, back: bool, let_go: &dyn Fn(&Path) -> bool) -> Outcome {
+        let (all, mut ready) = (wants.len(), 0);
+        let mut levels: BTreeMap<usize, Vec<Want>> = BTreeMap::new();
+        for want in wants {
+            levels.entry(depth(&want.from)).or_default().push(want);
+        }
+        let mut out = Outcome { back, nested: levels.len() > 1, ..Outcome::default() };
+        while let Some((_, level)) = if back { levels.pop_first() } else { levels.pop_last() } {
+            // Once it is stopped each of them says so itself.
+            let free = out.stuck.is_empty() || (self.stopped)();
+            let (free, waits): (Vec<Want>, Vec<Want>) =
+                level.into_iter().partition(|want| free || !out.has_to_wait(&want.from));
+            for want in waits {
+                let what = if back { "its folder" } else { "what is in it" };
+                out.fail(&want, Problem::new(format!("{} waits for {what}", shown(&want.from)), true));
+            }
+            self.give_level(free, (all, &mut ready), &mut out, let_go);
+        }
+        out
+    }
+
+    /// The same for some of which none is in another.
+    fn give_level(
+        &mut self,
+        mut wants: Vec<Want>,
+        (all, ready): (usize, &mut usize),
+        out: &mut Outcome,
+        let_go: &dyn Fn(&Path) -> bool,
+    ) {
         let count = wants.len();
-        let mut out = Outcome::default();
         // Who has which name, of those that are to lose it.
         let mut holds: HashMap<String, usize> =
             wants.iter().enumerate().map(|(i, want)| (key(&want.from), i)).collect();
         let mut waits: Vec<Vec<usize>> = vec![Vec::new(); count];
         let mut over = vec![false; count];
         let mut next: Vec<usize> = (0..count).rev().collect();
-        let (mut first, mut ready) = (0, 0);
+        let mut first = 0;
         loop {
             while let Some(i) = next.pop() {
                 if over[i] {
@@ -122,10 +193,10 @@ impl Changer<'_> {
                 over[i] = true;
                 holds.remove(&key(&wants[i].from));
                 next.append(&mut waits[i]);
-                self.give_name(&mut wants[i], &mut out, let_go);
-                ready += 1;
-                if count >= LONG && ready % (count / 100) == 0 {
-                    (self.step)(Step { hundredths: (ready * 100 / count) as u32, speed: 0 });
+                self.give_name(&mut wants[i], out, let_go);
+                *ready += 1;
+                if all >= LONG && *ready % (all / 100) == 0 {
+                    (self.step)(Step { hundredths: (*ready * 100 / all) as u32, speed: 0 });
                 }
             }
             first += over[first..].iter().take_while(|over| **over).count();
@@ -150,7 +221,6 @@ impl Changer<'_> {
                 }
             }
         }
-        out
     }
 
     /// Gives one its name, which none of the others has by now.
@@ -173,6 +243,7 @@ impl Changer<'_> {
                     Ok(()) => out.fail(want, problem),
                     Err(_) => {
                         let before = format!("{} is called {between} now. ", shown(&want.from));
+                        out.keeps(want);
                         out.problems.push(Problem { passing: false, ..problem.after(&before) });
                     }
                 }
@@ -225,8 +296,29 @@ impl Changer<'_> {
 }
 
 impl Outcome {
+    /// This one has not got its name. Who depends on that has to wait: the folders it is in, or what is in it when those names
+    /// are given back.
+    fn keeps(&mut self, want: &Want) {
+        if self.nested {
+            if self.back {
+                self.stuck.insert(key(&want.to));
+            } else {
+                self.stuck.extend(want.from.ancestors().skip(1).map(key));
+            }
+        }
+    }
+
+    fn has_to_wait(&self, path: &Path) -> bool {
+        if self.back {
+            path.ancestors().skip(1).any(|folder| self.stuck.contains(&key(folder)))
+        } else {
+            self.stuck.contains(&key(path))
+        }
+    }
+
     /// This one is called as it was.
     fn fail(&mut self, want: &Want, problem: Problem) {
+        self.keeps(want);
         if problem.passing {
             let Want { from, to, id, now } = want;
             self.left.push(Want { from: from.clone(), to: to.clone(), id: *id, now: now.clone() });
@@ -348,6 +440,75 @@ mod tests {
             }
             assert_eq!(now(&folder), "1=1 2=2 a=a b=b c=c x=x", "{stop}");
         }
+    }
+
+    /// All files below, with what they were called at first, by their way from `folder`.
+    fn all_below(folder: &Path, way: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for found in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+            let name = format!("{way}{}", found.file_name().to_string_lossy());
+            if found.file_type().unwrap().is_dir() {
+                out.extend(all_below(&found.path(), &format!("{name}/")));
+            } else {
+                out.push(format!("{name}={}", fs::read_to_string(found.path()).unwrap()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_folder_and_what_is_in_it_get_other_names_together_and_back() {
+        let folder = Folder::new("many-nested");
+        let mut all = changer();
+        fs::create_dir_all(folder.at("a").join("in")).unwrap();
+        fs::create_dir_all(folder.at("b")).unwrap();
+        for name in [r"a\1", r"a\2", r"a\in\3", r"b\1"] {
+            fs::write(folder.at(name), name.replace('\\', "/")).unwrap();
+        }
+        let below = || all_below(&folder.0, "").join(" ");
+        let before = below();
+        // The folders change names with one another, and so do two files in one of them.
+        let pairs = [("a", "b"), ("b", "a"), (r"a\1", r"a\2"), (r"a\2", r"a\1"), (r"a\in", r"a\out")];
+        let pairs = pairs.into_iter().chain([(r"a\in\3", r"a\in\4"), (r"b\1", r"b\9")]);
+        let job = Job::RenameAll(pairs.map(|(from, to)| (folder.at(from), folder.at(to))).collect());
+        let ways = |told: Told| {
+            let Told::Brought { files, problem: None } = told else { panic!("{told:?}") };
+            let way = |path: &Path| path.strip_prefix(&folder.0).unwrap().to_string_lossy().replace('\\', "/");
+            let mut out: Vec<String> =
+                files.iter().map(|file| format!("{}>{}", way(file.from.as_ref().unwrap()), way(&file.to))).collect();
+            out.sort();
+            out.join(" ")
+        };
+        let then = "a/9=b/1 b/1=a/2 b/2=a/1 b/out/4=a/in/3";
+        let there = "a/1>b/2 a/2>b/1 a/in/3>b/out/4 a/in>b/out a>b b/1>a/9 b>a";
+        assert_eq!((ways(all.run(job.clone(), &never)).as_str(), below().as_str()), (there, then));
+        for _ in 0..2 {
+            let back = "a/9>b/1 a>b b/1>a/2 b/2>a/1 b/out/4>a/in/3 b/out>a/in b>a";
+            assert_eq!((ways(all.run(Job::Undo, &never)).as_str(), below()), (back, before.clone()));
+            assert_eq!((ways(all.run(Job::Redo, &never)).as_str(), below().as_str()), (there, then));
+        }
+        all.run(Job::Undo, &never);
+
+        // One file that is open keeps its name, and so the folders around it wait.
+        let open = |name: &str| fs::OpenOptions::new().read(true).share_mode(1).open(folder.at(name)).unwrap();
+        let held = open(r"a\in\3");
+        assert!(brought(all.run(job, &never)).1.is_some());
+        // Who wanted the name of a folder that kept it waits as well.
+        assert_eq!(below(), "a/1=a/2 a/2=a/1 a/in/3=a/in/3 b/9=b/1");
+        drop(held);
+        let again = all.again().unwrap();
+        assert_eq!(brought(all.run(again, &never)).1, None);
+        assert_eq!(below(), then);
+        // The same on the way back, where what is in a folder waits for it. Two steps by now.
+        let held = open(r"b\out\4");
+        assert!(brought(all.run(Job::Undo, &never)).1.is_some());
+        assert_eq!(all_below(&folder.0, "").len(), 4);
+        drop(held);
+        for _ in 0..3 {
+            all.run(Job::Undo, &never);
+        }
+        assert_eq!(below(), before);
     }
 
     #[test]
