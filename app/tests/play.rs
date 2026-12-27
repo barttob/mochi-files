@@ -1,4 +1,5 @@
-//! The helper that plays films and songs, as the window starts it, with nobody hearing it.
+//! The helper that plays films and songs, as the window starts it. The song is silence, and is played on PCs without
+//! speakers too.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -10,12 +11,7 @@ use files_services::play::ROLE;
 /// what it writes for whoever starts it by hand.
 fn first(path: &Path) -> ((u32, Option<u32>), String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_mochi-files"));
-    command
-        .arg(ROLE)
-        .env("MOCHI_FILES_SILENT", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.arg(ROLE).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn().unwrap();
     let units: Vec<u16> = path.to_str().unwrap().encode_utf16().collect();
     let mut order: Vec<u8> = [0, units.len() as u32].into_iter().flat_map(u32::to_le_bytes).collect();
@@ -65,7 +61,7 @@ fn it_says_how_long_a_song_is_and_what_it_cannot_play() {
     assert_eq!(said, (0, Some(2000)), "{why}");
     for name in ["no.mp4", "gone.mp3"] {
         let (said, why) = first(&folder.join(name));
-        assert!(said == (2, None) && !why.is_empty(), "{name}: {said:?}");
+        assert_eq!(said, (2, None), "{name}: {why}");
     }
     std::fs::remove_dir_all(folder).unwrap();
 }

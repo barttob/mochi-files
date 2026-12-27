@@ -3,7 +3,7 @@
 
 use std::io::{self, Read, Write};
 use std::os::windows::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -161,6 +161,11 @@ fn hear(from: &mut impl Read) -> io::Result<Told> {
     })
 }
 
+fn begin(path: &Path, silent: bool) -> Option<Player> {
+    // For whoever starts the helper by hand.
+    Player::open(path, silent).inspect_err(|error| eprintln!("{error}")).ok()
+}
+
 /// The helper's whole life.
 pub fn help() -> io::Result<()> {
     let (tx, orders) = channel();
@@ -173,8 +178,10 @@ pub fn help() -> io::Result<()> {
         }
     })?;
     let mut out = io::BufWriter::new(io::stdout().lock());
-    let silent = std::env::var_os(SILENT).is_some();
+    let mut silent = std::env::var_os(SILENT).is_some();
     let mut player: Option<Player> = None;
+    // The file, and where to begin in it, in case that it has to be opened once more.
+    let (mut open, mut from) = (PathBuf::new(), 0.0);
     let (mut most, mut plays, mut last) = ((LARGEST, LARGEST), false, Instant::now());
     loop {
         match orders.recv_timeout(if plays { OFTEN } else { SELDOM }) {
@@ -182,14 +189,17 @@ pub fn help() -> io::Result<()> {
                 // Opening it would download it.
                 let here = std::fs::symlink_metadata(exact(&path))
                     .is_ok_and(|about| about.file_attributes() & ONLINE_ONLY == 0);
-                player =
-                    here.then(|| Player::open(&path, silent).inspect_err(|error| eprintln!("{error}")).ok()).flatten();
+                player = here.then(|| begin(&path, silent)).flatten();
                 if player.is_none() {
                     say(&mut out, &Told::Failed)?;
                 }
+                open = path;
             }
             Ok(Order::Most(w, h)) => most = (w, h),
             Ok(order) => {
+                if let Order::To(to) = order {
+                    from = to;
+                }
                 let Some(player) = &player else { continue };
                 // What cannot be done now is said by the engine itself.
                 let _ = match order {
@@ -202,6 +212,15 @@ pub fn help() -> io::Result<()> {
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        if !silent && player.as_ref().is_some_and(Player::is_deaf) {
+            // Without speakers a film can still be seen.
+            silent = true;
+            player = begin(&open, silent);
+            if let Some(player) = &player {
+                let _ = player.go_to(from);
+                let _ = if plays { player.play() } else { Ok(()) };
+            }
         }
         let Some(player) = &mut player else { continue };
         while let Some(heard) = player.heard() {

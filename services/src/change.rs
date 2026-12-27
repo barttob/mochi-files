@@ -1042,6 +1042,8 @@ pub(crate) mod tests {
         icacls(&folder.at("to"), &["/grant", "*S-1-1-0:(OI)(CI)(R)"]);
         fs::create_dir(folder.at("dir")).unwrap();
         fs::write(folder.at("dir").join("in it"), "x").unwrap();
+        // On some PCs what is new in the folder for tests takes none from there.
+        icacls(&folder.at("dir"), &["/reset", "/T"]);
         let before = icacls(&folder.at("dir").join("in it"), &[]);
         let mut all = changer();
         all.run(Job::Move { paths: vec![folder.at("dir")], into: folder.at("to"), cut: None }, &never);

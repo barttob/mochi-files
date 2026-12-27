@@ -23,8 +23,9 @@ use windows::Win32::Graphics::Imaging::{
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFByteStream, IMFDXGIDeviceManager, IMFMediaEngine,
     IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
-    MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT, MF_MEDIA_ENGINE_EVENT_ENDED,
-    MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
+    MF_E_CANNOT_CREATE_SINK, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT,
+    MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR, MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA,
+    MF_MEDIA_ENGINE_FORCEMUTE, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG,
@@ -78,7 +79,8 @@ pub struct Player {
 }
 
 impl Player {
-    /// Begins to read the file at `path`. It does not play by itself. When `silent` nobody hears it, for tests.
+    /// Begins to read the file at `path`. It does not play by itself. When `silent` nobody hears it, and it needs nothing that
+    /// makes a sound.
     pub fn open(path: &Path, silent: bool) -> crate::Result<Self> {
         let com = Com::start();
         let media = Media::load()?;
@@ -96,8 +98,8 @@ impl Player {
             }
             let maker: IMFMediaEngineClassFactory =
                 CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
-            let engine: IMFMediaEngineEx = maker.CreateInstance(0, &how)?.cast()?;
-            engine.SetMuted(silent)?;
+            let engine: IMFMediaEngineEx =
+                maker.CreateInstance(if silent { MF_MEDIA_ENGINE_FORCEMUTE.0 as u32 } else { 0 }, &how)?.cast()?;
             let bytes = media.bytes(&Bytes::open(path)?.into())?;
             // The name tells it what kind of file to expect.
             engine.SetSourceFromByteStream(&bytes, &BSTR::from(path.to_string_lossy().as_ref()))?;
@@ -109,6 +111,12 @@ impl Player {
     /// What happened since the last time.
     pub fn heard(&self) -> Option<Heard> {
         self.heard.try_recv().ok()
+    }
+
+    /// Whether it cannot be played because this PC has nothing that makes a sound.
+    pub fn is_deaf(&self) -> bool {
+        let error = unsafe { self.engine.GetError().map(|error| error.GetExtendedErrorCode()) };
+        matches!(error, Ok(Err(error)) if error.code() == MF_E_CANNOT_CREATE_SINK)
     }
 
     /// Why it cannot be played, as Windows numbers it.
