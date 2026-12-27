@@ -58,6 +58,8 @@ pub enum Role {
     Thumbs,
     /// The same (`files_services::preview`).
     Preview,
+    /// The same (`files_services::play`).
+    Play,
     /// The same (`files_services::index`), with the folder for its files.
     Index(Option<PathBuf>),
     /// The same with an administrator's rights (`files_services::help_admin`), and the name of its pipes.
@@ -115,6 +117,7 @@ pub fn parse(arguments: impl IntoIterator<Item = OsString>, is_setup: bool) -> R
         Some(files_services::shell::ROLE) => return Ok(Role::Shell),
         Some(files_services::icons::PICTURES) => return Ok(Role::Thumbs),
         Some(files_services::preview::ROLE) => return Ok(Role::Preview),
+        Some(files_services::play::ROLE) => return Ok(Role::Play),
         Some(files_services::index::ROLE) => return Ok(Role::Index(arguments.nth(1).map(PathBuf::from))),
         Some(files_services::ADMIN) => {
             let name = arguments.nth(1).and_then(|name| name.into_string().ok());

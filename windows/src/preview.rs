@@ -137,7 +137,7 @@ impl Eyes {
 }
 
 /// `whole` as large as it is, or as fits into `most`.
-fn fitted(whole: (u32, u32), most: (u32, u32)) -> (u32, u32) {
+pub(crate) fn fitted(whole: (u32, u32), most: (u32, u32)) -> (u32, u32) {
     let (w, h) = (f64::from(whole.0.max(1)), f64::from(whole.1.max(1)));
     let scale = (f64::from(most.0) / w).min(f64::from(most.1) / h).min(1.0);
     (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1))

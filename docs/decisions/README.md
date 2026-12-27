@@ -46,3 +46,4 @@ and hold here too unless one here says otherwise.
 | [0038](0038-sizes.md) | What takes room is shown as a list and a picture, in a window that changes nothing | Accepted |
 | [0039](0039-packing.md) | ZIP files are made here too, and TAR files open like folders | Accepted |
 | [0040](0040-out-of-archives.md) | Files go from an archive to other programs when those take them | Accepted |
+| [0041](0041-playing.md) | Films and songs play in the preview, by a helper that sends pictures | Accepted |

@@ -182,6 +182,9 @@ pub struct Look {
     pub rows: Vec<DrawOp>,
     /// What lies over both.
     pub over: Vec<DrawOp>,
+    /// The picture of a film that is played, when nothing lies over it: over all of that, on a surface of its own, since it is
+    /// another one many times a second.
+    pub film: Option<DrawOp>,
     pub hits: Vec<(RectF, Target)>,
 }
 
@@ -189,7 +192,8 @@ impl Look {
     /// All of it in one list, for a picture. Rows that would have to be cut off are left out.
     pub fn flat(&self, strip: RectF) -> Vec<DrawOp> {
         let whole = |op: &&DrawOp| op.rect().y >= strip.y && op.rect().bottom() <= strip.bottom();
-        self.ops.iter().chain(self.rows.iter().filter(whole)).chain(&self.over).cloned().collect()
+        let rows = self.rows.iter().filter(whole);
+        self.ops.iter().chain(rows).chain(&self.over).chain(&self.film).cloned().collect()
     }
 
     pub fn hit(&self, x: f32, y: f32) -> Option<&Target> {
@@ -599,6 +603,7 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         if state.looks_over() {
             draw.preview(state);
         }
+        let under = draw.look.ops.len();
         draw.offers(state, pane.path);
         draw.jobs(state, pane.footer);
         draw.picker(state, pane.columns);
@@ -611,6 +616,12 @@ pub fn look(state: &State, frame: &Frame, theme: &Theme, measure: &dyn Measure) 
         draw.many(state);
         draw.question(state);
         draw.taken(state);
+        if draw.look.ops.len() > under
+            && let Some(film) = draw.look.film.take()
+        {
+            // Something lies over it, so it goes below that with everything else.
+            draw.look.ops.insert(under, film);
+        }
     });
     draw.caption();
     let wide = if frame.width >= SIDEBAR_FROM { SIDEBAR } else { 0.0 };
@@ -2052,6 +2063,7 @@ fn action_glyph(action: Action) -> char {
         Action::ReopenTab => glyph::HISTORY,
         Action::NextPage => glyph::CHEVRON_RIGHT,
         Action::PageBefore => glyph::CHEVRON_LEFT,
+        Action::Play => glyph::PLAY,
         Action::PinTab => glyph::PIN,
         Action::NewWindow | Action::Instead => glyph::APP,
         Action::Jobs => glyph::CLOCK,

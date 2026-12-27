@@ -38,7 +38,7 @@ what you look for nor what is found is kept. Only with `[find] index = true` are
 
 A file is read to show what is in it only when you press Space on it or choose "Look into it", and while that is open each one the cursor goes to. Nothing of
 it is kept by Mochi Files. Of a film, and other files it does not know, it asks Windows for the thumbnail, which Windows may keep, as for Explorer. Files that are only online are
-not opened for it.
+not opened for it. A film or song is played only when you press play, by Windows' own player, and nothing is noted of that.
 
 A file that you open or look into in a ZIP or TAR file is unpacked into `%TEMP%\MochiFiles` for that. It is deleted when Mochi Files starts a day later or more.
 The same goes for files that another program takes out of an archive, by dragging or pasting; those that were changed there since stay.

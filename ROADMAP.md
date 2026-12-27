@@ -149,7 +149,8 @@ reports and the privacy page are there.
 
 - [x] Space shows a preview; arrows go on while it is open; Space or Escape closes it
 - [x] Pictures, text and code, the pages of a PDF, and Windows' thumbnail of anything else, decoded in a helper process
-  - [ ] Sound and video play
+  - [x] Sound and video play when asked to ([0041](docs/decisions/0041-playing.md))
+    - [ ] Tried: with sound, HEVC and AV1, a PC without a graphics card
   - [x] The other pages of a PDF: Page Up and Page Down, the wheel, two buttons
   - [ ] Tried: HEIC and raw photos, a PDF with a password, Narrator
 - [x] A preview beside the list

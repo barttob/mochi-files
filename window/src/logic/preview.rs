@@ -29,7 +29,7 @@ pub struct Preview {
     on: Option<(PathBuf, i64)>,
     /// What is shown, and that of it. The last one stays until the next is there, so that nothing flashes; none at first.
     front: Option<Front>,
-    of: Option<(PathBuf, i64)>,
+    pub(super) of: Option<(PathBuf, i64)>,
     /// Of a text: how many lines are above those in sight, and how many there is room for.
     above: f64,
     fits: usize,
@@ -38,6 +38,8 @@ pub struct Preview {
     /// The page that is to be shown, and what the wheel has turned towards the next.
     page: u32,
     rolled: f64,
+    /// Whether the film or song shown is played.
+    pub(super) play: Option<super::play::Play>,
 }
 
 impl Preview {
@@ -70,6 +72,11 @@ impl Preview {
     /// Its place has another size now.
     pub fn look_again(&mut self) {
         self.again = true;
+    }
+
+    /// Whether what is shown is what is to be shown.
+    pub(super) fn is_there(&self) -> bool {
+        self.on.is_some() && self.on == self.of
     }
 
     /// The page that is to be shown.
@@ -258,6 +265,9 @@ impl State {
             let on = Some((self.here().join(entry.file_name()), entry.modified));
             let again = std::mem::take(&mut preview.again);
             if preview.on != on || again {
+                if preview.on != on {
+                    preview.play = None;
+                }
                 let path = |of: &Option<(PathBuf, i64)>| of.as_ref().map(|(path, _)| path.clone());
                 if path(&preview.on) != path(&on) {
                     (preview.page, preview.rolled) = (0, 0.0);
@@ -273,6 +283,7 @@ impl State {
             return None;
         } else {
             (preview.over, preview.on) = (false, None);
+            preview.play = None;
             if !self.arriving {
                 (preview.of, preview.front) = (None, None);
             }
@@ -322,6 +333,10 @@ impl State {
             None => "Looking into it…".into(),
             Some(Seen::Online) => "Only online: opening it downloads it".into(),
             Some(Seen::Nothing) if front.entry.folder => "Folder".into(),
+            Some(Seen::Nothing | Seen::Picture { whole: (0, _), pages: None, .. }) if self.may_play() => {
+                let length = self.play().map_or(0.0, |play| play.length());
+                if length > 0.0 { super::play::clock(length) } else { String::new() }
+            }
             Some(Seen::Nothing) => "There is nothing to show of it".into(),
             Some(Seen::Text { lines, .. }) if lines.is_empty() => "Empty".into(),
             Some(Seen::Text { lines, cut: false }) if lines.len() == 1 => "1 line".into(),
@@ -344,6 +359,17 @@ impl State {
                 self.close_preview();
                 return true;
             }
+            vk::SPACE if held.ctrl && self.may_play() => {
+                self.turn_play();
+                return true;
+            }
+            vk::LEFT | vk::RIGHT if held.shift && !held.ctrl && !held.alt && self.step_play(key == vk::RIGHT) => {
+                return true;
+            }
+            _ => {}
+        }
+        let Some(preview) = &mut self.preview else { return false };
+        match key {
             vk::PAGE_UP if reads => preview.scroll(-page),
             vk::PAGE_DOWN if reads => preview.scroll(page),
             vk::PAGE_UP if preview.pages() > 1 => preview.turn(-1),

@@ -50,6 +50,7 @@ enum Subject {
     PreviewLine(usize),
     PreviewOpen,
     PreviewPage(bool),
+    PreviewPlay,
     PreviewClose,
     /// The panel for renaming many files, something in it, and a file there.
     Many,
@@ -488,17 +489,24 @@ impl Aloud {
                     draft.add(group, Role::Text, Subject::PreviewLine(i), line);
                 }
             }
+            let plays = state.play().is_some_and(|play| play.plays());
             for (target, subject, words) in [
                 (Target::PreviewOpen, Subject::PreviewOpen, "Open"),
                 (Target::PreviewPage(false), Subject::PreviewPage(false), "Page before"),
                 (Target::PreviewPage(true), Subject::PreviewPage(true), "Next page"),
+                (Target::PreviewPlay, Subject::PreviewPlay, if plays { "Pause" } else { "Play" }),
                 (Target::PreviewClose, Subject::PreviewClose, "Close the preview"),
             ] {
-                if matches!(target, Target::PreviewPage(next) if !state.may_turn(next)) {
+                if matches!(target, Target::PreviewPage(next) if !state.may_turn(next))
+                    || target == Target::PreviewPlay && !state.may_play()
+                {
                     continue;
                 }
                 let node = draft.add(group, Role::Button, subject, words);
                 draft.nodes[node].rect = draft.hit(&target);
+                if target == Target::PreviewPlay {
+                    draft.nodes[node].help = state.play_words().unwrap_or_default();
+                }
                 draft.nodes[node].acts = true;
             }
         }
@@ -806,6 +814,7 @@ impl Aloud {
             }
             Subject::PreviewOpen => Target::PreviewOpen,
             Subject::PreviewPage(next) => Target::PreviewPage(*next),
+            Subject::PreviewPlay => Target::PreviewPlay,
             Subject::PreviewClose => Target::PreviewClose,
             Subject::Again => Target::Again,
             Subject::Stop(number) => Target::Stop(*number),

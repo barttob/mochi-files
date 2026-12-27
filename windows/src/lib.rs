@@ -21,6 +21,7 @@ pub mod memory;
 pub mod menu;
 pub mod open;
 pub mod place;
+pub mod play;
 pub mod preview;
 pub mod reader;
 pub mod registry;

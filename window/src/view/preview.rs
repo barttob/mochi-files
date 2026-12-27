@@ -17,6 +17,8 @@ const MONO: &str = "Consolas";
 /// A line of text, as a share of the letters' size.
 const LINE: f32 = 1.45;
 const SIGN: f32 = 56.0;
+/// The line below a film or song, with its time.
+const TIME: f32 = 44.0;
 
 /// Beside the lists: how much of the window it takes, and from how much to how much; and how much has to be left for them.
 const SHARE: f32 = 0.26;
@@ -77,16 +79,17 @@ fn head(state: &State) -> f32 {
     if state.looks_over() { HEAD } else { HEAD_ASIDE }
 }
 
-/// Where the picture or the text goes in a window of this size.
-pub fn body(state: &State, size: (f32, f32)) -> RectF {
+/// Where the picture or the text goes in a window of this size, of a film or song when it `plays`.
+pub fn body(state: &State, size: (f32, f32), plays: bool) -> RectF {
     let (panel, head) = (panel(state, size), head(state));
-    let (w, h) = ((panel.w - 2.0 * EDGE).max(1.0), (panel.h - head - EDGE).max(1.0));
+    let foot = if plays { TIME } else { EDGE };
+    let (w, h) = ((panel.w - 2.0 * EDGE).max(1.0), (panel.h - head - foot).max(1.0));
     RectF::new(panel.x + EDGE, panel.y + head, w, h)
 }
 
 /// How many lines of a text there is room for, when letters are so large.
 pub fn lines(state: &State, size: (f32, f32), letters: f32) -> usize {
-    ((body(state, size).h / (letters * LINE)) as usize).max(1)
+    ((body(state, size, false).h / (letters * LINE)) as usize).max(1)
 }
 
 impl Draw<'_> {
@@ -98,7 +101,8 @@ impl Draw<'_> {
             return;
         }
         let p = self.theme.palette;
-        let (panel, body) = (panel(state, size), body(state, size));
+        let plays = state.may_play();
+        let (panel, body) = (panel(state, size), body(state, size, plays));
         self.panel(panel);
         self.look.hits.push((panel, Target::Preview));
         if !over {
@@ -162,21 +166,21 @@ impl Draw<'_> {
             self.text(room, date, TextSize::Caption, p.text_muted);
         }
 
-        match &front.seen {
-            Some(Seen::Picture { picture, size: (w, h), .. }) => {
-                // One pixel of it on one of the screen, unless the window has become smaller since.
-                let (w, h) = (*w as f32 / self.frame.scale, *h as f32 / self.frame.scale);
-                let less = (body.w / w).min(body.h / h).min(1.0);
-                let side = w.max(h) * less;
-                // On whole pixels, or it would be blurred.
-                let whole = |at: f32| (at * self.frame.scale).round() / self.frame.scale;
-                let x = body.x + (body.w - side) / 2.0;
-                // Beside the lists it is under its name: the panel is much higher than most pictures.
-                let y = if over { (body.h - side) / 2.0 } else { 6.0 - (side - h * less) / 2.0 } + body.y;
-                let rect = RectF::new(whole(x), whole(y), side, side);
+        let film = state.play().and_then(|play| play.film()).and_then(|film| film.picture.as_ref()).filter(|_| plays);
+        // Where the time goes: at the bottom, but not far below a picture.
+        let mut end = body.bottom();
+        match (&front.seen, film) {
+            (_, Some((picture, (w, h)))) => {
+                let (rect, bottom) = self.pictured(body, over, (*w, *h));
+                end = if over { end } else { bottom };
+                self.look.film = Some(DrawOp::Picture { rect, radius: 0.0, picture: picture.clone() });
+            }
+            (Some(Seen::Picture { picture, size: (w, h), .. }), None) => {
+                let (rect, bottom) = self.pictured(body, over, (*w, *h));
+                end = if over { end } else { bottom };
                 self.look.ops.push(DrawOp::Picture { rect, radius: 0.0, picture: picture.clone() });
             }
-            Some(Seen::Text { lines, .. }) => {
+            (Some(Seen::Text { lines, .. }), None) => {
                 let size = self.theme.text_size(TextSize::Body) * 0.93;
                 let font = Font { family: MONO.into(), size, bold: false };
                 let line = size * LINE;
@@ -194,13 +198,64 @@ impl Draw<'_> {
                     self.fill(rect, 1.5, p.text_muted.with_alpha(140));
                 }
             }
-            None => {}
-            Some(Seen::Online | Seen::Nothing) => {
+            (None, None) => {}
+            (Some(Seen::Online | Seen::Nothing), None) => {
                 let (glyph, colour) = glyph_of(entry, self.theme);
                 let rect = RectF::new(body.x, body.y + (body.h - SIGN) / 2.0, body.w, SIGN);
                 self.icon(rect, glyph, SIGN, colour);
             }
         }
+        if plays {
+            self.time(state, RectF::new(body.x, end + 7.0, body.w, PLACE));
+        }
+    }
+
+    /// The square that a picture of so many pixels is in the middle of, and where the picture ends.
+    fn pictured(&self, body: RectF, over: bool, (w, h): (u32, u32)) -> (RectF, f32) {
+        // One pixel of it on one of the screen, unless the window has become smaller since.
+        let (w, h) = (w as f32 / self.frame.scale, h as f32 / self.frame.scale);
+        let less = (body.w / w).min(body.h / h).min(1.0);
+        let side = w.max(h) * less;
+        // On whole pixels, or it would be blurred.
+        let whole = |at: f32| (at * self.frame.scale).round() / self.frame.scale;
+        let x = body.x + (body.w - side) / 2.0;
+        // Beside the lists it is under its name: the panel is much higher than most pictures.
+        let y = if over { (body.h - side) / 2.0 } else { 6.0 - (side - h * less) / 2.0 } + body.y;
+        (RectF::new(whole(x), whole(y), side, side), (body.y + 6.0 + h * less).min(body.bottom()))
+    }
+
+    /// The button that plays a film or song, how far it is, and that in numbers.
+    fn time(&mut self, state: &State, line: RectF) {
+        let p = self.theme.palette;
+        let plays = state.play().is_some_and(|play| play.plays());
+        let button = RectF::new(line.x - 7.0, line.y, PLACE, PLACE);
+        let pointed = self.hovers(&Target::PreviewPlay);
+        self.back(button, false, false, pointed);
+        self.icon(button, if plays { glyph::PAUSE } else { glyph::PLAY }, 14.0, p.accent);
+        self.look.hits.push((button, Target::PreviewPlay));
+        let words = state.play_words().unwrap_or_default();
+        let wide = self.measure.text(&words, &self.font(TextSize::Caption)).0 + 2.0;
+        let from = button.right() + INSET;
+        let length = state.play().map_or(0.0, |play| play.length());
+        let bar = RectF::new(from, line.y, line.right() - wide - INSET - from, line.h);
+        if length <= 0.0 || bar.w < 24.0 {
+            self.text(RectF::new(from, line.y, line.right() - from, line.h), words, TextSize::Caption, p.text_muted);
+            return;
+        }
+        self.text(RectF::new(line.right() - wide, line.y, wide, line.h), words, TextSize::Caption, p.text_muted);
+        let used = self.hovers(&Target::PreviewBar) || state.holds_play();
+        let high = if used { 6.0 } else { 4.0 };
+        let track = RectF::new(bar.x, bar.y + (bar.h - high) / 2.0, bar.w, high);
+        self.fill(track, high / 2.0, p.raised.with_alpha(40));
+        let gone = state.play().map_or(0.0, |play| (play.at() / length).clamp(0.0, 1.0)) as f32 * bar.w;
+        if gone >= high {
+            self.fill(RectF { w: gone, ..track }, high / 2.0, p.accent);
+        }
+        if used {
+            let knob = RectF::new(bar.x + gone - 6.0, bar.y + bar.h / 2.0 - 6.0, 12.0, 12.0);
+            self.fill(knob, 6.0, p.accent);
+        }
+        self.look.hits.push((bar, Target::PreviewBar));
     }
 }
 
@@ -214,8 +269,9 @@ mod tests {
     fn there_is_room_in_the_smallest_window_and_below_it() {
         let mut state = State::new("C:".into());
         state.preview = samples().into_iter().find(|(name, _)| *name == "photo").unwrap().1.preview;
-        let (small, less) = (body(&state, (360.0, 240.0)), body(&state, (100.0, 60.0)));
+        let (small, less) = (body(&state, (360.0, 240.0), false), body(&state, (100.0, 60.0), true));
         assert!(small.w > 200.0 && small.h > 80.0 && small.right() < 360.0 && small.bottom() < 240.0, "{small:?}");
+        assert!(body(&state, (360.0, 240.0), true).h >= 60.0, "a film with its time");
         assert!(less.w >= 1.0 && less.h >= 1.0);
         assert!(lines(&state, (360.0, 240.0), 13.0) >= 4 && lines(&state, (100.0, 60.0), 13.0) == 1);
     }

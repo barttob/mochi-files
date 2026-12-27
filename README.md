@@ -35,7 +35,8 @@ There is no release to download yet.
 | Up, Down, Page Up, Page Down, Home, End | move through the list |
 | Shift with those, or with a click | choose everything from there to here |
 | Ctrl with those, then Ctrl+Space; or Ctrl with a click | choose one more, or one less |
-| Space | show what is in the chosen file: a picture, text, the first page of a PDF. Arrows go on to the next, Page Up and Page Down read on, Space or Escape closes it |
+| Space | show what is in the chosen file: a picture, text, a PDF, a film. Arrows go on to the next, Page Up and Page Down read on, Space or Escape closes it |
+| Ctrl+Space, while that is shown | play the film or song, or let it wait; Shift+Left and Shift+Right go 5 seconds |
 | Alt+P | keep that beside the list |
 | Ctrl+A, Escape | choose everything, nothing |
 | Dragging in the list | choose what the frame touches; with Ctrl, as well as what is chosen. Begin beside a name, not on it |

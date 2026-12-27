@@ -73,6 +73,7 @@ pub enum Action {
     PreviewNarrower,
     NextPage,
     PageBefore,
+    Play,
     NewTab,
     CloseTab,
     ReopenTab,
@@ -91,7 +92,7 @@ pub enum Action {
 }
 
 /// In the order in which they are listed: about what is chosen, the folder, how it is shown, tabs and the window.
-const ALL: [Action; 57] = [
+const ALL: [Action; 58] = [
     Action::Open,
     Action::Preview,
     Action::OpenTab,
@@ -138,6 +139,7 @@ const ALL: [Action; 57] = [
     Action::PreviewNarrower,
     Action::NextPage,
     Action::PageBefore,
+    Action::Play,
     Action::NewTab,
     Action::CloseTab,
     Action::ReopenTab,
@@ -232,6 +234,7 @@ impl Action {
             Self::PreviewNarrower => "preview_narrower",
             Self::NextPage => "next_page",
             Self::PageBefore => "page_before",
+            Self::Play => "play",
             Self::NewTab => "new_tab",
             Self::CloseTab => "close_tab",
             Self::ReopenTab => "reopen_tab",
@@ -300,6 +303,7 @@ impl Action {
             Self::PreviewBeside => "pane panel quick look inside right",
             Self::PreviewWider | Self::PreviewNarrower => "pane panel width resize larger smaller",
             Self::NextPage | Self::PageBefore => "pdf turn previous preview",
+            Self::Play => "pause stop film video song music sound listen watch",
             Self::Split => "side by side split pane dual",
             Self::ReopenTab => "reopen undo closed",
             Self::PinTab => "pinned",
@@ -425,6 +429,7 @@ impl State {
             Action::PreviewNarrower => self.looks_beside() && self.tabs.aside_now.0 > super::ASIDE_LEAST,
             Action::NextPage => self.may_turn(true),
             Action::PageBefore => self.may_turn(false),
+            Action::Play => self.may_play(),
             Action::Tidy => self.tabs.tools.is_some() || !self.tabs.kept.is_empty() || self.tabs.aside.is_some(),
             Action::Pocket => self.tabs.shell && any,
             Action::Pin => self.tabs.shell && self.to_pin().is_some(),
@@ -504,6 +509,8 @@ impl State {
             Action::PreviewNarrower => "Narrower preview",
             Action::NextPage => "Next page in the preview",
             Action::PageBefore => "Page before in the preview",
+            Action::Play if self.play().is_some_and(|play| play.plays()) => "Let it wait",
+            Action::Play => "Play it",
             Action::NewTab => "New tab",
             Action::CloseTab => "Close this tab",
             Action::ReopenTab => "Bring back the last closed tab",
@@ -542,6 +549,7 @@ impl State {
             Some(key) => key.to_string(),
             // A letter and not a shortcut: in the middle of a name it is just that.
             None if action == Action::Preview => "Space".into(),
+            None if action == Action::Play && self.looks_over() => "Ctrl+Space".into(),
             None => String::new(),
         }
     }
@@ -701,6 +709,10 @@ impl State {
             }
             (None, Action::NextPage | Action::PageBefore) => {
                 self.turn_page(if action == Action::NextPage { 1 } else { -1 });
+                None
+            }
+            (None, Action::Play) => {
+                self.turn_play();
                 None
             }
             (None, Action::Update) => Some(Ask::LookForUpdate),

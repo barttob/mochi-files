@@ -149,6 +149,7 @@ Text you are typing, panels and the sidebar have keys of their own, which stay t
 | `preview_beside` | `Alt+P` | show what is in the file under the cursor beside the list, or no longer |
 | `preview_wider`, `preview_narrower` | none | make it wider or narrower there |
 | `next_page`, `page_before` | none | turn the pages of a PDF in the preview; over the list Page Up and Page Down do it too |
+| `play` | none | play the film or song in the preview, or let it wait; over the list Ctrl+Space does it too |
 | `new_tab` | `Ctrl+T` | new tab |
 | `close_tab` | `Ctrl+W` | close the tab |
 | `reopen_tab` | `Ctrl+Shift+T` | bring back the last closed tab |

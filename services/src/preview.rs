@@ -35,7 +35,7 @@ const LETTERS: usize = 500;
 /// So much is looked at to tell whether it is text.
 const START: usize = 8 << 10;
 /// The largest file that is taken out of an archive to be looked into.
-const ARCHIVED: u64 = 64 << 20;
+pub(crate) const ARCHIVED: u64 = 64 << 20;
 /// Larger pictures are not asked for, pixels each way.
 const LARGEST: u32 = 4096;
 
@@ -259,7 +259,7 @@ fn seen(told: Told) -> Seen {
 }
 
 /// A picture in the middle of a square `side` wide with nothing around it.
-fn squared(pixels: Vec<u8>, width: u32, height: u32, side: u32) -> Vec<u8> {
+pub(crate) fn squared(pixels: Vec<u8>, width: u32, height: u32, side: u32) -> Vec<u8> {
     if (width, height) == (side, side) {
         return pixels;
     }

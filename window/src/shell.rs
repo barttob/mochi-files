@@ -18,6 +18,7 @@ use files_core::stands::Stands;
 use files_core::views::Views;
 use files_services::hand::{Post, Wish as Told};
 use files_services::keep::Keep;
+use files_services::play::{self, is_played};
 use files_services::shell::{Question, Wish};
 use files_services::{Desk, Group, News};
 use files_windows::drag::{Effect, Hear, Over, Source, Starter};
@@ -67,6 +68,8 @@ const PREVIEW_TIMER: usize = 6;
 const PREVIEW_MS: u32 = 300;
 /// Pictures that the shared painter keeps. It cannot be told to forget any, and does when there are more.
 const PAINTED: u8 = 16;
+/// So many pictures of a film are painted before it is to forget them.
+const KEPT: u8 = 4;
 /// Icons are smaller, pixels each way.
 const LARGE: u32 = 256;
 const VK_SHIFT: u16 = 0x10;
@@ -102,6 +105,79 @@ pub struct Options {
     pub settings: Option<PathBuf>,
     /// Closes the window by itself, for measuring.
     pub exit_after_ms: Option<u32>,
+}
+
+/// The surface that a film is seen on, over everything else.
+#[derive(Default)]
+struct Screen {
+    /// With its place, pixels.
+    surface: Option<(Surface, (i32, i32))>,
+    /// The picture on it.
+    shown: Option<u64>,
+    /// How many were painted since the painter forgot the last ones.
+    kept: u8,
+}
+
+impl Screen {
+    fn show(
+        &mut self,
+        painter: &Painter,
+        layer: &Layer,
+        film: Option<(RectF, &Picture)>,
+        scale: f32,
+    ) -> mochi_windows::Result<()> {
+        let Some((rect, picture)) = film else {
+            if self.shown.take().is_some()
+                && let Some((surface, _)) = &self.surface
+            {
+                surface.resize(1, 1)?;
+                painter.draw(surface, &[], scale)?;
+                forget(painter)?;
+                self.kept = 0;
+            }
+            return Ok(());
+        };
+        let pixels = |length: f32| (length * scale).round() as i32;
+        let (at, side) = ((pixels(rect.x), pixels(rect.y)), pixels(rect.w).max(1) as u32);
+        if self.surface.as_ref().is_none_or(|(_, has)| *has != at) {
+            // A surface stays where it was put, as with that of the rows.
+            if let Some((old, _)) = self.surface.take() {
+                old.resize(1, 1)?;
+                painter.draw(&old, &[], scale)?;
+            }
+            let new = painter.surface(side, side)?;
+            layer.add_surface(&new, at.0 as f32, at.1 as f32)?;
+            (self.surface, self.shown) = (Some((new, at)), None);
+        }
+        let Some((surface, _)) = &self.surface else { return Ok(()) };
+        if surface.size() != (side, side) {
+            surface.resize(side, side)?;
+            self.shown = None;
+        }
+        if self.shown != Some(picture.id()) {
+            let side = side as f32 / scale;
+            let rect = RectF::new(0.0, 0.0, side, side);
+            painter.draw(surface, &[DrawOp::Picture { rect, radius: 0.0, picture: picture.clone() }], scale)?;
+            self.shown = Some(picture.id());
+            self.kept += 1;
+            if self.kept >= KEPT {
+                self.kept = 0;
+                forget(painter)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Has the painter forget the pictures it has painted: it would keep megabytes of each of the last ones.
+fn forget(painter: &Painter) -> mochi_windows::Result<()> {
+    let dot = |i: u8| DrawOp::Picture {
+        rect: RectF::new(0.0, 0.0, 1.0, 1.0),
+        radius: 0.0,
+        picture: Picture::new(1, vec![i, 0, 0, 255], None),
+    };
+    let dots: Vec<DrawOp> = (0..PAINTED).map(dot).collect();
+    painter.draw(&painter.surface(1, 1)?, &dots, 1.0)
 }
 
 struct Files {
@@ -162,6 +238,9 @@ struct Files {
     drawn: [Option<Vec<DrawOp>>; 2],
     /// The large picture that is painted, by its id.
     painted: Option<u64>,
+    /// The film that is played, and what was asked for of it last.
+    film: Screen,
+    wished: Option<play::Wish>,
     /// Holds the panel and surfaces on the window.
     layer: Layer,
     painter: Painter,
@@ -270,6 +349,8 @@ pub fn run(options: Options) -> mochi_windows::Result<()> {
         rows_at: -1,
         drawn: [None, None],
         painted: None,
+        film: Screen::default(),
+        wished: None,
         layer,
         painter,
         _compositor: compositor,
@@ -356,7 +437,11 @@ impl Files {
                 self.read(false);
                 self.read(true);
             }
-            Some(Ask::Open(path)) => self.desk.open(path),
+            Some(Ask::Open(path)) => {
+                // Both at once would be too much to hear.
+                self.state.pause_play();
+                self.desk.open(path);
+            }
             Some(Ask::Find(text)) => self.desk.find(text, self.state.here().to_path_buf()),
             Some(Ask::Folders(text)) => {
                 self.desk.folders(text, self.state.here().to_path_buf(), self.state.config.view.hidden);
@@ -518,14 +603,16 @@ impl Files {
         self.reader.show(scene, say);
     }
 
-    /// Takes news from the threads.
-    fn woke(&mut self) {
+    /// Takes news from the threads. Whether there was any, but for films.
+    fn woke(&mut self) -> bool {
         let wishes: Vec<(u64, Act)> = self.wishes.try_iter().collect();
+        let mut any = !wishes.is_empty();
         for (id, act) in wishes {
             let ask = self.aloud.act(&mut self.state, id, act);
             self.ask(ask);
         }
         let handed: Vec<Told> = self.post.iter().flat_map(Post::handed).collect();
+        any |= !handed.is_empty();
         for wish in handed {
             let ask = match wish {
                 Told::Front => None,
@@ -535,12 +622,15 @@ impl Files {
             self.ask(ask);
         }
         if self.called.swap(false, Ordering::Relaxed) {
+            any = true;
             toplevel::force_to_front(self.window.id());
         }
         if let Some(theme) = self.themes.try_iter().last() {
+            any = true;
             self.set_theme(theme);
         }
-        let news: Vec<News> = self.desk.news().collect();
+        let news: Vec<News> = self.desk.news().filter(|news| !matches!(news, News::Film)).collect();
+        any |= !news.is_empty();
         for news in news {
             match news {
                 News::Folder { asked, entries, archived, rule } => {
@@ -591,6 +681,7 @@ impl Files {
                     self.window.kill_timer(PREVIEW_TIMER);
                     self.state.previewed(path, modified, seen);
                 }
+                News::Film => {}
                 News::Beside { folders, names } => self.state.beside_found(&folders, names),
                 News::Counted { folder, name, count, done } => self.state.counted(&folder, &name, count, done),
                 News::Places(places) => self.state.set_places(places),
@@ -663,6 +754,7 @@ impl Files {
                 News::Failed(problem) => self.state.notice = Some(problem),
             }
         }
+        any
     }
 
     /// Has Win+E bring this window to the front, or leaves it to Windows. Only the first window does.
@@ -767,6 +859,7 @@ impl Files {
         self.state.tabs.aside_now = view::preview::widths(&self.state, self.size().0);
         self.state.wide = view::room_for_two(&self.state, self.size().0);
         self.follow_preview();
+        self.follow_play();
         let fits = view::many_fits(&self.state, self.size());
         if let Some(many) = &mut self.state.many {
             many.fit(fits);
@@ -822,14 +915,39 @@ impl Files {
                 *drawn = Some(ops);
             }
         }
-        self.painted_large(large)
+        self.painted_large(large)?;
+        self.show_film()
+    }
+
+    /// Has what is played follow the state.
+    fn follow_play(&mut self) {
+        let (size, scale) = (self.size(), self.scale());
+        let body = view::preview::body(&self.state, size, true);
+        let pixels = |length: f32| ((length * scale) as u32).clamp(1, play::LARGEST);
+        let wish = self.state.play_wish((pixels(body.w), pixels(body.h)));
+        // While the edge is dragged the picture is only drawn in another size.
+        if wish != self.wished && !self.state.holds_aside() {
+            self.wished.clone_from(&wish);
+            self.desk.play(wish);
+        }
+    }
+
+    /// Shows the newest picture of a film where the last `look` has put it, or takes it away.
+    fn show_film(&mut self) -> mochi_windows::Result<()> {
+        let film = self.state.play().and_then(|play| play.film()).and_then(|film| film.picture.as_ref());
+        let shown = match (&self.look.film, film) {
+            (Some(DrawOp::Picture { rect, .. }), Some((picture, _))) => Some((*rect, picture)),
+            _ => None,
+        };
+        self.film.show(&self.painter, &self.layer, shown, self.window.dpi() as f32 / 96.0)
     }
 
     /// Has the file under the cursor looked into while there is a preview.
     fn follow_preview(&mut self) {
         let (size, scale) = (self.size(), self.scale());
         if let Some((path, modified)) = self.state.follow_preview() {
-            let body = view::preview::body(&self.state, size);
+            let plays = path.extension().is_some_and(|kind| is_played(&kind.to_string_lossy().to_lowercase()));
+            let body = view::preview::body(&self.state, size, plays);
             let page = self.state.preview.as_ref().map_or(0, |preview| preview.page());
             self.desk.preview(path, modified, page, ((body.w * scale) as u32, (body.h * scale) as u32));
             self.window.set_timer(PREVIEW_TIMER, PREVIEW_MS);
@@ -843,13 +961,7 @@ impl Files {
     /// Has the painter forget a large picture that is not shown any more: it would keep megabytes of each of the last ones.
     fn painted_large(&mut self, shown: Option<u64>) -> mochi_windows::Result<()> {
         if self.painted != shown && self.painted.is_some() {
-            let dot = |i: u8| DrawOp::Picture {
-                rect: RectF::new(0.0, 0.0, 1.0, 1.0),
-                radius: 0.0,
-                picture: Picture::new(1, vec![i, 0, 0, 255], None),
-            };
-            let dots: Vec<DrawOp> = (0..PAINTED).map(dot).collect();
-            self.painter.draw(&self.painter.surface(1, 1)?, &dots, 1.0)?;
+            forget(&self.painter)?;
         }
         self.painted = shown;
         Ok(())
@@ -902,6 +1014,10 @@ impl Files {
             let at = (pointer.0 as f32 / self.scale(), pointer.1 as f32 / self.scale());
             return self.state.drag_tool(at, view::tool_slot(&self.look, at.0, at.1));
         }
+        if self.state.holds_play() {
+            let share = self.play_share(pointer.0);
+            return self.state.drag_play(share);
+        }
         if self.state.holds_aside() {
             let right = view::preview::edges(&self.state, self.size()).1;
             return self.state.drag_aside(pointer.0 as f32 / self.scale(), right);
@@ -920,6 +1036,12 @@ impl Files {
         let changed = self.state.drag(at);
         self.beyond = if self.state.frame().is_some() { beyond } else { 0.0 };
         changed
+    }
+
+    /// How far along the time bar this is.
+    fn play_share(&self, x: i32) -> f64 {
+        let bar = self.look.hits.iter().find(|(_, target)| *target == Target::PreviewBar);
+        bar.map_or(0.0, |(bar, _)| f64::from((x as f32 / self.scale() - bar.x) / bar.w.max(1.0)))
     }
 
     /// The pointer lets go of what it held.
@@ -1064,7 +1186,13 @@ impl Files {
                 if let Some(seconds) = self.frames.due() {
                     self.advance(seconds);
                 }
-                self.woke();
+                let film = self.desk.film().and_then(|film| self.state.film_is(film));
+                let quiet = !self.woke() && !self.state.is_gliding() && self.beyond == 0.0;
+                if film == Some(false) && quiet && self.look.film.is_some() {
+                    // Many times a second nothing but the picture is another.
+                    let _ = self.show_film();
+                    return true;
+                }
                 self.paint();
                 if !self.point() {
                     return true;
@@ -1109,9 +1237,11 @@ impl Files {
                 let Some(target) = self.target(x, y) else { return true };
                 let at = (x as f32 / self.scale(), y as f32 / self.scale());
                 let held = Modifiers { shift: press.shift, ctrl: window::key_down(VK_CONTROL), alt: false };
+                let share = self.play_share(x);
                 if self.state.hold_tool(&target, at, press.clicks, held)
                     || self.state.hold_head(&target, at.0, press.clicks)
                     || self.state.hold_place(&target, at)
+                    || self.state.hold_play(&target, share)
                     || self.state.hold_aside(
                         &target,
                         at.0,

@@ -13,6 +13,7 @@ mod many;
 mod near;
 mod panes;
 mod places;
+pub mod play;
 mod preview;
 mod programs;
 mod question;
@@ -163,6 +164,9 @@ pub enum Target {
     PreviewPage(bool),
     /// Its edge when it is beside the list.
     PreviewEdge,
+    /// Plays what is shown, or lets it wait, and how far that is.
+    PreviewPlay,
+    PreviewBar,
     /// The panel for renaming many files.
     Many(Part),
     /// The question whether to delete for good, and an answer to it by its index.
@@ -221,6 +225,7 @@ impl Target {
     /// Whether it is on the preview or something in it.
     pub fn is_preview(&self) -> bool {
         matches!(self, Self::Preview | Self::PreviewOpen | Self::PreviewClose | Self::PreviewPage(_))
+            || matches!(self, Self::PreviewPlay | Self::PreviewBar)
     }
 
     /// What it is, in whichever of two folders.
@@ -981,11 +986,12 @@ impl State {
         self.hold = Some(Hold { from: at, to: at, add: held.ctrl || held.shift, framing: false });
     }
 
-    /// Whether the pointer drags a frame, the scroll bar, a tab, a column, a place, a button or the preview's
-    /// edge, or holds a name.
+    /// Whether the pointer drags a frame, the scroll bar, a tab, a column, a place, a button, the preview's
+    /// edge or its time bar, or holds a name.
     pub fn is_held(&self) -> bool {
         let list = self.hold.is_some() || self.lift.is_some() || self.grip.is_some() || self.tabs.aside_held.is_some();
-        list || self.tabs.held || self.head.is_some() || self.carry.is_some() || self.hand.is_some()
+        let more = self.tabs.held || self.head.is_some() || self.carry.is_some() || self.hand.is_some();
+        list || more || self.holds_play()
     }
 
     /// The pointer moved to `at` with the button down. False when that changes nothing.
@@ -1040,6 +1046,7 @@ impl State {
         (self.carry, self.hand) = (None, None);
         self.tabs.held = false;
         self.let_aside_go();
+        self.let_play_go();
     }
 
     fn cancel_frame(&mut self) {
@@ -1485,7 +1492,11 @@ impl State {
                 self.look_at(*line);
                 return None;
             }
-            Target::Preview | Target::PreviewEdge => return None,
+            Target::Preview | Target::PreviewEdge | Target::PreviewBar => return None,
+            Target::PreviewPlay => {
+                self.turn_play();
+                return None;
+            }
             Target::PreviewPage(next) => {
                 self.turn_page(if *next { 1 } else { -1 });
                 return None;
@@ -1559,7 +1570,7 @@ impl State {
             Target::Pause(_) | Target::Stop(_) | Target::Again => None,
             Target::Actions | Target::Act(_) | Target::Programs | Target::Program(_) | Target::Many(_) => None,
             Target::Preview | Target::PreviewOpen | Target::PreviewClose => None,
-            Target::PreviewPage(_) | Target::PreviewEdge => None,
+            Target::PreviewPage(_) | Target::PreviewEdge | Target::PreviewPlay | Target::PreviewBar => None,
             Target::ShowJobs | Target::Jobs | Target::Job(_) => None,
             Target::Count => self.count(),
             Target::Tab(_) | Target::CloseTab(_) | Target::Pin | Target::NewTab => self.press_tab(target, clicks),

@@ -14,7 +14,7 @@
   begins at its first page.
 - **Beside the list it is as wide as its edge is dragged** ([0036](0036-arranging.md)), and leaves room for the list, or for both of two folders where that can be. Pressed twice, the edge
   goes back to a share of the window.
-- Sound and film are not played: that needs a player that runs outside the window, with controls. A film shows its thumbnail.
+- A film shows its thumbnail, and plays when it is asked to: [0041](0041-playing.md).
 
 ## How
 

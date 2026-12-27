@@ -22,6 +22,7 @@ pub mod keep;
 mod mochi;
 mod pipe;
 mod places;
+pub mod play;
 mod pool;
 pub mod preview;
 mod read;
@@ -138,6 +139,8 @@ pub enum News {
         modified: i64,
         seen: Seen,
     },
+    /// There is something new of what is played: see `Desk::film`.
+    Film,
     /// What is in each of these folders.
     Beside {
         folders: Vec<PathBuf>,
@@ -308,6 +311,9 @@ pub struct Desk {
     count: Arc<AtomicU64>,
     /// To the thread that finds icons, once there were any to find.
     icons: Option<Sender<icons::Wanted>>,
+    /// To the thread that plays, once something was to be heard, and what it has for the window.
+    plays: Option<Sender<Option<play::Wish>>>,
+    film: play::Newest,
     /// To the thread that looks into files, once one was to be seen.
     previews: Option<Sender<preview::Wanted>>,
     /// The same for small pictures of what is in files.
@@ -346,6 +352,8 @@ impl Desk {
             count: Arc::default(),
             icons: None,
             previews: None,
+            plays: None,
+            film: Arc::default(),
             thumbs: None,
             index: Arc::default(),
             indexed: None,
@@ -538,6 +546,26 @@ impl Desk {
         });
         let _ = orders.send(preview::Wanted { path, modified, page, most });
         self.previews = Some(orders);
+    }
+
+    /// Plays a film or song, in this way from now on; None for nothing any more. `News::Film` when `film` has something.
+    pub fn play(&mut self, wish: Option<play::Wish>) {
+        if wish.is_none() && self.plays.is_none() {
+            return;
+        }
+        let orders = self.plays.take().unwrap_or_else(|| {
+            let (tx, orders) = channel();
+            let newest = self.film.clone();
+            self.work("files-play", move |tell| play::run(&orders, &newest, &|| tell(News::Film)));
+            tx
+        });
+        let _ = orders.send(wish);
+        self.plays = Some(orders);
+    }
+
+    /// The newest of what is played.
+    pub fn film(&self) -> Option<play::Film> {
+        self.film.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     }
 
     /// Asks what is in each of these folders, hidden or not: `News::Beside`. Nothing of one that cannot be read.
