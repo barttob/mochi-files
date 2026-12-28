@@ -400,6 +400,42 @@ struct Icon {
     picture: Option<Picture>,
 }
 
+/// Has what was chosen or counted among the `old` entries be so among the `new` ones.
+fn carry_marks(old: &[Entry], new: &mut [Entry]) {
+    let carry = |before: &Entry, entry: &mut Entry| {
+        (entry.chosen, entry.kept) = (before.chosen, before.kept);
+        if entry.folder && before.folder && entry.modified == before.modified {
+            (entry.size, entry.counted) = (before.size, before.counted);
+        }
+    };
+    let is_marked = |entry: &&Entry| entry.chosen || entry.kept || entry.counted != Counted::No;
+    let mut marked = old.iter().filter(is_marked).peekable();
+    // Nearly always they are in the same order, and one look at each is enough.
+    for entry in new.iter_mut() {
+        let Some(before) = marked.peek() else { return };
+        if before.file_name() == entry.file_name() {
+            carry(before, entry);
+            marked.next();
+        }
+    }
+    // Those from the first one that is gone, or elsewhere in another order.
+    let rest: HashMap<&OsStr, &Entry> = marked.map(|entry| (entry.file_name(), entry)).collect();
+    if rest.is_empty() {
+        return;
+    }
+    // Most names differ from a few in their length already, and need no hash.
+    let mut lengths = vec![false; rest.keys().map(|name| name.len() + 1).max().unwrap_or(0)];
+    rest.keys().for_each(|name| lengths[name.len()] = true);
+    for entry in new {
+        let name = entry.file_name();
+        if lengths.get(name.len()).is_some_and(|&known| known)
+            && let Some(before) = rest.get(name)
+        {
+            carry(before, entry);
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct State {
     /// The other tabs. Those waiting in it have none.
@@ -745,19 +781,7 @@ impl State {
             self.measure();
             self.lay(Vec::new());
         } else {
-            let marked = |entry: &&Entry| entry.chosen || entry.kept || entry.counted != Counted::No;
-            let marked: HashMap<&OsStr, &Entry> =
-                old.iter().filter(marked).map(|entry| (entry.file_name(), entry)).collect();
-            if !marked.is_empty() {
-                for entry in &mut self.entries {
-                    if let Some(before) = marked.get(entry.file_name()) {
-                        (entry.chosen, entry.kept) = (before.chosen, before.kept);
-                        if entry.folder && before.folder && entry.modified == before.modified {
-                            (entry.size, entry.counted) = (before.size, before.counted);
-                        }
-                    }
-                }
-            }
+            carry_marks(&old, &mut self.entries);
             let found = |mark: Option<usize>| self.position(old.get(mark?)?.file_name());
             let (cursor, anchor) = (found(self.cursor), found(self.anchor));
             // Its entry was deleted or renamed: the one that took its place.
@@ -2084,6 +2108,28 @@ mod tests {
         drag(&mut s, 0.2, NONE);
         s.drag((0.0, -3.0));
         assert_eq!((chosen(&s).as_str(), name(&s)), ("a", "a"));
+    }
+
+    #[test]
+    fn what_is_chosen_stays_so_in_any_order_and_whatever_is_gone() {
+        for (listed, expected) in [
+            ("a b c d e", "a c d"),
+            ("e d c b a", "d c a"),
+            ("aa b c cc d e", "c d"),
+            ("a b cc d", "a d"),
+            ("d a c", "d a c"),
+            ("b e", ""),
+        ] {
+            let mut s = state(&["a", "b", "c", "d", "e"]);
+            for row in [0, 2, 3] {
+                s.press(&Target::Row(row), 1, CTRL);
+            }
+            s.entries[2].counted = Counted::Done;
+            s.entries[2].size = 7;
+            s.listed(Ok(entries(&listed.split(' ').collect::<Vec<_>>())));
+            assert_eq!(chosen(&s), expected, "{listed}");
+            assert!(s.entries.iter().all(|entry| (entry.size == 7) == (entry.name == "c")), "{listed}");
+        }
     }
 
     #[test]

@@ -184,33 +184,58 @@ impl Order {
     }
 }
 
+/// Lists longer than this are sorted by several threads, and by how many at most.
+const LONG: usize = 10_000;
+const SORTERS: usize = 4;
+
 pub fn sort(entries: &mut [Entry], order: Order) {
-    entries.sort_unstable_by(|a, b| order.compare(a, b));
+    if entries.len() <= LONG {
+        entries.sort_unstable_by(|a, b| order.compare(a, b));
+        return;
+    }
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(SORTERS);
+    let share = entries.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        for part in entries.chunks_mut(share) {
+            let sort = move || part.sort_unstable_by(|a, b| order.compare(a, b));
+            // A part without a thread is put in order below.
+            let _ = std::thread::Builder::new().name("files-sort".into()).spawn_scoped(scope, sort);
+        }
+    });
+    // The stable one finds what is in order already, and only puts the parts together.
+    entries.sort_by(|a, b| order.compare(a, b));
 }
 
 /// Compares names as people count: `track 2` before `track 10`.
 fn natural(a: &str, b: &str) -> Ordering {
-    let (mut a, mut b) = (a, b);
+    // The bytes of UTF-8 have the order of the letters they stand for.
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let (mut i, mut j) = (0, 0);
     loop {
-        let (Some(x), Some(y)) = (a.chars().next(), b.chars().next()) else {
-            return a.len().cmp(&b.len());
+        let (Some(x), Some(y)) = (a.get(i), b.get(j)) else {
+            return (a.len() - i).cmp(&(b.len() - j));
         };
         if x.is_ascii_digit() && y.is_ascii_digit() {
-            let digits = |text: &str| text.bytes().take_while(u8::is_ascii_digit).count();
-            let ((m, rest_a), (n, rest_b)) = (a.split_at(digits(a)), b.split_at(digits(b)));
-            let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+            let ((m, after_m), (n, after_n)) = (number(a, i), number(b, j));
             // Without leading zeros the longer number is the larger, however long both are.
             let compared = m.len().cmp(&n.len()).then_with(|| m.cmp(n));
             if compared != Ordering::Equal {
                 return compared;
             }
-            (a, b) = (rest_a, rest_b);
+            (i, j) = (after_m, after_n);
         } else if x != y {
-            return x.cmp(&y);
+            return x.cmp(y);
         } else {
-            (a, b) = (&a[x.len_utf8()..], &b[y.len_utf8()..]);
+            (i, j) = (i + 1, j + 1);
         }
     }
+}
+
+/// The digits of the number at `from` without its leading zeros, and where it ends.
+fn number(text: &[u8], from: usize) -> (&[u8], usize) {
+    let start = from + text[from..].iter().take_while(|&&byte| byte == b'0').count();
+    let end = start + text[start..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+    (&text[start..end], end)
 }
 
 /// The first entry from `from` on, going round, whose name starts with `typed`.
@@ -240,6 +265,36 @@ mod tests {
         let entries = names.iter().map(|name| file(name, 0)).collect();
         let expected = ["a99999999999999999999999", "a100000000000000000000000", "b", "B9", "b009x", "b10", "ß"];
         assert_eq!(sorted(entries, Column::Name, false), expected);
+    }
+
+    #[test]
+    fn letters_and_numbers_have_their_order_wherever_names_part() {
+        for (less, more) in
+            [("a", "ą"), ("ż", "日"), ("日", "🍡"), ("é1", "é02"), ("a1", "ab"), ("a", "a0"), ("1.", "1a")]
+        {
+            assert_eq!(
+                (natural(less, more), natural(more, less)),
+                (Ordering::Less, Ordering::Greater),
+                "{less} {more}"
+            );
+        }
+        assert_eq!(natural("a01b", "a1b"), Ordering::Equal, "which only the names themselves tell apart");
+    }
+
+    #[test]
+    fn a_long_list_is_in_the_same_order_as_a_short_one() {
+        let name =
+            |i: usize| ["IMG_", "zażółć ", "report 0", "🍡"][i % 4].to_string() + &(i * 7919 % 10_007).to_string();
+        for (column, descending) in [(Column::Name, false), (Column::Size, true)] {
+            let order = Order { column, descending };
+            let mut entries: Vec<Entry> = (0..3 * LONG + 1)
+                .map(|i| Entry::new(format!("{} {i}", name(i)).into(), i % 50 == 0, (i % 9) as u64, 0, false))
+                .collect();
+            let mut expected = entries.clone();
+            expected.sort_by(|a, b| order.compare(a, b));
+            sort(&mut entries, order);
+            assert!(entries == expected, "{column:?}");
+        }
     }
 
     #[test]
