@@ -207,7 +207,8 @@ fn events(table: &mut Table, folder: &Path, entries: Vec<Entry>) -> Result<(), S
     let mut old = Vec::new();
     let mut show = |stage: &mut Stage| {
         let entries = entries.clone();
-        // The one before is freed on another thread.
+        // The window frees the one before on another thread, so that does not count.
+        drop(std::mem::take(&mut old));
         stage.event(|state| old = state.listed(Ok(entries)))
     };
     // Fonts are looked for and the graphics card gets ready only once, which is a part of the start.
