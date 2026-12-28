@@ -1,6 +1,6 @@
 # files.toml
 
-`%APPDATA%\MochiFiles\files.toml`, made with every option switched off when Mochi Files first starts. Saved changes apply at once.
+`%APPDATA%\MochiFiles\files.toml`, made when Mochi Files first starts, with every option described in it and switched off. Saved changes apply at once.
 The settings window (Ctrl+,) writes this file for you and leaves your comments as they are.
 A mistake is shown at the bottom of the window with its line, and the last settings that worked stay.
 
